@@ -14,4 +14,4 @@ Default vocabulary — `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 
 ### Domain docs
 
-Multi-context: shared glossary in `CONTEXT.md`, routed by `CONTEXT-MAP.md`, with per-context `CONTEXT.md` files created lazily. See `docs/agents/domain.md`.
+Multi-context: shared glossary in `CONTEXT.md`, routed by `CONTEXT-MAP.md`, with per-context `CONTEXT.md` files created lazily. Skills that say `GLOSSARY.md` / `GLOSSARY-MAP.md` mean these `CONTEXT` files; never create a `GLOSSARY` file here. See `docs/agents/domain.md`.
