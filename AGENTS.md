@@ -2,6 +2,19 @@
 
 Guidance for agents working in this repo.
 
+## The work
+
+```
+What if we took the Checklist seriously?
+    it's a surprisingly useful primitive
+So what if we get that right
+Then build specific, useful, weird clients
+What then? idk probably nothing
+    but i keep working on it, on them
+    i see worlds in the lists.
+let us do this small thing well
+```
+
 ## Agent skills
 
 ### Issue tracker
