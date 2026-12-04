@@ -1,0 +1,439 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. Ticket: "What does a giver see when browsing a wishlist
+  and marking something bought?" (GH #94, map GH #76).
+
+  Three structurally different phone layouts (A–C) plus D, the chosen direction, of the giver's view of ONE
+  person's shared list, switchable via ?variant=A|B|C (or ←/→, or the bottom bar).
+  Assumption: apps/hush has no app yet, so this is a single double-clickable HTML
+  file instead of a SvelteKit route. In-memory state only; reload resets.
+  The right-hand panel shows the full state and lets you flip mode/assignment.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE · Hush giver view</title>
+<style>
+  :root { --ink:#1d1b26; --soft:#6b6878; --line:#e6e3ee; --bg:#faf8fc; --accent:#5b3fd1; --taken:#a7a3b3; --warn:#b4541a; --ok:#2f7d4f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 -apple-system, system-ui, sans-serif; color:var(--ink); background:#ecebf1; display:flex; gap:24px; justify-content:center; padding:24px 24px 90px; }
+  .phone { width:390px; height:780px; background:var(--bg); border-radius:36px; box-shadow:0 10px 40px #0002; overflow:hidden; position:relative; display:flex; flex-direction:column; border:8px solid #1d1b26; }
+  .scroll { overflow-y:auto; flex:1; }
+  .panel { width:360px; font:12px/1.4 ui-monospace, monospace; background:#fff; border-radius:12px; padding:12px; height:780px; overflow:auto; }
+  .panel h3 { font:600 13px system-ui; margin:8px 0 4px; }
+  .panel label { display:block; font:13px system-ui; margin:4px 0; }
+  .panel pre { white-space:pre-wrap; background:#f5f4f8; padding:8px; border-radius:8px; }
+  button { font:inherit; cursor:pointer; }
+  .btn { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:10px 14px; font-weight:600; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .btn.small { padding:6px 10px; font-size:13px; }
+  .btn.warn { background:var(--warn); }
+  .muted { color:var(--soft); font-size:13px; }
+  .chip { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background:#efeaff; color:var(--accent); white-space:nowrap; }
+  .chip.taken { background:#eeedf2; color:var(--taken); }
+  .chip.open { background:#e7f4ec; color:var(--ok); }
+  .chip.twice { background:#fdeee3; color:var(--warn); }
+  .banner { margin:8px 12px; padding:8px 12px; border-radius:10px; background:#fff4d6; font-size:13px; }
+  .warnbox { padding:8px 10px; border-radius:8px; background:#fdeee3; color:var(--warn); font-size:13px; margin:8px 0; }
+  a { color:var(--accent); }
+  input[type=text], textarea { width:100%; font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  .stepper { display:inline-flex; align-items:center; gap:10px; }
+  .stepper button { width:32px; height:32px; border-radius:50%; border:1px solid var(--line); background:#fff; }
+  .picks { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+  .picks button { border:1px dashed var(--accent); background:#fff; color:var(--accent); border-radius:99px; padding:3px 10px; font-size:12px; }
+  .claimline { font-size:13px; color:var(--soft); margin:2px 0; }
+  .mine { color:var(--accent); font-weight:600; }
+  .struck { text-decoration:line-through; color:var(--taken); }
+
+  /* switcher */
+  .switcher { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#111; color:#fff; border-radius:99px; padding:6px 10px; display:flex; gap:10px; align-items:center; box-shadow:0 6px 20px #0005; font:13px system-ui; z-index:99; }
+  .switcher button { background:#333; color:#fff; border:0; border-radius:99px; width:30px; height:30px; }
+
+  /* A: shopping list */
+  .A-head { padding:18px 16px 8px; border-bottom:1px solid var(--line); background:#fff; }
+  .A-row { padding:12px 16px; border-bottom:1px solid var(--line); background:#fff; }
+  .A-row .top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .A-drawer { margin-top:10px; padding-top:10px; border-top:1px dashed var(--line); }
+  .A-sec { padding:14px 16px 6px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); }
+
+  /* B: one card at a time */
+  .B-top { padding:16px; display:flex; justify-content:space-between; align-items:center; }
+  .B-card { margin:0 16px; background:#fff; border-radius:24px; padding:22px; box-shadow:0 4px 20px #0001; min-height:430px; display:flex; flex-direction:column; gap:10px; }
+  .B-card h2 { margin:0; font-size:26px; }
+  .B-dots { display:flex; gap:5px; justify-content:center; padding:12px; flex-wrap:wrap; }
+  .B-dots span { width:8px; height:8px; border-radius:50%; background:var(--line); }
+  .B-dots span.on { background:var(--accent); }
+  .B-dots span.t { background:var(--taken); opacity:.4; }
+  .B-nav { display:flex; justify-content:space-between; padding:0 16px 12px; }
+
+  /* C: status buckets + bottom sheet */
+  .C-head { padding:16px; background:var(--accent); color:#fff; }
+  .C-head .muted { color:#ddd5ff; }
+  .C-tabs { display:flex; background:#fff; border-bottom:1px solid var(--line); }
+  .C-tabs button { flex:1; border:0; background:none; padding:12px 4px; font-size:13px; color:var(--soft); border-bottom:2px solid transparent; }
+  .C-tabs button.on { color:var(--accent); border-color:var(--accent); font-weight:600; }
+  .C-tile { display:grid; grid-template-columns:1fr auto; gap:2px 10px; padding:10px 16px; border-bottom:1px solid var(--line); background:#fff; }
+  .C-basket { background:#1d1b26; color:#fff; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; }
+  .C-sheet-bg { position:absolute; inset:0; background:#0006; display:flex; align-items:flex-end; }
+  .C-sheet { background:#fff; width:100%; border-radius:20px 20px 0 0; padding:18px; max-height:85%; overflow:auto; }
+
+  /* D: C's shell, two tabs, taken at bottom, ritual */
+  .D-head { padding:14px 16px; background:var(--accent); color:#fff; display:flex; justify-content:space-between; align-items:flex-start; }
+  .D-head .muted { color:#ddd5ff; }
+  .D-menu { position:absolute; top:58px; right:12px; background:#fff; border-radius:12px; box-shadow:0 8px 30px #0003; z-index:5; min-width:200px; overflow:hidden; }
+  .D-menu button { display:block; width:100%; text-align:left; border:0; background:#fff; padding:12px 14px; border-bottom:1px solid var(--line); }
+  .D-taken-h { padding:12px 16px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); cursor:pointer; }
+  .D-full { position:absolute; inset:0; background:linear-gradient(160deg,#2a1c6e,#5b3fd1); color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:28px; z-index:10; }
+  .D-full .btn { background:#fff; color:var(--accent); }
+  .D-tag { width:200px; height:130px; border-radius:16px; background:#fff2; display:flex; align-items:center; justify-content:center; font-size:30px; font-weight:700; margin:22px 0; transition:transform .5s; }
+  .D-tag.closed { background:#fff; color:var(--accent); font-size:48px; }
+  .D-tag.open { animation:pop .6s ease; }
+  @keyframes pop { 0%{transform:rotateY(90deg) scale(.8)} 100%{transform:none} }
+  .D-hold { user-select:none; -webkit-user-select:none; }
+  .tick { color:var(--ok); font-weight:700; margin-right:4px; }
+</style>
+</head>
+<body>
+<div class="phone"><div id="app" class="scroll" style="display:flex;flex-direction:column"></div></div>
+<div class="panel" id="panel"></div>
+<div class="switcher"><button id="prev">←</button><span id="vlabel"></span><button id="next">→</button></div>
+
+<script>
+// ---------- in-memory state (stub data; no backend) ----------
+const ME = 'you';
+const S = {
+  exchange: { name: 'Sherman Holiday Exchange · 2026', mode: 'assigned', claimDefault: 'anonymous' },
+  viewing: 'Grandma',              // whose shared list
+  myGiftee: 'Grandma',             // from your inbox
+  pinned: false,
+  redrawn: false,
+  items: [
+    { id:'i1', name:'Wool scarf', notes:'Size M, any colour but orange.', links:['https://example.com/scarf','https://example.org/scarf'], price:'about $30', want:1, openEnded:false, ownerTaken:false },
+    { id:'i2', name:'Kindle Paperwhite', notes:'', links:['https://example.com/kindle'], price:'$140', want:1, openEnded:false, ownerTaken:false },
+    { id:'i3', name:'Coffee pods (decaf)', notes:'Any brand that fits a Keurig.', links:['https://example.com/pods'], price:'$15 a box', want:null, openEnded:true, ownerTaken:false },
+    { id:'i4', name:'Linen tea towels', notes:'Set of two, neutral colours.', links:[], price:'$20', want:2, openEnded:false, ownerTaken:false },
+    { id:'i5', name:'Garden gloves', notes:'', links:['https://example.com/gloves'], price:'', want:1, openEnded:false, ownerTaken:true },
+    { id:'i6', name:'1000-piece puzzle', notes:'Landscapes or birds.', links:['https://example.com/puzzle'], price:'about $25', want:1, openEnded:false, ownerTaken:false },
+  ],
+  suggestions: [
+    { id:'s1', name:'Electric kettle', notes:'Hers broke at Thanksgiving.', links:['https://example.com/kettle'], price:'$40', want:1, openEnded:false, by:'Uncle Jim', removed:false },
+    { id:'s2', name:'Bird feeder', notes:'', links:[], price:'', want:1, openEnded:false, by:null, removed:true },
+  ],
+  claims: [
+    { id:'c1', target:'i2', count:1, note:'', by:'Aunt Sue', exchange:'same' },
+    { id:'c2', target:'i3', count:2, note:'2 boxes from Costco', by:'Mike', exchange:'same' },
+    { id:'c3', target:'i3', count:1, note:'', by:null, exchange:'other' },
+    { id:'c4', target:'i4', count:1, note:'', by:null, exchange:'same' },
+    { id:'c5', target:'i6', count:1, note:'', by:'Aunt Sue', exchange:'same' },
+    { id:'c6', target:'i6', count:1, note:'the birds one', by:ME, exchange:'same' },
+    { id:'c7', target:'s2', count:1, note:'', by:null, exchange:'same' },
+  ],
+};
+const UI = { variant: new URLSearchParams(location.search).get('variant') || 'D', open:null, card:0, tab:'needed', sheet:null, draft:null, suggesting:false, log:[] };
+let seq = 100;
+
+// ---------- display rules (from GH #90/#91/#93) ----------
+const all = () => [...S.items.map(x => ({...x, kind:'item'})), ...S.suggestions.map(x => ({...x, kind:'suggestion'}))];
+const find = id => all().find(x => x.id === id);
+const claimsOn = id => S.claims.filter(c => c.target === id && c.count > 0);
+const total = id => claimsOn(id).reduce((n,c) => n + c.count, 0);
+const mineOn = id => claimsOn(id).filter(c => c.by === ME);
+function status(it) {
+  const n = total(it.id);
+  if (it.ownerTaken) return { key:'taken', label:'Taken', taken:true };
+  if (it.openEnded) return { key:'open', label: n ? `Still open · ${n} so far` : 'Still open', taken:false };
+  if (n > it.want) return { key:'twice', label:'Taken · claimed twice', taken:true };
+  if (n >= it.want) return { key:'taken', label:'Taken', taken:true };
+  if (it.want > 1) return { key:'partial', label:`${n} of ${it.want}`, taken:false };
+  return { key:'none', label:'', taken:false };
+}
+const who = c => c.by === ME ? '<span class="mine">You</span>' : (c.by && c.exchange === 'same' ? c.by : 'Someone');
+const host = u => u.replace(/^https?:\/\//,'').split('/')[0];
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+const chip = st => st.label ? `<span class="chip ${st.key==='open'?'open':st.taken?(st.key==='twice'?'twice':'taken'):''}">${st.label}</span>` : '';
+function claimLines(it) {
+  return claimsOn(it.id).map(c => `<div class="claimline">${who(c)}: ${c.count}${c.note ? ' · “'+esc(c.note)+'”' : ''}${c.by===ME ? ` <button class="btn small ghost" data-act="retract" data-id="${c.id}">Undo</button>` : ''}</div>`).join('');
+}
+function linksHtml(it) { return it.links.map((u,i) => `<a href="#" onclick="return false">${host(u)}${i===0 && it.links.length>1 ? ' (main)' : ''}</a>`).join(' · '); }
+
+// ---------- shared claim form (each variant hosts it differently) ----------
+function startClaim(id) { UI.draft = { target:id, count:1, note:'', named: S.exchange.claimDefault === 'named' }; }
+function claimForm(it, verb, opts = {}) {
+  const d = UI.draft, st = status(it);
+  const outside = !opts.noAssignmentWarning && S.exchange.mode === 'assigned' && S.viewing !== S.myGiftee;
+  return `
+    ${st.taken ? `<div class="warnbox">Already taken. Claim anyway if you've already got one.</div>` : ''}
+    ${outside ? `<div class="warnbox">${S.viewing} isn't your giftee this year. You can still get them something.</div>` : ''}
+    ${it.removed ? `<div class="warnbox">Removed by its suggester.</div>` : ''}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">
+      <span>How many?</span>
+      <span class="stepper"><button data-act="dec">−</button><b>${d.count}</b><button data-act="inc">+</button></span>
+    </div>
+    <div class="muted">Note for other givers (optional)</div>
+    ${it.links.length ? `<div class="picks">${it.links.map(u => `<button data-act="pick" data-v="${esc('from '+host(u))}">from ${host(u)}</button>`).join('')}<button data-act="pick" data-v="something similar">something similar</button></div>` : ''}
+    <input type="text" id="note" value="${esc(d.note)}" placeholder="e.g. the blue one from Target" />
+    <label class="muted" style="display:flex;gap:6px;align-items:center;margin:8px 0"><input type="checkbox" data-act="named" ${d.named?'checked':''}/> Show my name to other givers</label>
+    <div style="display:flex;gap:8px"><button class="btn ${st.taken?'warn':''}" data-act="confirm">${st.taken ? 'Claim anyway' : verb}</button><button class="btn ghost" data-act="cancel">Cancel</button></div>`;
+}
+function suggestForm() {
+  return `<div style="padding:12px 16px;background:#fff">
+    <b>Add an idea for ${S.viewing}</b><div class="muted">${S.viewing} will never see this.</div>
+    <input type="text" id="sname" placeholder="What is it?" style="margin:6px 0"/>
+    <input type="text" id="slink" placeholder="Link (optional)" style="margin-bottom:6px"/>
+    <div style="display:flex;gap:8px"><button class="btn small" data-act="addsugg">Add idea</button><button class="btn small ghost" data-act="cancelsugg">Cancel</button></div></div>`;
+}
+function banners() {
+  let h = '';
+  if (S.redrawn) h += `<div class="banner">Names were redrawn on Nov 28. Check your new giftee.</div>`;
+  if (S.exchange.mode === 'assigned' && S.viewing === S.myGiftee) h += `<div class="banner" style="background:#efeaff">🎁 You're ${S.viewing}'s giver${S.pinned ? ' · Set by Linda (Organizer)' : ''}.</div>`;
+  return h;
+}
+function itemDetail(it) {
+  return `${it.notes ? `<div>${esc(it.notes)}</div>` : ''}
+    ${it.links.length ? `<div class="muted">${linksHtml(it)}</div>` : ''}
+    ${it.price ? `<div class="muted">${esc(it.price)}</div>` : ''}
+    ${it.kind==='suggestion' ? `<div class="muted">Idea from ${it.by || 'Someone'}${it.removed ? ' · removed by its suggester' : ''}</div>` : ''}
+    ${claimLines(it)}`;
+}
+
+// ---------- Variant A: shopping list, tap to expand inline ----------
+function VariantA() {
+  const row = it => {
+    const st = status(it), open = UI.open === it.id, drafting = UI.draft && UI.draft.target === it.id;
+    return `<div class="A-row">
+      <div class="top" data-act="toggle" data-id="${it.id}" style="cursor:pointer">
+        <span class="${st.taken && !mineOn(it.id).length ? 'struck' : ''}">${esc(it.name)}${it.want>1?` <span class="muted">×${it.want}</span>`:''}${it.openEnded?' <span class="muted">as many as you like</span>':''}</span>
+        <span>${mineOn(it.id).length ? '<span class="chip">You’re getting this</span> ' : ''}${chip(st)}</span>
+      </div>
+      ${!open ? (it.price ? `<div class="muted">${esc(it.price)}${it.links.length ? ' · ' + host(it.links[0]) : ''}</div>` : '') : `
+      <div class="A-drawer">${itemDetail(it)}
+        <div style="margin-top:8px">${drafting ? claimForm(it, "I'm getting this") : `<button class="btn small" data-act="claim" data-id="${it.id}">I'm getting this</button>`}</div>
+      </div>`}
+    </div>`;
+  };
+  const items = all().filter(x => x.kind==='item');
+  const live = items.filter(x => !status(x).taken), done = items.filter(x => status(x).taken);
+  const sugg = all().filter(x => x.kind==='suggestion');
+  return `<div class="A-head"><div class="muted">${S.exchange.name}</div><h2 style="margin:4px 0">${S.viewing}'s list</h2></div>
+    ${banners()}
+    ${live.map(row).join('')}
+    <div class="A-sec">Ideas from others · hidden from ${S.viewing}</div>
+    ${sugg.map(row).join('')}
+    ${UI.suggesting ? suggestForm() : `<div style="padding:10px 16px"><button class="btn small ghost" data-act="suggest">+ Add an idea</button></div>`}
+    <div class="A-sec">Taken (${done.length})</div>
+    ${done.map(row).join('')}`;
+}
+
+// ---------- Variant B: one item per screen, big primary action ----------
+function VariantB() {
+  const list = all();
+  UI.card = Math.max(0, Math.min(UI.card, list.length));
+  const atEnd = UI.card === list.length;
+  const it = list[UI.card];
+  const dots = list.map((x,i) => `<span class="${i===UI.card?'on':status(x).taken?'t':''}"></span>`).join('') + `<span class="${atEnd?'on':''}" style="border-radius:2px"></span>`;
+  let body;
+  if (atEnd) body = `<div class="B-card"><h2>That's everything</h2><div class="muted">${list.filter(x=>!status(x).taken).length} still needed for ${S.viewing}.</div>${UI.suggesting ? suggestForm() : `<button class="btn" data-act="suggest">+ Add an idea for ${S.viewing}</button>`}</div>`;
+  else {
+    const st = status(it), drafting = UI.draft && UI.draft.target === it.id;
+    body = `<div class="B-card" style="${st.taken && !drafting ? 'opacity:.6' : ''}">
+      ${it.kind==='suggestion' ? `<span class="chip" style="align-self:flex-start">Idea from ${it.by || 'Someone'} · hidden from ${S.viewing}</span>` : ''}
+      <h2>${esc(it.name)}</h2>
+      <div style="font-size:20px">${esc(it.price || '')}</div>
+      <div>${chip(st)} ${it.openEnded ? '<span class="muted">as many as you like</span>' : it.want>1 ? `<span class="muted">wants ${it.want}</span>` : ''}</div>
+      ${it.notes ? `<div>${esc(it.notes)}</div>` : ''}
+      ${it.links.length ? `<div>${it.links.map((u,i)=>`<a class="btn ${i?'ghost':''} small" style="text-decoration:none;display:inline-block;margin:2px" href="#" onclick="return false">Open ${host(u)}</a>`).join('')}</div>` : ''}
+      <div style="flex:1"></div>
+      ${claimLines(it)}
+      ${drafting ? claimForm(it, 'Mark bought') : `<button class="btn" style="padding:16px;font-size:17px" data-act="claim" data-id="${it.id}">${st.taken ? 'Got one anyway?' : 'Mark bought'}</button>`}
+    </div>`;
+  }
+  return `<div class="B-top"><div><div class="muted">${S.exchange.name}</div><b style="font-size:18px">For ${S.viewing}</b></div><span class="muted">${Math.min(UI.card+1, list.length)}/${list.length}</span></div>
+    ${banners()}
+    <div class="B-dots">${dots}</div>
+    ${body}
+    <div class="B-nav" style="margin-top:12px"><button class="btn ghost small" data-act="prevcard">‹ Back</button><button class="btn ghost small" data-act="nextcard">Next ›</button></div>`;
+}
+
+// ---------- Variant C: status tabs + sticky "your claims" bar + bottom sheet ----------
+function VariantC() {
+  const list = all().filter(x => !x.removed || total(x.id));
+  const buckets = {
+    needed: list.filter(x => !status(x).taken && !total(x.id)),
+    partly: list.filter(x => !status(x).taken && total(x.id)),
+    taken: list.filter(x => status(x).taken),
+  };
+  const tile = it => `<div class="C-tile" data-act="sheet" data-id="${it.id}" style="cursor:pointer">
+      <b>${esc(it.name)}</b><span>${chip(status(it))}</span>
+      <span class="muted">${[it.price, it.kind==='suggestion' ? 'idea from '+(it.by||'Someone') : '', it.links.length ? it.links.length+' link'+(it.links.length>1?'s':'') : ''].filter(Boolean).join(' · ')}</span>
+      <span class="muted">${mineOn(it.id).length ? '<span class="mine">yours</span>' : ''}</span></div>`;
+  const mine = S.claims.filter(c => c.by === ME && c.count > 0);
+  const sheetIt = UI.sheet && find(UI.sheet);
+  return `<div class="C-head"><div class="muted">${S.exchange.name}</div><div style="font-size:20px;font-weight:700">${S.viewing}</div>
+      <div class="muted">${buckets.needed.length} needed · ${buckets.partly.length} partly covered · ${buckets.taken.length} taken</div></div>
+    ${banners()}
+    <div class="C-tabs">${[['needed','Needed'],['partly','Partly covered'],['taken','Taken']].map(([k,l]) => `<button class="${UI.tab===k?'on':''}" data-act="tab" data-v="${k}">${l} (${buckets[k].length})</button>`).join('')}</div>
+    <div style="flex:1">${buckets[UI.tab].map(tile).join('') || '<div class="muted" style="padding:16px">Nothing here.</div>'}
+      ${UI.tab!=='taken' ? (UI.suggesting ? suggestForm() : `<div style="padding:12px 16px"><button class="btn small ghost" data-act="suggest">+ Add an idea (hidden from ${S.viewing})</button></div>`) : ''}</div>
+    <div class="C-basket" style="position:sticky;bottom:0"><span>You're getting ${mine.length} thing${mine.length===1?'':'s'} for ${S.viewing}</span><span class="muted" style="color:#bbb">${mine.map(c=>find(c.target).name).join(', ')}</span></div>
+    ${sheetIt ? `<div class="C-sheet-bg" data-act="closesheet"><div class="C-sheet" data-stop="1">
+        <div style="display:flex;justify-content:space-between"><h3 style="margin:0">${esc(sheetIt.name)}</h3>${chip(status(sheetIt))}</div>
+        ${itemDetail(sheetIt)}
+        <div style="margin-top:10px">${UI.draft && UI.draft.target===sheetIt.id ? claimForm(sheetIt, 'Claim') : `<button class="btn" style="width:100%" data-act="claim" data-id="${sheetIt.id}">Claim</button>`}</div>
+      </div></div>` : ''}`;
+}
+
+
+// ---------- Variant D: C's shell + Their list | Suggested tabs, taken at bottom, assignment only via ritual ----------
+// Decisions from the #94 reaction: no giftee banner; no assignment-aware warning; own claims are a small ✓;
+// "My claims" (across everyone) lives in the menu; assignment is shown at a one-time "Open your name" ritual,
+// then only behind press-and-hold in "Your name".
+UI.dTab = 'list'; UI.dTakenOpen = false; UI.menu = false; UI.screen = null; UI.ritualStep = 0; UI.holdShown = false;
+S.seenDraw = false;
+S.otherClaims = [ { list:'Uncle Jim', name:'Fly-fishing hat', count:1 }, { list:'Mike', name:'Hot sauce sampler', count:1 } ];
+function VariantD() {
+  if (!S.seenDraw && S.exchange.mode === 'assigned') return ritual();
+  if (UI.screen === 'yourname') return yourName();
+  if (UI.screen === 'myclaims') return myClaims();
+  const items = all().filter(x => UI.dTab === 'list' ? x.kind === 'item' : x.kind === 'suggestion').filter(x => !x.removed || total(x.id));
+  const live = items.filter(x => !status(x).taken), done = items.filter(x => status(x).taken);
+  const nList = all().filter(x => x.kind==='item').length, nSugg = all().filter(x => x.kind==='suggestion' && (!x.removed || total(x.id))).length;
+  const row = it => `<div class="C-tile" data-act="sheet" data-id="${it.id}" style="cursor:pointer;${status(it).taken?'opacity:.65':''}">
+      <b>${mineOn(it.id).length ? '<span class="tick">✓</span>' : ''}${esc(it.name)}${it.want>1?` <span class="muted">×${it.want}</span>`:''}</b><span>${chip(status(it))}</span>
+      <span class="muted">${[it.price, it.openEnded ? 'as many as you like' : '', it.kind==='suggestion' ? 'from '+(it.by||'Someone')+(it.removed?' · removed':'') : '', it.links.length ? host(it.links[0]) : ''].filter(Boolean).join(' · ')}</span><span></span></div>`;
+  const sheetIt = UI.sheet && find(UI.sheet);
+  return `<div class="D-head"><div><div class="muted">${S.exchange.name}</div><div style="font-size:22px;font-weight:700">${S.viewing}</div></div>
+      <button class="btn small" style="background:#fff3" data-act="menu">☰</button></div>
+    ${UI.menu ? `<div class="D-menu"><button data-act="go" data-v="yourname">🎁 Your name</button><button data-act="go" data-v="myclaims">✓ My claims</button><button data-act="menu">Close</button></div>` : ''}
+    ${S.redrawn ? `<div class="banner" data-act="reopen" style="cursor:pointer">Names were redrawn. <u>Open your new name</u></div>` : ''}
+    <div class="C-tabs"><button class="${UI.dTab==='list'?'on':''}" data-act="dtab" data-v="list">Their list (${nList})</button><button class="${UI.dTab==='sugg'?'on':''}" data-act="dtab" data-v="sugg">Suggested (${nSugg})</button></div>
+    ${UI.dTab==='sugg' ? `<div class="muted" style="padding:8px 16px">Ideas from other givers. ${S.viewing} never sees these.</div>` : ''}
+    <div style="flex:1">${live.map(row).join('') || `<div class="muted" style="padding:16px">${UI.dTab==='sugg' ? 'No ideas yet.' : 'Everything is taken.'}</div>`}
+      ${UI.dTab==='sugg' ? (UI.suggesting ? suggestForm() : `<div style="padding:12px 16px"><button class="btn small ghost" data-act="suggest">+ Suggest something</button></div>`) : ''}
+      ${done.length ? `<div class="D-taken-h" data-act="dtaken">${UI.dTakenOpen ? '▾' : '▸'} Taken (${done.length})</div>${UI.dTakenOpen ? done.map(row).join('') : ''}` : ''}
+    </div>
+    ${sheetIt ? `<div class="C-sheet-bg" data-act="closesheet"><div class="C-sheet" data-stop="1">
+        <div style="display:flex;justify-content:space-between"><h3 style="margin:0">${esc(sheetIt.name)}</h3>${chip(status(sheetIt))}</div>
+        ${itemDetail(sheetIt)}
+        <div style="margin-top:10px">${UI.draft && UI.draft.target===sheetIt.id ? claimForm(sheetIt, 'Claim', { noAssignmentWarning:true }) : `<button class="btn" style="width:100%" data-act="claim" data-id="${sheetIt.id}">Claim</button>`}</div>
+      </div></div>` : ''}`;
+}
+function ritual() {
+  const pinned = S.pinned ? `<div style="opacity:.85">Set by Linda (Organizer)</div>` : '';
+  if (UI.ritualStep === 0) return `<div class="D-full"><div style="opacity:.8">${S.exchange.name}</div>
+      <h2 style="margin:10px 0">${S.redrawn ? 'Names were drawn again' : 'Names have been drawn'}</h2>
+      <div style="opacity:.85">Somewhere private? Your name is just for you.</div>
+      <div class="D-tag closed">?</div>
+      <button class="btn" data-act="ritual">Open your name</button></div>`;
+  return `<div class="D-full"><div style="opacity:.8">You're getting a gift for</div>
+      <div class="D-tag open">${S.myGiftee}</div>${pinned}
+      <div style="opacity:.85;margin:10px 0 18px;font-size:13px">We won't show this again. Find it any time under ☰ → Your name.</div>
+      <button class="btn" data-act="ritualdone">Got it</button></div>`;
+}
+function yourName() {
+  return `<div class="A-head" style="display:flex;justify-content:space-between;align-items:center"><b>Your name</b><button class="btn small ghost" data-act="go" data-v="">Done</button></div>
+    <div style="padding:30px 20px;text-align:center">
+      <div class="muted">Press and hold to show who you're getting a gift for.</div>
+      <div class="D-tag D-hold ${UI.holdShown?'open':'closed'}" id="hold" style="margin:22px auto;${UI.holdShown?'background:#efeaff;color:var(--accent)':''}">${UI.holdShown ? S.myGiftee : '••••'}</div>
+      ${S.pinned && UI.holdShown ? '<div class="muted">Set by Linda (Organizer)</div>' : ''}
+      ${UI.holdShown ? `<button class="btn" data-act="go" data-v="">Go to their list</button>` : ''}
+    </div>`;
+}
+function myClaims() {
+  const mine = S.claims.filter(c => c.by === ME && c.count > 0).map(c => ({ list:S.viewing, name:find(c.target).name, count:c.count, note:c.note }));
+  const rows = [...mine, ...S.otherClaims];
+  return `<div class="A-head" style="display:flex;justify-content:space-between;align-items:center"><b>My claims</b><button class="btn small ghost" data-act="go" data-v="">Done</button></div>
+    <div class="muted" style="padding:10px 16px">Everything you're getting, on everyone's lists in ${S.exchange.name}.</div>
+    ${rows.map(r => `<div class="C-tile"><b><span class="tick">✓</span>${esc(r.name)}${r.count>1?' ×'+r.count:''}</b><span class="muted">${r.list}</span><span class="muted">${r.note?'“'+esc(r.note)+'”':''}</span><span></span></div>`).join('')}`;
+}
+
+// ---------- wiring ----------
+const VARIANTS = { A:['Shopping list', VariantA], B:['One at a time', VariantB], C:['Status tabs + sheet', VariantC], D:['Chosen: two tabs, ritual', VariantD] };
+const KEYS = Object.keys(VARIANTS);
+function setVariant(k) { UI.variant = k; UI.draft = null; UI.sheet = null; const u = new URL(location); u.searchParams.set('variant', k); history.replaceState(null,'',u); render(); }
+function log(s) { UI.log.unshift(s); UI.log = UI.log.slice(0,8); }
+
+function render() {
+  const app = document.getElementById('app');
+  const note = document.getElementById('note'); if (note && UI.draft) UI.draft.note = note.value;
+  app.style.position = 'relative';
+  app.innerHTML = VARIANTS[UI.variant][1]();
+  document.getElementById('vlabel').textContent = `${UI.variant} (${VARIANTS[UI.variant][0]})`;
+  document.getElementById('panel').innerHTML = `
+    <h3>Prototype controls</h3>
+    <label><input type="checkbox" id="mode" ${S.exchange.mode==='assigned'?'checked':''}/> Assigned Exchange (claims default anonymous)</label>
+    <label><input type="checkbox" id="giftee" ${S.myGiftee===S.viewing?'checked':''}/> ${S.viewing} is my giftee</label>
+    <label><input type="checkbox" id="pinned" ${S.pinned?'checked':''}/> Assignment pinned by Organizer</label>
+    <label><input type="checkbox" id="redrawn" ${S.redrawn?'checked':''}/> Names were redrawn</label>
+    <label><input type="checkbox" id="seen" ${S.seenDraw?'checked':''}/> (D) Name already opened</label>
+    <h3>Last actions</h3><pre>${UI.log.join('\n') || '—'}</pre>
+    <h3>Derived status</h3><pre>${all().map(x => `${x.name}: ${status(x).label || 'nothing claimed'} (${total(x.id)})`).join('\n')}</pre>
+    <h3>State (Claims(W) rows)</h3><pre>${esc(JSON.stringify(S.claims.map(c => ({...c, target: find(c.target).name})), null, 1))}</pre>`;
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  if (el.dataset.act === 'closesheet' && e.target.closest('[data-stop]')) return;
+  const id = el.dataset.id, act = el.dataset.act;
+  const n = document.getElementById('note'); if (n && UI.draft) UI.draft.note = n.value;
+  switch (act) {
+    case 'toggle': UI.open = UI.open === id ? null : id; UI.draft = null; break;
+    case 'claim': startClaim(id); break;
+    case 'inc': UI.draft.count++; break;
+    case 'dec': UI.draft.count = Math.max(1, UI.draft.count - 1); break;
+    case 'pick': UI.draft.note = el.dataset.v; break;
+    case 'named': UI.draft.named = el.checked; return;
+    case 'cancel': UI.draft = null; break;
+    case 'confirm': {
+      const d = UI.draft, c = { id:'c'+(seq++), target:d.target, count:d.count, note:d.note, by: ME, named: d.named, exchange:'same' };
+      S.claims.push(c); log(`claim ${find(d.target).name} ×${d.count}${d.note?' “'+d.note+'”':''} (${d.named?'named':'anonymous'})`); UI.draft = null; break;
+    }
+    case 'retract': { const c = S.claims.find(x => x.id === id); c.count = 0; log(`retract ${find(c.target).name} (count → 0)`); break; }
+    case 'suggest': UI.suggesting = true; break;
+    case 'cancelsugg': UI.suggesting = false; break;
+    case 'addsugg': {
+      const name = document.getElementById('sname').value.trim(); if (!name) return;
+      const link = document.getElementById('slink').value.trim();
+      S.suggestions.push({ id:'s'+(seq++), name, notes:'', links: link ? [link] : [], price:'', want:1, openEnded:false, by: S.exchange.claimDefault==='named' ? ME : null, removed:false });
+      log(`suggest “${name}”`); UI.suggesting = false; break;
+    }
+    case 'menu': UI.menu = !UI.menu; break;
+    case 'go': UI.screen = el.dataset.v || null; UI.menu = false; UI.holdShown = false; break;
+    case 'dtab': UI.dTab = el.dataset.v; UI.suggesting = false; break;
+    case 'dtaken': UI.dTakenOpen = !UI.dTakenOpen; break;
+    case 'ritual': UI.ritualStep = 1; break;
+    case 'ritualdone': S.seenDraw = true; S.redrawn = false; UI.ritualStep = 0; log('opened name (ritual seen)'); break;
+    case 'reopen': S.seenDraw = false; UI.ritualStep = 0; break;
+    case 'nextcard': UI.card++; UI.draft = null; break;
+    case 'prevcard': UI.card--; UI.draft = null; break;
+    case 'tab': UI.tab = el.dataset.v; break;
+    case 'sheet': UI.sheet = id; UI.draft = null; break;
+    case 'closesheet': UI.sheet = null; UI.draft = null; break;
+  }
+  render();
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'mode') { S.exchange.mode = e.target.checked ? 'assigned' : 'open'; S.exchange.claimDefault = e.target.checked ? 'anonymous' : 'named'; }
+  if (e.target.id === 'giftee') S.myGiftee = e.target.checked ? S.viewing : 'Uncle Jim';
+  if (e.target.id === 'pinned') S.pinned = e.target.checked;
+  if (e.target.id === 'redrawn') S.redrawn = e.target.checked;
+  if (e.target.id === 'seen') { S.seenDraw = e.target.checked; UI.ritualStep = 0; }
+  if (['mode','giftee','pinned','redrawn','seen'].includes(e.target.id)) render();
+});
+
+let holdTimer = null;
+document.addEventListener('pointerdown', e => { if (e.target.id === 'hold' && !UI.holdShown) holdTimer = setTimeout(() => { UI.holdShown = true; log('held to show name'); render(); }, 700); });
+document.addEventListener('pointerup', () => clearTimeout(holdTimer));
+document.addEventListener('pointerleave', () => clearTimeout(holdTimer));
+const cycle = d => setVariant(KEYS[(KEYS.indexOf(UI.variant) + d + KEYS.length) % KEYS.length]);
+document.getElementById('prev').onclick = () => cycle(-1);
+document.getElementById('next').onclick = () => cycle(1);
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input, textarea, [contenteditable]')) return;
+  if (e.key === 'ArrowLeft') cycle(-1); if (e.key === 'ArrowRight') cycle(1);
+});
+if (!VARIANTS[UI.variant]) UI.variant = 'D';
+render();
+</script>
+</body>
+</html>
