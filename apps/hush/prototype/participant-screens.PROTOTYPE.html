@@ -1,0 +1,328 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. Ticket: "What do the participant's screens look like:
+  Exchange home, name opening, My claims?" (GH #122, map GH #76).
+
+  Three structurally different phone shells (A–C) for the participant's side of Hush,
+  switchable via ?variant=A|B|C (or ←/→, or the bottom bar). Each one hosts the same
+  pieces: Exchange home (no giftee singled out), name opening + Your name, My claims
+  behind the peek gesture, inbox with unread count, the #118 claim states and the
+  #119 "what's new" marks on every changed list.
+
+  Peek gesture (GH #115): press and HOLD the 🔒 control to peek; while holding, SLIDE
+  right past the line to keep it open; one tap turns it off. Auto-off when you switch
+  tab/Exchange or the page goes to the background.
+
+  Assumption: apps/hush has no app yet, so this is one double-clickable HTML file.
+  In-memory state only; reload resets. The right-hand panel shows the full state.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE · Hush participant screens</title>
+<style>
+  :root { --ink:#1d1b26; --soft:#6b6878; --line:#e6e3ee; --bg:#faf8fc; --accent:#5b3fd1; --taken:#a7a3b3; --warn:#b4541a; --ok:#2f7d4f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 -apple-system, system-ui, sans-serif; color:var(--ink); background:#ecebf1; display:flex; gap:24px; justify-content:center; padding:24px 24px 90px; flex-wrap:wrap; }
+  .phone { width:390px; height:780px; background:var(--bg); border-radius:36px; box-shadow:0 10px 40px #0002; overflow:hidden; position:relative; display:flex; flex-direction:column; border:8px solid #1d1b26; user-select:none; -webkit-user-select:none; }
+  .scroll { overflow-y:auto; flex:1; }
+  .panel { width:360px; font:12px/1.4 ui-monospace, monospace; background:#fff; border-radius:12px; padding:12px; height:780px; overflow:auto; }
+  .panel h3 { font:600 13px system-ui; margin:8px 0 4px; }
+  .panel pre { white-space:pre-wrap; background:#f5f4f8; padding:8px; border-radius:8px; }
+  .panel button { font:12px system-ui; margin:2px 0; display:block; width:100%; text-align:left; padding:6px 8px; border:1px solid var(--line); background:#fff; border-radius:6px; }
+  button { font:inherit; cursor:pointer; }
+  .btn { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:10px 14px; font-weight:600; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .btn.small { padding:6px 10px; font-size:13px; }
+  .link { background:none; border:0; color:var(--accent); padding:0; font-size:13px; }
+  .muted { color:var(--soft); font-size:13px; }
+  .h { padding:14px 16px 6px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); }
+  .row { padding:12px 16px; border-bottom:1px solid var(--line); background:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; cursor:pointer; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-left:6px; vertical-align:middle; }
+  .badge { display:inline-block; min-width:18px; padding:0 5px; height:18px; border-radius:9px; background:#d93b3b; color:#fff; font-size:11px; line-height:18px; text-align:center; font-weight:700; }
+  .chip { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background:#efeaff; color:var(--accent); white-space:nowrap; }
+  .chip.warn { background:#fdeee3; color:var(--warn); }
+  .chip.grey { background:#eeedf2; color:var(--soft); }
+  .note { margin-top:6px; padding:8px 10px; border-radius:8px; background:#fdeee3; color:var(--warn); font-size:13px; }
+  .note.info { background:#efeaff; color:var(--accent); }
+  .claim { padding:12px 16px; border-bottom:1px solid var(--line); background:#fff; }
+  .claim .top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .was { text-decoration:line-through; color:var(--taken); }
+  .toast { position:absolute; left:12px; right:12px; bottom:80px; background:#1d1b26; color:#fff; border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; z-index:20; font-size:14px; }
+  .toast button { background:none; border:0; color:#c9bbff; font-weight:700; }
+  .stub { padding:24px 16px; text-align:center; }
+
+  /* peek control */
+  .peek { position:relative; margin:10px 16px; height:48px; border-radius:24px; background:#1d1b26; color:#fff; display:flex; align-items:center; padding:0 6px; touch-action:none; overflow:hidden; }
+  .peek .knob { width:36px; height:36px; border-radius:50%; background:#fff; color:#1d1b26; display:flex; align-items:center; justify-content:center; font-size:16px; position:relative; z-index:2; transition:transform .12s; }
+  .peek .lbl { position:absolute; left:0; right:0; text-align:center; font-size:13px; opacity:.85; pointer-events:none; }
+  .peek .line { position:absolute; right:56px; top:10px; bottom:10px; border-right:2px dashed #fff5; }
+  .peek.on { background:var(--accent); }
+  .peek.latched { background:var(--ok); }
+  .hidden-claims { padding:30px 24px; text-align:center; color:var(--soft); }
+  .blur { filter:blur(6px); }
+
+  /* ritual */
+  .full { position:absolute; inset:0; background:linear-gradient(160deg,#2a1c6e,#5b3fd1); color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:28px; z-index:10; }
+  .full .btn { background:#fff; color:var(--accent); }
+  .tag { width:200px; height:130px; border-radius:16px; background:#fff; color:var(--accent); display:flex; align-items:center; justify-content:center; font-size:34px; font-weight:700; margin:22px 0; }
+
+  /* A: bottom tabs */
+  .A-head { padding:16px; background:#fff; border-bottom:1px solid var(--line); }
+  .A-tabs { display:flex; border-top:1px solid var(--line); background:#fff; }
+  .A-tabs button { flex:1; border:0; background:none; padding:10px 4px 14px; font-size:12px; color:var(--soft); }
+  .A-tabs button.on { color:var(--accent); font-weight:700; }
+  .A-tabs .ic { font-size:20px; display:block; }
+
+  /* B: one feed + bottom drawer */
+  .B-hello { padding:18px 16px 4px; font-size:24px; font-weight:700; }
+  .B-strip { display:flex; gap:10px; overflow-x:auto; padding:8px 16px 12px; }
+  .B-card { min-width:220px; background:#fff; border-radius:16px; padding:12px; box-shadow:0 2px 10px #0001; cursor:pointer; }
+  .B-card.unread { border-left:4px solid #d93b3b; }
+  .B-ex { margin:10px 16px; background:#fff; border-radius:16px; box-shadow:0 2px 10px #0001; overflow:hidden; }
+  .B-ex .t { padding:12px 14px; font-weight:700; display:flex; justify-content:space-between; }
+  .B-people { display:flex; flex-wrap:wrap; gap:6px; padding:0 14px 12px; }
+  .B-people button { border:1px solid var(--line); background:#fff; border-radius:99px; padding:4px 10px; font-size:13px; }
+  .B-drawer { background:#fff; border-top:1px solid var(--line); box-shadow:0 -6px 20px #0001; border-radius:18px 18px 0 0; }
+  .B-drawer.open { position:absolute; left:0; right:0; bottom:0; top:90px; display:flex; flex-direction:column; z-index:5; }
+
+  /* C: Exchange-first, people grid, envelope */
+  .C-seg { display:flex; margin:12px 16px; background:#e9e6f2; border-radius:10px; padding:3px; }
+  .C-seg button { flex:1; border:0; background:none; padding:8px 4px; border-radius:8px; font-size:13px; color:var(--soft); }
+  .C-seg button.on { background:#fff; color:var(--ink); font-weight:600; box-shadow:0 1px 3px #0002; }
+  .C-grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; padding:4px 16px 16px; }
+  .C-tile { background:#fff; border-radius:16px; padding:12px 6px; text-align:center; box-shadow:0 2px 8px #0001; cursor:pointer; position:relative; }
+  .C-av { width:48px; height:48px; border-radius:50%; background:#efeaff; color:var(--accent); display:flex; align-items:center; justify-content:center; font-weight:700; margin:0 auto 6px; }
+  .C-tile .dot { position:absolute; top:10px; right:12px; margin:0; }
+  .C-fab { position:absolute; right:16px; bottom:76px; width:56px; height:56px; border-radius:50%; background:#fff; box-shadow:0 4px 16px #0003; border:0; font-size:24px; z-index:4; }
+  .C-fab .badge { position:absolute; top:-2px; right:-2px; }
+  .C-sheet-bg { position:absolute; inset:0; background:#0006; display:flex; align-items:flex-end; z-index:8; }
+  .C-sheet { background:var(--bg); width:100%; border-radius:20px 20px 0 0; max-height:88%; overflow:auto; padding-bottom:10px; }
+
+  .switcher { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#111; color:#fff; border-radius:99px; padding:6px 10px; display:flex; gap:10px; align-items:center; box-shadow:0 6px 20px #0005; font:13px system-ui; z-index:99; }
+  .switcher button { background:#333; color:#fff; border:0; border-radius:99px; width:30px; height:30px; }
+</style>
+</head>
+<body>
+<div class="phone" id="phone"></div>
+<div class="panel" id="panel"></div>
+<div class="switcher"><button id="prev">←</button><span id="vlabel"></span><button id="next">→</button></div>
+<script>
+// ---------- data (sample: the Clark family, signed in as Ryan) ----------
+const S = {
+  me: 'Ryan',
+  exchanges: [
+    { id:'ss', name:'Siblings Secret Santa 2027', date:'Dec 25', mode:'assigned', drawn:true, opened:false, myName:'Megan',
+      people:['Dan','Liz','Megan','Ryan','Sarah','Tom'] },
+    { id:'fam', name:'Clark Family Lists 2027', date:'Dec 25', mode:'open', drawn:false,
+      people:['Dan','Grandma','Grandpa','June','Leo','Liz','Megan','Ryan','Sarah','Tom'] },
+  ],
+  changed: { Megan:true, Dan:true, June:true },   // "what's new" since you last looked (#119): every changed list, giftee or not
+  claims: [
+    { id:'c1', for:'Megan', ex:'ss', name:'Rain jacket, red, L', was:'Rain jacket, blue, M', state:'changed', count:1 },
+    { id:'c2', for:'June', ex:'fam', name:'Wildflower picture book', state:'over', claimed:2, want:1, count:1 },
+    { id:'c3', for:'Dan', ex:'fam', name:'Noise-cancelling headphones', state:'removed', count:1 },
+    { id:'c4', for:'Grandma', ex:'fam', name:'Garden kneeler', state:'ok', count:1 },
+    { id:'c5', for:'Leo', ex:'fam', name:'Lego tow truck', state:'ok', count:1 },
+  ],
+  inbox: [
+    { id:'i1', unread:true, kind:'names', ex:'ss', title:'Names are drawn', body:'Siblings Secret Santa 2027: open your name somewhere private.' },
+    { id:'i2', unread:true, kind:'keep', title:'From Christmas 2026', body:'3 items on your list were given. Keep them on your list?' },
+    { id:'i3', unread:false, kind:'reveal', title:'From Christmas 2026', body:'Sarah gave you: Cast-iron pan (signed claim).' },
+  ],
+};
+const UI = { variant: new URLSearchParams(location.search).get('variant') || 'A',
+  tab:'home', ex:null, person:null, screen:null, ritual:0, peek:false, latched:false, toast:null, drawer:false, seg:'ss', inboxOpen:false, claimsOpen:false, log:[] };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ex = id => S.exchanges.find(e => e.id === id);
+const unread = () => S.inbox.filter(i => i.unread).length;
+const visibleClaims = () => S.claims.filter(c => c.count > 0);
+const log = m => { UI.log.unshift(m); UI.log = UI.log.slice(0, 12); };
+
+// ---------- shared pieces ----------
+function peekControl() {
+  const cls = UI.latched ? 'latched' : UI.peek ? 'on' : '';
+  const lbl = UI.latched ? 'Showing · tap to hide' : UI.peek ? 'Slide right to keep open →' : 'Hold to peek · slide to keep open';
+  return `<div class="peek ${cls}" data-peek="1"><div class="knob" style="transform:translateX(${UI.knobX||0}px)">${UI.peek||UI.latched?'🔓':'🔒'}</div><span class="lbl">${lbl}</span>${UI.peek && !UI.latched ? '<span class="line"></span>' : ''}</div>`;
+}
+const showing = () => UI.peek || UI.latched;
+function claimCard(c) {
+  const e = ex(c.ex);
+  let extra = '';
+  if (c.state === 'changed') extra = `<div class="note info">Changed since you claimed: was <span class="was">${esc(c.was)}</span></div>`;
+  if (c.state === 'over') extra = `<div class="note">More claimed than wanted (${c.claimed} of ${c.want}). Sort it out with the other giver, or retract.</div>`;
+  if (c.state === 'removed') extra = `<div class="note">Removed from the list.<div style="margin-top:6px;display:flex;gap:8px"><button class="btn small" data-act="keep" data-id="${c.id}">Still giving it</button><button class="btn small ghost" data-act="unclaim" data-id="${c.id}">Retract</button></div></div>`;
+  if (c.state === 'kept') extra = `<div class="muted" style="margin-top:4px">Removed from the list · you're still giving it</div>`;
+  const chip = c.state==='changed' ? '<span class="chip">changed</span>' : c.state==='over' ? '<span class="chip warn">2 of 1</span>' : c.state==='removed' ? '<span class="chip warn">removed</span>' : '<span class="chip grey">claimed</span>';
+  return `<div class="claim"><div class="top"><b>✓ ${esc(c.name)}</b>${chip}</div>
+    <div class="muted">for ${esc(c.for)} · ${esc(e.name)}</div>${extra}
+    ${c.state!=='removed' ? `<div style="margin-top:6px"><button class="link" data-act="unclaim" data-id="${c.id}">Unclaim</button></div>` : ''}</div>`;
+}
+function myClaimsBody() {
+  if (!showing()) return `<div class="hidden-claims">🔒<br>Your claims are hidden, so nobody reads them over your shoulder.<br><br>${visibleClaims().length} claims across ${new Set(visibleClaims().map(c=>c.ex)).size} Exchanges</div>`;
+  const byEx = S.exchanges.map(e => [e, visibleClaims().filter(c => c.ex === e.id)]).filter(([,cs]) => cs.length);
+  return byEx.map(([e, cs]) => `<div class="h">${esc(e.name)}</div>${cs.map(claimCard).join('')}`).join('') || '<div class="stub muted">No claims yet.</div>';
+}
+function peopleRows(e) {
+  // Same treatment for everyone: alphabetical, no giftee highlight. Dot = changed since you last looked.
+  return e.people.map(p => p === S.me
+    ? `<div class="row" style="cursor:default"><span>You</span><span class="muted">your list</span></div>`
+    : `<div class="row" data-act="person" data-v="${p}"><span>${p}${S.changed[p] ? '<span class="dot" title="changed since you last looked"></span>' : ''}</span><span class="muted">›</span></div>`).join('');
+}
+function yourNameRow(e) {
+  if (e.mode !== 'assigned' || !e.drawn) return '';
+  return e.opened
+    ? `<div class="h">Your name</div>${peekControl()}<div class="stub" style="padding:8px 16px 16px">${showing() ? `<div style="font-size:28px;font-weight:700">${e.myName}</div>` : '<span class="muted">Hidden</span>'}</div>`
+    : `<div style="padding:12px 16px"><button class="btn" style="width:100%" data-act="ritual" data-v="${e.id}">🎁 Names are drawn · Open your name</button></div>`;
+}
+function exchangeHome(e) {
+  return `${yourNameRow(e)}<div class="h">${e.mode === 'assigned' ? 'Everyone in this Exchange' : 'Everyone’s lists'}</div>${peopleRows(e)}
+    <div class="muted" style="padding:10px 16px">${e.mode==='assigned' ? 'Every list looks the same here, your name’s included.' : 'Open Exchange: claim anything for anyone.'}</div>`;
+}
+function personStub() {
+  return `<div class="stub"><div style="font-size:22px;font-weight:700">${UI.person}</div><p class="muted">Giver view of ${UI.person}’s list, as chosen in #94 (variant D). Not repeated here.</p><button class="btn small ghost" data-act="back">← Back</button></div>`;
+}
+function inboxList() {
+  return S.inbox.map(i => `<div class="row" data-act="inbox" data-v="${i.id}" style="display:block">
+      <div style="display:flex;justify-content:space-between"><b>${i.unread ? '<span class="dot" style="margin:0 6px 0 0;background:#d93b3b"></span>' : ''}${esc(i.title)}</b><span class="muted">${i.kind}</span></div>
+      <div class="muted">${esc(i.body)}</div></div>`).join('');
+}
+function ritual(e) {
+  if (UI.ritual === 0) return `<div class="full"><div style="opacity:.8">${esc(e.name)}</div><h2 style="margin:10px 0">Names have been drawn</h2>
+      <div style="opacity:.85">Somewhere private? Your name is just for you.</div><div class="tag">?</div>
+      <button class="btn" data-act="ritualnext">Open my name</button><button class="link" style="color:#fff;margin-top:14px" data-act="ritualclose">Not now</button></div>`;
+  return `<div class="full"><div style="opacity:.8">You’re buying for</div><div class="tag">${e.myName}</div>
+      <div style="opacity:.85">Only you can see this. Find it again under “Your name”, behind the same hold-to-peek.</div>
+      <div style="height:16px"></div><button class="btn" data-act="ritualdone">Got it</button></div>`;
+}
+function toast() {
+  return UI.toast ? `<div class="toast"><span>${esc(UI.toast.msg)}</span><button data-act="undo">Undo</button></div>` : '';
+}
+
+// ---------- Variant A: bottom tabs (Exchanges | My claims | Inbox) ----------
+function VariantA() {
+  let body;
+  if (UI.tab === 'home') {
+    if (UI.person) body = personStub();
+    else if (UI.ex) { const e = ex(UI.ex); body = `<div class="A-head"><button class="link" data-act="exback">‹ Exchanges</button><div style="font-size:20px;font-weight:700">${esc(e.name)}</div><div class="muted">${e.date} · ${e.mode}</div></div>${exchangeHome(e)}`; }
+    else body = `<div class="A-head"><div style="font-size:22px;font-weight:700">Exchanges</div></div>` + S.exchanges.map(e => `<div class="row" data-act="ex" data-v="${e.id}"><div><b>${esc(e.name)}</b>${e.people.some(p=>S.changed[p])?'<span class="dot"></span>':''}<div class="muted">${e.date} · ${e.mode} · ${e.people.length} people</div></div><span class="muted">›</span></div>`).join('');
+  } else if (UI.tab === 'claims') body = `<div class="A-head"><div style="font-size:22px;font-weight:700">My claims</div></div>${peekControl()}${myClaimsBody()}`;
+  else body = `<div class="A-head"><div style="font-size:22px;font-weight:700">Inbox</div><div class="muted">Just for you: assignments, reveals, prompts.</div></div>${inboxList()}`;
+  const t = (k, ic, l, b='') => `<button class="${UI.tab===k?'on':''}" data-act="tab" data-v="${k}"><span class="ic">${ic}</span>${l} ${b}</button>`;
+  return `<div class="scroll">${body}</div>${toast()}<div class="A-tabs">${t('home','🎄','Exchanges')}${t('claims','✓','My claims')}${t('inbox','✉️','Inbox', unread()?`<span class="badge">${unread()}</span>`:'')}</div>`;
+}
+
+// ---------- Variant B: one feed + My claims drawer at the bottom ----------
+function VariantB() {
+  if (UI.person) return `<div class="scroll">${personStub()}</div>`;
+  const cards = S.inbox.map(i => `<div class="B-card ${i.unread?'unread':''}" data-act="inbox" data-v="${i.id}"><b>${esc(i.title)}</b><div class="muted">${esc(i.body)}</div></div>`).join('');
+  const exs = S.exchanges.map(e => `<div class="B-ex"><div class="t"><span>${esc(e.name)}</span><span class="muted">${e.date}</span></div>
+      ${e.mode==='assigned' && e.drawn && !e.opened ? `<div style="padding:0 14px 10px"><button class="btn small" data-act="ritual" data-v="${e.id}">🎁 Open your name</button></div>` : ''}
+      ${e.mode==='assigned' && e.opened ? `<div style="padding:0 14px 10px"><button class="link" data-act="drawer" data-v="name:${e.id}">🎁 Your name (in the drawer)</button></div>` : ''}
+      <div class="B-people">${e.people.filter(p=>p!==S.me).map(p => `<button data-act="person" data-v="${p}">${p}${S.changed[p]?'<span class="dot"></span>':''}</button>`).join('')}</div></div>`).join('');
+  const nameEx = S.exchanges.find(e => e.mode==='assigned' && e.opened);
+  const drawer = UI.drawer
+    ? `<div class="B-drawer open"><div style="display:flex;justify-content:space-between;padding:12px 16px"><b>My claims${nameEx?' & your name':''}</b><button class="link" data-act="drawer">Close ▾</button></div>${peekControl()}<div class="scroll">
+        ${nameEx ? `<div class="h">Your name · ${esc(nameEx.name)}</div><div style="padding:0 16px 8px;font-size:22px;font-weight:700">${showing()?nameEx.myName:'<span class="muted">Hidden</span>'}</div>` : ''}${myClaimsBody()}</div></div>`
+    : `<div class="B-drawer" data-act="drawer" style="padding:12px 16px;cursor:pointer;display:flex;justify-content:space-between"><b>✓ My claims</b><span class="muted">${visibleClaims().length} · tap to open ▴</span></div>`;
+  return `<div class="scroll"><div class="B-hello">Hi ${S.me}</div>
+      <div class="h">Inbox ${unread()?`<span class="badge">${unread()}</span>`:''}</div><div class="B-strip">${cards}</div>
+      <div class="h">Your Exchanges</div>${exs}<div style="height:20px"></div></div>${toast()}${drawer}`;
+}
+
+// ---------- Variant C: Exchange-first people grid, envelope FAB, slide-to-unlock claims bar ----------
+function VariantC() {
+  const e = ex(UI.seg);
+  if (UI.person) return `<div class="scroll">${personStub()}</div>`;
+  const tiles = e.people.map(p => p === S.me
+    ? `<div class="C-tile" style="opacity:.6;cursor:default"><div class="C-av">★</div><div style="font-size:13px">You</div></div>`
+    : `<div class="C-tile" data-act="person" data-v="${p}">${S.changed[p]?'<span class="dot"></span>':''}<div class="C-av">${p[0]}</div><div style="font-size:13px">${p}</div></div>`).join('');
+  const sheet = UI.inboxOpen ? `<div class="C-sheet-bg" data-act="closeinbox"><div class="C-sheet" data-stop="1"><div style="padding:14px 16px;font-weight:700">✉️ Inbox</div>${inboxList()}</div></div>`
+    : showing() ? `<div class="C-sheet-bg" style="bottom:84px"><div class="C-sheet" data-stop="1"><div style="padding:14px 16px"><b>My claims</b> <span class="muted">${UI.latched?'· tap the bar to hide':'· let go to hide'}</span></div>${myClaimsBody()}</div></div>` : '';
+  return `<div class="C-seg">${S.exchanges.map(x => `<button class="${x.id===UI.seg?'on':''}" data-act="seg" data-v="${x.id}">${esc(x.name.replace(' 2027',''))}</button>`).join('')}</div>
+    <div class="scroll"><div style="padding:0 16px"><div style="font-size:20px;font-weight:700">${esc(e.name)}</div><div class="muted">${e.date} · ${e.mode}</div></div>
+      ${yourNameRow(e)}<div class="h">People</div><div class="C-grid">${tiles}</div></div>
+    ${showing() ? '' : `<button class="C-fab" data-act="openinbox">✉️${unread()?`<span class="badge">${unread()}</span>`:''}</button>`}
+    ${toast()}<div style="padding-bottom:8px;background:#fff;border-top:1px solid var(--line)">${peekControl()}<div class="muted" style="text-align:center;margin-top:-4px">My claims · ${visibleClaims().length}</div></div>${sheet}`;
+}
+
+// ---------- wiring ----------
+const VARIANTS = { A:['Bottom tabs', VariantA], B:['One feed + drawer', VariantB], C:['People grid + unlock bar', VariantC] };
+const KEYS = Object.keys(VARIANTS);
+function setVariant(k) { Object.assign(UI, { variant:k, tab:'home', ex:null, person:null, peek:false, latched:false, drawer:false, inboxOpen:false, claimsOpen:false }); const u = new URL(location); u.searchParams.set('variant', k); history.replaceState(null,'',u); render(); }
+function autoOff(why) { if (UI.peek || UI.latched) log('peek auto-off: ' + why); UI.peek = false; UI.latched = false; UI.claimsOpen = false; }
+function render() {
+  const ritualEx = UI.screen && ex(UI.screen);
+  document.getElementById('phone').innerHTML = VARIANTS[UI.variant][1]() + (ritualEx ? ritual(ritualEx) : '');
+  document.getElementById('vlabel').textContent = `${UI.variant} (${VARIANTS[UI.variant][0]})`;
+  document.getElementById('panel').innerHTML = `<h3>Simulate</h3>
+    <button data-act="sim-edit">Megan edits a claimed item again</button>
+    <button data-act="sim-unarchive">Dan un-archives the headphones</button>
+    <button data-act="sim-redraw">Organizer redraws (new name opening)</button>
+    <button data-act="sim-reset">Reset</button>
+    <h3>UI state</h3><pre>${esc(JSON.stringify({ variant:UI.variant, tab:UI.tab, ex:UI.ex, seg:UI.seg, person:UI.person, peek:UI.peek, latched:UI.latched, drawer:UI.drawer, ritual:UI.screen }, null, 1))}</pre>
+    <h3>Log</h3><pre>${UI.log.map(esc).join('\n') || '—'}</pre>
+    <h3>Data</h3><pre>${esc(JSON.stringify({ changed:S.changed, unread:unread(), claims:S.claims.map(c=>`${c.id} ${c.for}: ${c.name} [${c.state}] x${c.count}`), exchanges:S.exchanges.map(e=>`${e.id} opened=${!!e.opened}`) }, null, 1))}</pre>`;
+}
+const INITIAL = JSON.stringify(S);
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('[data-act]'); if (!t) return;
+  const a = t.dataset.act, v = t.dataset.v, id = t.dataset.id;
+  if (a === 'closeinbox' && ev.target.closest('[data-stop]') && !ev.target.closest('.row')) return;
+  switch (a) {
+    case 'tab': autoOff('left tab'); UI.tab = v; UI.ex = null; UI.person = null; break;
+    case 'ex': UI.ex = v; break;
+    case 'exback': autoOff('left Exchange'); UI.ex = null; break;
+    case 'seg': autoOff('switched Exchange'); UI.seg = v; break;
+    case 'person': delete S.changed[v]; UI.person = v; log(`opened ${v}'s list (dot cleared)`); break;
+    case 'back': UI.person = null; break;
+    case 'ritual': UI.screen = v; UI.ritual = 0; break;
+    case 'ritualnext': UI.ritual = 1; break;
+    case 'ritualclose': UI.screen = null; break;
+    case 'ritualdone': ex(UI.screen).opened = true; S.inbox.find(i => i.kind==='names' && i.ex===UI.screen) && (S.inbox.find(i => i.kind==='names').unread = false); log('name opened'); UI.screen = null; break;
+    case 'inbox': { const i = S.inbox.find(x => x.id === v); i.unread = false; UI.inboxOpen = false; if (i.kind === 'names' && !ex(i.ex).opened) { UI.screen = i.ex; UI.ritual = 0; } log('read ' + v); break; }
+    case 'openinbox': UI.inboxOpen = true; break;
+    case 'closeinbox': UI.inboxOpen = false; break;
+    case 'closeclaims': autoOff('closed claims'); break;
+    case 'drawer': if (UI.drawer) autoOff('closed drawer'); UI.drawer = !UI.drawer; break;
+    case 'unclaim': { const c = S.claims.find(x => x.id === id); c.count = 0; UI.toast = { msg:`Unclaimed ${c.name}`, id }; log(`${id} → count 0 (retracted, hidden from others)`); clearTimeout(UI.tt); UI.tt = setTimeout(() => { UI.toast = null; render(); }, 10000); break; }
+    case 'undo': { const c = S.claims.find(x => x.id === UI.toast.id); c.count = 1; log(`${c.id} undo → count 1`); UI.toast = null; break; }
+    case 'keep': S.claims.find(x => x.id === id).state = 'kept'; log(id + ' still giving it'); break;
+    case 'sim-edit': { const c = S.claims.find(x => x.id==='c1'); c.state = 'changed'; c.name = 'Rain jacket, green, L'; S.changed.Megan = true; log('Megan edited the jacket; dot back on Megan'); break; }
+    case 'sim-unarchive': { const c = S.claims.find(x => x.id==='c3'); c.state = 'ok'; log('derived: removed warning cleared'); break; }
+    case 'sim-redraw': { const e = ex('ss'); e.opened = false; e.myName = 'Tom'; S.inbox.unshift({ id:'i'+Date.now(), unread:true, kind:'names', ex:'ss', title:'Names were drawn again', body:'Open your new name somewhere private.' }); autoOff('redraw'); log('redraw: new name opening'); break; }
+    case 'sim-reset': Object.assign(S, JSON.parse(INITIAL)); autoOff('reset'); break;
+    default: return;
+  }
+  render();
+});
+// Peek gesture: hold = peek; hold + slide right past the line = latch; tap when latched = off.
+let drag = null;
+document.addEventListener('pointerdown', ev => {
+  const p = ev.target.closest('[data-peek]'); if (!p) return;
+  if (UI.latched) { UI.latched = false; UI.peek = false; log('peek: tap → off'); render(); return; }
+  const r = p.getBoundingClientRect(); drag = { x0: ev.clientX, max: r.width - 60 };
+  UI.peek = true; UI.knobX = 0; log('peek: holding'); render();
+});
+document.addEventListener('pointermove', ev => {
+  if (!drag) return;
+  UI.knobX = Math.max(0, Math.min(drag.max, ev.clientX - drag.x0));
+  const k = document.querySelector('.peek .knob'); if (k) k.style.transform = `translateX(${UI.knobX}px)`;
+  if (UI.knobX >= drag.max - 4 && !UI.latched) { UI.latched = true; log('peek: slid past line → latched'); drag = null; UI.knobX = 0; render(); }
+});
+document.addEventListener('pointerup', () => {
+  if (!drag) return; drag = null; UI.knobX = 0;
+  if (!UI.latched) { UI.peek = false; log('peek: released → hidden'); }
+  render();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) { autoOff('backgrounded'); render(); } });
+const cycle = d => setVariant(KEYS[(KEYS.indexOf(UI.variant) + d + KEYS.length) % KEYS.length]);
+document.getElementById('prev').onclick = () => cycle(-1);
+document.getElementById('next').onclick = () => cycle(1);
+document.addEventListener('keydown', ev => { if (ev.target.closest('input,textarea,[contenteditable]')) return; if (ev.key === 'ArrowLeft') cycle(-1); if (ev.key === 'ArrowRight') cycle(1); });
+if (!VARIANTS[UI.variant]) UI.variant = 'A';
+render();
+</script>
+</body>
+</html>
