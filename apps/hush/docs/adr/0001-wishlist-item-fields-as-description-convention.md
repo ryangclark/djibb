@@ -37,3 +37,12 @@ Parsing and writing live in **one Hush module**. Hush's form never shows the raw
 - On djibb.com the raw `description`, `Key: value` lines included, is shown and editable in the item edit panel (`EditPanel.svelte`). The parser must accept whatever comes back.
 - `createListItem` currently drops `description` on insert (GH #96). Under this convention every item depends on `description`, so fix that bug as a build slice rather than working around it. For claims it is a hard v1 blocker, because a checker has no follow-up `setItemFields` (ADR 0003).
 - **When to move to `meta`:** a second client needs to read these fields, or the server does (budget filters, link previews), or the field set has stopped changing after family use. Moving costs a protocol ADR plus a one-time migration of existing wishlists, and the single module makes the client side a swap.
+
+## Amendment: coming from the family spreadsheet (GH #121)
+
+A one-time move, not a sync. Year-to-year continuity inside Hush needs none of it: Wishlists are year-round, and next year's Exchange is started from last year's.
+
+- **Paste or start from scratch.** An owner either starts an empty Wishlist or pastes rows copied from their sheet tab. Hush reads the columns into the fields above (name, `Link:`, `Price:`, notes, want-count) and shows a preview with a checkbox per row before anything is saved. No Sheets API (Drive scopes and Google's app verification), no CSV upload.
+- **Each owner imports their own list,** or a parent imports their child's. Never the Organizer for everyone, since whoever imports becomes the owner.
+- **Purchased is not imported.** Rows marked Purchased, and struck-through rows (read from the clipboard's HTML when possible), start unticked. Claims start fresh with each Exchange, and the owner never learns who bought what.
+- **Cutover:** once the family switches, the sheet becomes view-only history. No running both, because two places to claim means double-buys.
