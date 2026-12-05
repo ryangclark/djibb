@@ -101,6 +101,31 @@ export async function resolveRequestRole(
         workspaceId: string | null;
     },
 ): Promise<AuthorizationRole> {
+    return (await resolveRequestActor(deps, input)).role;
+}
+
+/**
+ * The request's role *and* the account it was resolved for (GH #111) —
+ * the account the request is authorized as, which is the author the
+ * audit log records. Same ladder and selection as
+ * {@link resolveRequestRole}:
+ *
+ * - a valid `activeAccountId` → that account;
+ * - else the account whose grant was selected (explicit, then
+ *   workspace; first account within a level);
+ * - else (every account at the default floor, where the role doesn't
+ *   depend on the account) → the first account;
+ * - anonymous → `null`.
+ */
+export async function resolveRequestActor(
+    deps: RoleResolutionDeps,
+    input: {
+        principal: RequestPrincipal;
+        activeAccountId: string | null;
+        rules: AuthorizationRules;
+        workspaceId: string | null;
+    },
+): Promise<{ role: AuthorizationRole; accountId: string | null }> {
     const { rules, workspaceId } = input;
     const accounts = principalAccounts(input.principal);
 
@@ -116,9 +141,15 @@ export async function resolveRequestRole(
     const activeAccount = input.activeAccountId
         ? accounts.find(a => a.id === input.activeAccountId) ?? null
         : null;
-    if (activeAccount) return ladder(activeAccount.id);
+    if (activeAccount) {
+        return {
+            role: await ladder(activeAccount.id),
+            accountId: activeAccount.id,
+        };
+    }
 
     type Candidate = {
+        accountId: string;
         role: AuthorizationRole;
         source: 'explicit' | 'workspace' | 'default';
     };
@@ -134,6 +165,7 @@ export async function resolveRequestRole(
             );
         }
         candidates.push({
+            accountId: account.id,
             role: resolveRole({ account_id: account.id }, rules, workspaceRole),
             source: hasExplicit
                 ? 'explicit'
@@ -143,11 +175,16 @@ export async function resolveRequestRole(
         });
     }
 
-    const explicit = candidates.find(c => c.source === 'explicit');
-    if (explicit) return explicit.role;
-    const workspace = candidates.find(c => c.source === 'workspace');
-    if (workspace) return workspace.role;
-    return resolveRole(null, rules, null);
+    const selected =
+        candidates.find(c => c.source === 'explicit') ??
+        candidates.find(c => c.source === 'workspace');
+    if (selected) {
+        return { role: selected.role, accountId: selected.accountId };
+    }
+    return {
+        role: resolveRole(null, rules, null),
+        accountId: accounts[0]?.id ?? null,
+    };
 }
 
 /**

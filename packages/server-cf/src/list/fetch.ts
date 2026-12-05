@@ -36,7 +36,7 @@ import { GetMembership } from '../workspace/service';
 import {
     requireManager,
     requireReadable,
-    resolveRequestRole,
+    resolveRequestActor,
     resolvePreInitRole,
     type RoleResolutionDeps,
 } from '../auth/resolver';
@@ -57,6 +57,23 @@ function roleDeps(d1: D1Database): RoleResolutionDeps {
         getMembershipRole: async (accountId, workspaceId) =>
             (await GetMembership(d1, accountId, workspaceId))?.role ?? null,
     };
+}
+
+/**
+ * The one account a push's envelopes claim to act as, or null when none
+ * claims one or they disagree (then grant specificity picks the actor and
+ * the DO refuses the dissenters). GH #111.
+ */
+function pushAccountClaim(pushRequest: PushRequestV1): string | null {
+    let claim: string | null = null;
+    for (const m of pushRequest.mutations ?? []) {
+        const args = m?.args as Record<string, unknown> | null | undefined;
+        const id = args && typeof args === 'object' ? args.accountId : null;
+        if (typeof id !== 'string' || !id) continue;
+        if (claim && claim !== id) return null;
+        claim = id;
+    }
+    return claim;
 }
 
 /**
@@ -203,15 +220,14 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             return;
         }
 
-        c.set(
-            'authorized_role',
-            await resolveRequestRole(roleDeps(c.env.DJIBB_AUTH), {
-                principal: c.get('principal'),
-                activeAccountId: c.req.header(ACTIVE_ACCOUNT_HEADER) || null,
-                rules: entity.authorization_rules,
-                workspaceId: entity.workspace_id,
-            }),
-        );
+        const actor = await resolveRequestActor(roleDeps(c.env.DJIBB_AUTH), {
+            principal: c.get('principal'),
+            activeAccountId: c.req.header(ACTIVE_ACCOUNT_HEADER) || null,
+            rules: entity.authorization_rules,
+            workspaceId: entity.workspace_id,
+        });
+        c.set('authorized_role', actor.role);
+        c.set('authorized_account_id', actor.accountId);
 
         await next();
     });
@@ -444,6 +460,24 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             throw new ValidationError();
         })) as PushRequestV1;
 
+        // The acting account (GH #111): the account this push is
+        // authorized as, i.e. the one its role is resolved for. The DO
+        // stamps it onto every mutation as the author, so the audit log
+        // never trusts the envelope's `accountId`. Selection, in order:
+        // the `X-Djibb-Active-Account` header, then the envelope's own
+        // `accountId` (Replicache's pusher sends no header, so this is how
+        // a multi-account browser says who it is acting as), then grant
+        // specificity / the first account. Each is used only if the
+        // principal holds it. Whichever is chosen, the role is that
+        // account's own, so one account can't act under another's grant.
+        const principal = c.get('principal');
+        const heldAccount = (id: string | null | undefined) =>
+            id && principalAccounts(principal).some(a => a.id === id)
+                ? id
+                : null;
+        const headerAccount = heldAccount(c.req.header(ACTIVE_ACCOUNT_HEADER));
+        let actingAccountId: string | null = null;
+
         // Pre-init authorization: per ADR 0003 the DO is the single
         // writer for entity metadata, so the worker no longer touches
         // D1 here. It still validates session ownership of the claimed
@@ -486,14 +520,41 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
                 );
             }
 
+            // A signed-in creator who left `accountId` empty creates as
+            // (and owns as) their acting account rather than authoring
+            // nothing. An unheld claim still reaches `resolvePreInitRole`
+            // so it is refused exactly as before.
+            actingAccountId =
+                headerAccount ??
+                initArgs.accountId ??
+                principalAccounts(principal)[0]?.id ??
+                null;
             c.set(
                 'authorized_role',
                 await resolvePreInitRole(roleDeps(c.env.DJIBB_AUTH), {
-                    principal: c.get('principal'),
-                    claimedAccountId: initArgs.accountId ?? null,
+                    principal,
+                    claimedAccountId: actingAccountId,
                     claimedWorkspaceId: initArgs.workspaceId ?? null,
                 }),
             );
+        } else {
+            actingAccountId = c.get('authorized_account_id');
+            const selected =
+                headerAccount ?? heldAccount(pushAccountClaim(pushRequest));
+            if (selected && selected !== actingAccountId) {
+                const entity = c.get('entity')!;
+                const actor = await resolveRequestActor(
+                    roleDeps(c.env.DJIBB_AUTH),
+                    {
+                        principal,
+                        activeAccountId: selected,
+                        rules: entity.authorization_rules,
+                        workspaceId: entity.workspace_id,
+                    },
+                );
+                c.set('authorized_role', actor.role);
+                actingAccountId = actor.accountId;
+            }
         }
 
         // ADR 0009 Slice 3 redo: there is intentionally no HTTP-layer
@@ -542,6 +603,7 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             // Acting credential (ADR 0022 §5) — server-resolved at the
             // request→Account seam; null for cookie sessions / anonymous.
             actingCredentialId: actingCredentialId(c.get('principal')),
+            actingAccountId,
         });
         if (error) {
             return new Response(

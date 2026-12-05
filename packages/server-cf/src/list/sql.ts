@@ -601,7 +601,7 @@ export function InitializeTables(
         `CREATE TABLE IF NOT EXISTS mutations(
             "id" INTEGER NOT NULL,                  -- Per-client mutation ID (Replicache assigns these monotonically per client)
             "client_id" TEXT NOT NULL,              -- ID of the Replicache client that authored the mutation
-            "account_id" TEXT DEFAULT NULL,         -- Account ID from the mutation envelope, if any
+            "account_id" TEXT DEFAULT NULL,         -- Acting account, server-stamped (GH #111); NULL = anonymous
             "credential_id" TEXT DEFAULT NULL,      -- Acting issued-credential id (ADR 0022 §5); NULL for interactive sessions
             "args" TEXT DEFAULT NULL,               -- Stringified BODY args (envelope fields are NOT stored here; they have their own columns)
             "name" TEXT NOT NULL,                   -- Mutation name

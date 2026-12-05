@@ -207,6 +207,54 @@ function acceptReasonToOutcomeStatus(
     }
 }
 
+/**
+ * Stamp the acting account onto a mutation's envelope (GH #111), in place,
+ * before anything reads it: preflights, the mutator ctx (`initList` makes
+ * `ctx.accountId` the owner; `claimEntity`, `transferOwnership`, ... act as
+ * it), the operator check, the post-commit fold, and the audit log's
+ * `account_id`. The envelope `accountId` is a client claim; the acting
+ * account is the one the push was authorized as.
+ *
+ * - `foreign`: the envelope names an account the principal doesn't hold.
+ *   Left untouched so `handleMutation`'s cross-account check throws as it
+ *   always has (an expired session's offline queue retries after re-auth).
+ * - `mismatch`: it names a held account other than the acting one. The
+ *   envelope is rewritten to the acting account (who actually pushed) and
+ *   the caller refuses the mutation with skip-and-ack.
+ * - `stamped`: absent or matching; the envelope now names the acting
+ *   account (null stays null for anonymous writes).
+ *
+ * `actingAccountId === undefined` is the direct-RPC path (system cascades,
+ * purge, signup mint, tests), which predates the stamp: the envelope's
+ * held claim stands as the actor. The HTTP `/push` route always passes it.
+ */
+function stampActingAccount(
+    mutation: MutationV1,
+    authorizedAccounts: Readonly<Account[]>,
+    actingAccountId: string | null | undefined
+): 'stamped' | 'mismatch' | 'foreign' {
+    const args = mutation.args as Record<string, unknown> | null;
+    // Malformed envelopes are left for `parseMutationEnvelope` to reject.
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        return 'stamped';
+    }
+    const raw = args.accountId;
+    if (raw != null && typeof raw !== 'string') return 'stamped';
+    const claimed = raw || null;
+    if (claimed && !authorizedAccounts.some(a => a.id === claimed)) {
+        return 'foreign';
+    }
+    if (actingAccountId === undefined) return 'stamped';
+    if (claimed && claimed !== actingAccountId) {
+        args.accountId = actingAccountId;
+        return 'mismatch';
+    }
+    if (actingAccountId !== null || 'accountId' in args) {
+        args.accountId = actingAccountId;
+    }
+    return 'stamped';
+}
+
 // `AlarmEventName` moved to `./alarm-events` (ADR 0026 series 1) so the
 // workspace cascade module (`workspace/cascade.ts`) and the DO import it
 // with no cycle. It's imported at the top of this file.
@@ -990,6 +1038,12 @@ export class DjibbList extends DurableObject {
          * NULL for interactive sessions / anonymous requests.
          */
         actingCredentialId?: string | null;
+        /**
+         * The account the push is authorized as (GH #111), stamped onto
+         * every mutation as its author — see {@link stampActingAccount}.
+         * Null for anonymous. Omitted only by trusted direct-RPC callers.
+         */
+        actingAccountId?: string | null;
     }) {
         return tryCatchAsync(this._handlePush(args));
     }
@@ -1000,12 +1054,14 @@ export class DjibbList extends DurableObject {
         listId,
         pushRequest,
         actingCredentialId = null,
+        actingAccountId,
     }: {
         authorizedAccounts: Readonly<Account[]>;
         authorizedRole: AuthorizationRole;
         listId: string;
         pushRequest: PushRequestV1;
         actingCredentialId?: string | null;
+        actingAccountId?: string | null;
     }) {
         // console.log('args:', arguments);
 
@@ -1160,6 +1216,55 @@ export class DjibbList extends DurableObject {
             // will produce if it succeeds. It's independent of the
             // per-client mutation ID.
             const nextVersion = listVersion + 1;
+
+            // Server-stamped author (GH #111). Runs before the preflight
+            // so every reader of `args.accountId` sees the acting account.
+            // An envelope naming a different held account is a permanent
+            // refusal: skip-and-ack (ADR 0020) like any authenticated
+            // authorization failure, logged under the account that pushed.
+            if (
+                expectedMutationId === mutation.id &&
+                stampActingAccount(
+                    mutation,
+                    authorizedAccounts,
+                    actingAccountId
+                ) === 'mismatch'
+            ) {
+                const message =
+                    'Mutation accountId does not match the account this request is authorized as.';
+                this.emitMutationOutcome(
+                    mutation.clientID,
+                    mutation.id,
+                    'auth',
+                    { reason: 'account_mismatch', message }
+                );
+                const envelopeResult = parseMutationEnvelope(mutation);
+                if (envelopeResult.ok) {
+                    const { envelope, rawBody } = envelopeResult.mutation;
+                    try {
+                        this.logMutationOutcome(
+                            envelope,
+                            rawBody,
+                            'skipped',
+                            actingCredentialId
+                        );
+                    } catch (error) {
+                        console.log(
+                            '`_handlePush()` account-mismatch skip setMutation log error:',
+                            error?.toString()
+                        );
+                    }
+                }
+                replicacheClient.lastMutationId = mutation.id;
+                replicacheClient.lastModifiedVersion = listVersion;
+                refusals.push({
+                    mutationId: mutation.id,
+                    status: 'auth',
+                    reason: 'account_mismatch',
+                    message,
+                });
+                continue;
+            }
 
             // Async preflight for mutators that depend on D1 state
             // (invitation-family per ADR 0009 Slice 3, setWorkspaceSlug
@@ -1423,7 +1528,10 @@ export class DjibbList extends DurableObject {
         // Cross-account check: a mutation may claim an `accountId`
         // (for offline / multi-account flows). If it does, that account
         // must be one the session is signed in as. Envelope-level
-        // concern, handled before execute.
+        // concern, handled before execute. On the `/push` path the claim
+        // has already been replaced by the server-stamped acting account
+        // (`stampActingAccount`, GH #111); only a foreign claim reaches
+        // here un-stamped.
         if (
             envelope.accountId &&
             !authorizedAccounts.some(a => a.id === envelope.accountId)
@@ -1482,10 +1590,10 @@ export class DjibbList extends DurableObject {
                 store: createSqlStorageEntityStore(this.sql),
                 role: authorizedRole,
                 nextVersion,
-                // Privileged-write gate. Safe to trust here: the
-                // cross-account check above has already verified
-                // `envelope.accountId` belongs to the session, so only the
-                // operator's own session can match the constant.
+                // Privileged-write gate. Safe to trust here:
+                // `envelope.accountId` is the server-stamped acting account
+                // (GH #111) and the cross-account check above verified it
+                // belongs to the session, so only the operator can match.
                 isOperator: envelope.accountId === OPERATOR_ACCOUNT_ID,
             });
 
