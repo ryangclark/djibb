@@ -1,0 +1,301 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. Ticket: "What do the owner's and Organizer's screens look like:
+  Wishlist editor, lenses, draw setup?" (GH #123, map GH #76).
+
+  Built on the shell chosen in GH #122: bottom tabs Exchanges · Purchases · My List · Inbox,
+  a people-card grid as the Exchange landing, routine actions behind ⋮ / ⚙.
+  Variants (?variant=A|B|C, ←/→, or the bottom bar) disagree only about:
+    - My List: how the owner edits items, lenses, and removing an item (grace period?)
+    - Organizer: where Exchange setup, join links, rules and the draw live
+  Signed in as Ryan, who organizes the Siblings Secret Santa and is also in it.
+  In-memory only; reload resets. The right-hand panel shows the state.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE · Hush owner & Organizer screens</title>
+<style>
+  :root { --ink:#1d1b26; --soft:#6b6878; --line:#e6e3ee; --bg:#faf8fc; --accent:#5b3fd1; --taken:#a7a3b3; --warn:#b4541a; --ok:#2f7d4f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 -apple-system, system-ui, sans-serif; color:var(--ink); background:#ecebf1; display:flex; gap:24px; justify-content:center; padding:24px 24px 90px; flex-wrap:wrap; }
+  .phone { width:390px; height:780px; background:var(--bg); border-radius:36px; box-shadow:0 10px 40px #0002; overflow:hidden; position:relative; display:flex; flex-direction:column; border:8px solid #1d1b26; }
+  .scroll { overflow-y:auto; flex:1; }
+  .panel { width:360px; font:12px/1.4 ui-monospace, monospace; background:#fff; border-radius:12px; padding:12px; height:780px; overflow:auto; }
+  .panel h3 { font:600 13px system-ui; margin:8px 0 4px; }
+  .panel pre { white-space:pre-wrap; background:#f5f4f8; padding:8px; border-radius:8px; }
+  .panel button { font:12px system-ui; margin:2px 0; display:block; width:100%; text-align:left; padding:6px 8px; border:1px solid var(--line); background:#fff; border-radius:6px; }
+  button { font:inherit; cursor:pointer; }
+  input[type=text] { width:100%; font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  .btn { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:10px 14px; font-weight:600; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .btn.small { padding:6px 10px; font-size:13px; }
+  .btn.wide { width:100%; }
+  .link { background:none; border:0; color:var(--accent); padding:0; font-size:13px; }
+  .muted { color:var(--soft); font-size:13px; }
+  .h { padding:14px 16px 6px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); }
+  .head { padding:14px 16px; background:#fff; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+  .title { font-size:22px; font-weight:700; }
+  .row { padding:12px 16px; border-bottom:1px solid var(--line); background:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .kebab { background:none; border:0; font-size:20px; color:var(--soft); padding:0 4px; line-height:1; }
+  .menu { position:absolute; right:12px; background:#fff; border-radius:12px; box-shadow:0 8px 30px #0003; z-index:15; min-width:220px; overflow:hidden; }
+  .menu button { display:block; width:100%; text-align:left; border:0; background:#fff; padding:12px 14px; border-bottom:1px solid var(--line); font-size:14px; }
+  .menu button.danger { color:#c0392b; }
+  .chip { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background:#efeaff; color:var(--accent); white-space:nowrap; }
+  .chip.ok { background:#e7f4ec; color:var(--ok); }
+  .chip.warn { background:#fdeee3; color:var(--warn); }
+  .chip.grey { background:#eeedf2; color:var(--soft); }
+  .note { margin:8px 16px; padding:10px 12px; border-radius:10px; background:#efeaff; color:var(--accent); font-size:13px; }
+  .note.warn { background:#fdeee3; color:var(--warn); }
+  .toast { position:absolute; left:12px; right:12px; bottom:80px; background:#1d1b26; color:#fff; border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; z-index:20; font-size:14px; }
+  .toast button { background:none; border:0; color:#c9bbff; font-weight:700; }
+  .tabs { display:flex; border-top:1px solid var(--line); background:#fff; }
+  .tabs button { flex:1; border:0; background:none; padding:10px 2px 14px; font-size:11px; color:var(--soft); }
+  .tabs button.on { color:var(--accent); font-weight:700; }
+  .tabs .ic { font-size:20px; display:block; }
+  .grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; padding:4px 16px 16px; }
+  .tile { background:#fff; border-radius:16px; padding:12px 6px 10px; text-align:center; box-shadow:0 2px 8px #0001; position:relative; }
+  .av { width:48px; height:48px; border-radius:50%; background:#efeaff; color:var(--accent); display:flex; align-items:center; justify-content:center; font-weight:700; margin:0 auto 6px; }
+  .tile .kebab { position:absolute; top:4px; right:4px; font-size:16px; }
+  .tile .st { font-size:11px; margin-top:4px; }
+  .sheet-bg { position:absolute; inset:0; background:#0006; display:flex; align-items:flex-end; z-index:12; }
+  .sheet { background:var(--bg); width:100%; border-radius:20px 20px 0 0; max-height:90%; overflow:auto; padding-bottom:14px; }
+  .sheet .sh { padding:14px 16px; display:flex; justify-content:space-between; align-items:center; font-weight:700; }
+  .field { padding:6px 16px; }
+  .field label { font-size:12px; color:var(--soft); display:block; margin-bottom:2px; }
+  .toggle { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:12px 16px; background:#fff; border-bottom:1px solid var(--line); }
+  .sw { width:44px; height:26px; border-radius:13px; background:#ddd; position:relative; border:0; flex:none; }
+  .sw::after { content:''; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .15s; }
+  .sw.on { background:var(--ok); } .sw.on::after { left:21px; }
+  .steps { margin:10px 16px; background:#fff; border-radius:16px; box-shadow:0 2px 10px #0001; overflow:hidden; }
+  .step { display:flex; gap:10px; align-items:center; padding:12px 14px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .step .n { width:26px; height:26px; border-radius:50%; background:#efeaff; color:var(--accent); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px; flex:none; }
+  .step.done .n { background:var(--ok); color:#fff; }
+  .sheetrow { display:grid; grid-template-columns:1fr 70px 34px 34px; gap:0; background:#fff; border-bottom:1px solid var(--line); align-items:center; }
+  .sheetrow > * { padding:10px 8px; border-right:1px solid var(--line); font-size:14px; }
+  .sheetrow.hd > * { font-size:11px; color:var(--soft); text-transform:uppercase; padding:6px 8px; background:#f5f4f8; }
+  .cell[contenteditable] { outline:none; } .cell[contenteditable]:focus { background:#fffbe6; }
+  .eye { text-align:center; cursor:pointer; }
+  .footer { padding:10px 16px; background:#fff; border-top:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .lenschips { display:flex; gap:6px; padding:10px 16px; overflow-x:auto; }
+  .lenschips button { border:1px solid var(--line); background:#fff; border-radius:99px; padding:5px 12px; font-size:13px; white-space:nowrap; }
+  .lenschips button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .card { margin:8px 16px; background:#fff; border-radius:14px; padding:12px 14px; box-shadow:0 2px 8px #0001; cursor:pointer; }
+  .switcher { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#111; color:#fff; border-radius:99px; padding:6px 10px; display:flex; gap:10px; align-items:center; box-shadow:0 6px 20px #0005; font:13px system-ui; z-index:99; }
+  .switcher button { background:#333; color:#fff; border:0; border-radius:99px; width:30px; height:30px; }
+</style>
+</head>
+<body>
+<div class="phone" id="phone"></div>
+<div class="panel" id="panel"></div>
+<div class="switcher"><button id="prev">←</button><span id="vlabel"></span><button id="next">→</button></div>
+<script>
+const S0 = {
+  me:'Ryan',
+  items:[
+    { id:'w1', name:'Rain jacket, blue, M', price:'$120', want:1, received:false, archived:false, hiddenIn:[] },
+    { id:'w2', name:'Cast-iron skillet, 12"', price:'$45', want:1, received:false, archived:false, hiddenIn:[] },
+    { id:'w3', name:'Wool hiking socks', price:'$22', want:3, received:false, archived:false, hiddenIn:['l1'] },
+    { id:'w4', name:'Hot sauce, anything weird', price:'', want:0, received:false, archived:false, hiddenIn:[] },
+    { id:'w5', name:'Piranesi (hardcover)', price:'$28', want:1, received:true, archived:false, hiddenIn:[] },
+  ],
+  lenses:[ { id:'l1', name:'For the Shermans', mode:'everything except what I hide' } ],
+  ex:{ id:'ss', name:'Siblings Secret Santa 2027', date:'Dec 25', mode:'assigned', organizer:'Ryan', drawn:false,
+    slots:[
+      { name:'Dan', status:'joined' }, { name:'Liz', status:'joined' }, { name:'Megan', status:'sent' },
+      { name:'Ryan', status:'joined', you:true }, { name:'Sarah', status:'unsent' }, { name:'Tom', status:'joined' } ],
+    couples:[['Ryan','Liz'],['Megan','Tom'],['Dan','Sarah']], avoidSwaps:false, avoidLastYear:false, pins:[] },
+};
+let S = JSON.parse(JSON.stringify(S0));
+const UI = { variant:new URLSearchParams(location.search).get('variant') || 'A', tab:'list', page:null, menu:null, sheet:null, toast:null, lens:'all', log:[], setup:null };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const log = m => { UI.log.unshift(m); UI.log = UI.log.slice(0, 14); };
+const item = id => S.items.find(i => i.id === id);
+const live = () => S.items.filter(i => !i.archived);
+const wantTxt = i => i.want === 0 ? 'as many as you like' : i.want > 1 ? `×${i.want}` : '';
+const joined = () => S.ex.slots.filter(s => s.status === 'joined').length;
+const statusChip = s => s.you ? '<span class="chip grey">you</span>' : s.status === 'joined' ? '<span class="chip ok">joined</span>' : s.status === 'sent' ? '<span class="chip">link sent</span>' : s.status === 'none' ? '<span class="chip grey">no account</span>' : '<span class="chip warn">not sent</span>';
+const oddsNote = () => S.ex.avoidSwaps ? 'With avoid-swaps on, a couple who compare notes guess their own giver right 50% of the time.' : 'A couple who compare notes guess their own giver right 30% of the time (blind: 25%).';
+function menu(items) { return `<div class="menu" style="top:${UI.menu.y}px">${items.map(([l, act, v, cls]) => `<button class="${cls||''}" data-act="${act}" data-v="${v||''}">${l}</button>`).join('')}<button data-act="closemenu">Cancel</button></div>`; }
+const kebab = (key, extra='') => `<button class="kebab" data-act="menu" data-v="${key}" ${extra}>⋮</button>`;
+function toast() { return UI.toast ? `<div class="toast"><span>${esc(UI.toast.msg)}</span>${UI.toast.undo ? '<button data-act="undo">Undo</button>' : ''}</div>` : ''; }
+function tabs() {
+  const t = (k, ic, l) => `<button class="${UI.tab===k?'on':''}" data-act="tab" data-v="${k}"><span class="ic">${ic}</span>${l}</button>`;
+  return `<div class="tabs">${t('ex','🎄','Exchanges')}${t('purch','✓','Purchases')}${t('list','📝','My List')}${t('inbox','✉️','Inbox')}</div>`;
+}
+function stubTab(name) { return `<div class="head"><div class="title">${name}</div></div><div class="note">Chosen in #122; not part of this prototype.</div>`; }
+function removeItem(id, how) {
+  const i = item(id); i.archived = true; UI.menu = null;
+  const grace = UI.variant === 'B';
+  UI.toast = { msg: grace ? `Removed. Givers find out in 1 hour.` : `Removed “${i.name}”.`, undo:true, id };
+  log(grace ? `${id} removed quietly: claimers see "Removed" in 1h unless undone` : `${id} removed: claimers see "Removed" now; undo for 10s`);
+  clearTimeout(UI.tt); UI.tt = setTimeout(() => { UI.toast = null; render(); }, grace ? 15000 : 10000);
+}
+function drawNow() {
+  if (S.ex.slots.some(s => s.status === 'unsent')) log('drew before everyone joined (allowed: slots are enough)');
+  S.ex.drawn = true; UI.sheet = 'drawn'; UI.page = UI.page; log('draw: service computed it; Organizer sees no pairs');
+}
+// ---------- shared Organizer pieces ----------
+function rulesBlock() {
+  return `<div class="h">Rules</div>
+    <div class="toggle"><div><b>Couples don't draw each other</b><div class="muted">${S.ex.couples.map(c => c.join(' & ')).join(' · ')}</div></div><span class="chip ok">on</span></div>
+    <div class="toggle"><div><b>Avoid swaps</b><div class="muted">Makes it easier to guess who drew whom in small groups.</div></div><button class="sw ${S.ex.avoidSwaps?'on':''}" data-act="swaps"></button></div>
+    <div class="toggle"><div><b>Avoid last year's pairs</b><div class="muted">Nothing to avoid yet: last year wasn't in Hush.</div></div><button class="sw ${S.ex.avoidLastYear?'on':''}" data-act="lastyear"></button></div>
+    <div class="note">${oddsNote()} 80 possible draws; the rules decide none of them on their own.</div>
+    <div class="toggle"><div><b>Pins</b><div class="muted">${S.ex.pins.length ? S.ex.pins.join(', ') : 'None. Pin a pair by hand and the rest are drawn around it.'}</div></div><button class="btn small ghost" data-act="pin">+ Pin</button></div>`;
+}
+function drawnSheet() {
+  return `<div class="sheet-bg"><div class="sheet"><div class="sh">Names are drawn <button class="link" data-act="closesheet">Done</button></div>
+    <div class="note">Nobody can see the whole draw, not even you. Everyone gets a one-time name opening, you included.</div>
+    <div class="field"><button class="btn wide" data-act="tell">Tell everyone</button><div class="muted" style="margin-top:6px">Opens your share sheet: “Names are drawn! Open Hush to see yours: hush.gifts/…”</div></div></div></div>`;
+}
+function slotMenu(name) {
+  const s = S.ex.slots.find(x => x.name === name);
+  if (s.you) return menu([['Edit your display name','noop']]);
+  const opts = [];
+  if (s.status !== 'joined' && s.status !== 'none') opts.push([s.status==='unsent'?'Send join link…':'Send link again…','sendlink',name], ['Copy link','copylink',name], ['Reissue link (kills the old one)','reissue',name]);
+  if (s.status === 'joined') opts.push(['Unbind (wrong person joined)','unbind',name,'danger']);
+  if (s.status !== 'joined') opts.push([s.status==='none'?'Has an account now':'No account (child): receives only','noacct',name]);
+  opts.push(['Remove from Exchange','dropslot',name,'danger']);
+  return menu(opts);
+}
+// ---------- My List variants ----------
+function listA() { // plain rows, ⋮ per row, header ⋮ for lenses/paste; immediate remove + 10s undo
+  const rows = live().map(i => `<div class="row"><div><div>${i.received?'<s class="muted">':''}${esc(i.name)}${i.received?'</s>':''}</div><div class="muted">${[i.price, wantTxt(i), i.hiddenIn.length?'hidden from the Shermans':''].filter(Boolean).join(' · ')}</div></div>${kebab('item:'+i.id)}</div>`).join('');
+  return `<div class="head"><div><div class="title">My List</div><div class="muted">Everyone sees this unless a lens says otherwise</div></div>${kebab('listhead')}</div>
+    <div class="scroll">${rows}<div style="padding:12px 16px"><button class="btn wide" data-act="add">+ Add an item</button></div></div>`;
+}
+function listB() { // cards + bottom-sheet editor, lens chips preview what each audience sees; 1-hour quiet grace
+  const view = UI.lens === 'all' ? live() : live().filter(i => !i.hiddenIn.includes(UI.lens));
+  return `<div class="head"><div><div class="title">My List</div><div class="muted">Previewing: ${UI.lens==='all'?'everyone':esc(S.lenses[0].name)}</div></div>${kebab('listhead')}</div>
+    <div class="lenschips"><button class="${UI.lens==='all'?'on':''}" data-act="lens" data-v="all">Everyone</button>${S.lenses.map(l => `<button class="${UI.lens===l.id?'on':''}" data-act="lens" data-v="${l.id}">${esc(l.name)}</button>`).join('')}<button data-act="newlens">+ Lens</button></div>
+    <div class="scroll">${view.map(i => `<div class="card" data-act="edit" data-v="${i.id}"><b>${esc(i.name)}</b> ${i.received?'<span class="chip grey">received</span>':''}<div class="muted">${[i.price, wantTxt(i)].filter(Boolean).join(' · ')}</div></div>`).join('')}
+    <div style="padding:8px 16px"><button class="btn wide" data-act="add">+ Add an item</button></div></div>`;
+}
+function listC() { // spreadsheet-like rows, inline edit, a column per lens (👁), like the family sheet
+  return `<div class="head"><div><div class="title">My List</div><div class="muted">Tap a cell to edit. 👁 = who sees it.</div></div>${kebab('listhead')}</div>
+    <div class="scroll"><div class="sheetrow hd"><span>Item</span><span>Price</span><span title="Everyone">All</span><span title="For the Shermans">Sh.</span></div>
+    ${live().map(i => `<div class="sheetrow"><span class="cell" contenteditable data-cell="${i.id}" style="${i.received?'text-decoration:line-through;color:var(--taken)':''}">${esc(i.name)}</span><span class="cell" contenteditable>${esc(i.price)}</span><span class="eye">👁</span><span class="eye" data-act="eye" data-v="${i.id}">${i.hiddenIn.includes('l1')?'·':'👁'}</span></div>`).join('')}
+    <div class="sheetrow"><span class="cell muted" data-act="add">+ new row</span><span></span><span></span><span></span></div>
+    <div class="muted" style="padding:10px 16px">Swipe a row left to remove it (here: ⋮ in the header → Remove…).</div></div>`;
+}
+function editSheet() {
+  const i = item(UI.sheet.id);
+  return `<div class="sheet-bg"><div class="sheet"><div class="sh">Edit item <button class="link" data-act="closesheet">Done</button></div>
+    <div class="field"><label>Name</label><input type="text" value="${esc(i.name)}" data-name="${i.id}"></div>
+    <div class="field"><label>Price</label><input type="text" value="${esc(i.price)}"></div>
+    <div class="field"><label>How many</label><div class="muted">${wantTxt(i) || '1'}</div></div>
+    <div class="toggle"><div><b>Show to the Shermans</b><div class="muted">Lens: ${esc(S.lenses[0].name)}</div></div><button class="sw ${i.hiddenIn.includes('l1')?'':'on'}" data-act="eye" data-v="${i.id}"></button></div>
+    <div class="field" style="display:flex;gap:8px;margin-top:8px"><button class="btn small ghost" data-act="received" data-v="${i.id}">${i.received?'Not received':'Mark received'}</button><button class="btn small ghost" style="color:#c0392b;border-color:#c0392b" data-act="remove" data-v="${i.id}">Remove</button></div></div></div>`;
+}
+// ---------- Exchange / Organizer variants ----------
+function grid(withStatus) {
+  return `<div class="grid">${S.ex.slots.map(s => `<div class="tile">${withStatus ? kebab('slot:'+s.name) : ''}<div class="av">${s.you?'★':s.name[0]}</div><div style="font-size:13px">${s.you?'You':s.name}</div>${withStatus ? `<div class="st">${statusChip(s)}</div>` : ''}</div>`).join('')}</div>`;
+}
+function exHead() { return `<div class="head"><div><div class="title" style="font-size:19px">${esc(S.ex.name)}</div><div class="muted">${S.ex.date} · ${S.ex.mode} · you organize this</div></div>${kebab('exhead')}</div>`; }
+function exA() { // participant grid stays clean; Organizer tools behind ⋮ → Manage page
+  if (UI.page === 'manage') return `<div class="head"><div><button class="link" data-act="back">‹ ${esc(S.ex.name)}</button><div class="title">Manage</div></div></div><div class="scroll">
+      <div class="h">People & join links · ${joined()} of ${S.ex.slots.length} joined</div>
+      ${S.ex.slots.map(s => `<div class="row"><span>${s.you?'You':s.name}</span><span>${statusChip(s)} ${kebab('slot:'+s.name)}</span></div>`).join('')}
+      <div style="padding:10px 16px"><button class="btn small ghost" data-act="addslot">+ Add a person</button></div>
+      ${rulesBlock()}
+      <div class="h">Draw</div><div style="padding:0 16px 10px">${S.ex.drawn ? `<div class="muted">Drawn. Late joiners and dropouts are patched in.</div><button class="link" data-act="menu" data-v="drawmenu">Redraw / undo draw…</button>` : `<button class="btn wide" data-act="draw">Draw names</button>`}</div>
+      <div class="h">Reveal & close</div><div class="toggle"><div><b>Reveal assignments on the day</b><div class="muted">Off: signed claims still reveal.</div></div><button class="sw" data-act="noop"></button></div>
+      <div class="row"><span>Co-organizers</span><span class="muted">none ›</span></div><div class="row"><span class="muted">Closes ~30 days after Dec 25</span><button class="link" data-act="noop">Close now</button></div></div>`;
+  return `${exHead()}<div class="scroll">${grid(false)}<div class="muted" style="padding:0 16px">Organizer tools: ⋮ → Manage.</div></div>`;
+}
+function exB() { // setup checklist card on the landing until drawn, then collapses into ⋮
+  const st = [
+    ['People & join links', joined() === S.ex.slots.length, `${joined()} of ${S.ex.slots.length} joined`, 'people'],
+    ['Rules', true, 'Couples excluded · soft rules off', 'rules'],
+    ['Draw names', S.ex.drawn, S.ex.drawn ? 'Drawn' : 'You can draw before everyone joins', 'draw'] ];
+  const steps = S.ex.drawn ? '' : `<div class="steps"><div style="padding:12px 14px;font-weight:700">Set up your Exchange</div>${st.map(([t, done, sub, k], n) => `<div class="step ${done?'done':''}" data-act="setup" data-v="${k}"><span class="n">${done?'✓':n+1}</span><div><div>${t}</div><div class="muted">${sub}</div></div></div>`).join('')}</div>`;
+  let sheet = '';
+  if (UI.setup === 'people') sheet = `<div class="sheet-bg"><div class="sheet"><div class="sh">People & join links <button class="link" data-act="closesetup">Done</button></div>${S.ex.slots.map(s => `<div class="row"><span>${s.you?'You':s.name}</span><span>${statusChip(s)} ${kebab('slot:'+s.name)}</span></div>`).join('')}</div></div>`;
+  if (UI.setup === 'rules') sheet = `<div class="sheet-bg"><div class="sheet"><div class="sh">Rules <button class="link" data-act="closesetup">Done</button></div>${rulesBlock()}</div></div>`;
+  return `${exHead()}<div class="scroll">${steps}${grid(false)}</div>${sheet}`;
+}
+function exC() { // Organizer status lives on the grid itself; sticky footer drives the draw
+  return `${exHead()}<div class="scroll">${grid(true)}<div class="muted" style="padding:0 16px">Only you and co-organizers see link status and the ⋮ on each card.</div></div>
+    <div class="footer"><span class="muted">${S.ex.drawn ? 'Names drawn' : `${joined()} of ${S.ex.slots.length} joined`}</span>${S.ex.drawn ? `<button class="btn small ghost" data-act="tell">Tell everyone</button>` : `<button class="btn small" data-act="drawsheet">Draw names…</button>`}</div>
+    ${UI.sheet === 'drawsetup' ? `<div class="sheet-bg"><div class="sheet"><div class="sh">Draw names <button class="link" data-act="closesheet">Cancel</button></div>${rulesBlock()}<div class="field"><button class="btn wide" data-act="draw">Draw now</button></div></div></div>` : ''}`;
+}
+const VARIANTS = { A:['Rows + Manage page', listA, exA], B:['Cards & sheets + setup checklist', listB, exB], C:['Sheet-like list + status on the grid', listC, exC] };
+const KEYS = Object.keys(VARIANTS);
+function phone() {
+  const V = VARIANTS[UI.variant];
+  let body = UI.tab === 'list' ? V[1]() : UI.tab === 'ex' ? V[2]() : stubTab(UI.tab === 'purch' ? 'Purchases' : 'Inbox');
+  if (UI.sheet && UI.sheet.id) body += editSheet();
+  if (UI.sheet === 'drawn') body += drawnSheet();
+  if (UI.menu) {
+    const k = UI.menu.key;
+    if (k.startsWith('item:')) { const id = k.slice(5), i = item(id); body += menu([['Edit','edit',id],[i.received?'Not received':'Mark received','received',id],[i.hiddenIn.length?'Show to the Shermans':'Hide from the Shermans','eye',id],['Remove','remove',id,'danger']]); }
+    else if (k === 'listhead') body += menu([['Lenses…','noop'],['Paste from a spreadsheet…','paste'], ...(UI.variant==='C' ? [['Remove…','remove','w2','danger']] : []), ['Received items','noop']]);
+    else if (k === 'exhead') body += menu([['Your name','noop'], ...(UI.variant==='A' ? [['Manage','manage']] : []), ['Invite a co-organizer','noop'],['Exchange details','noop'],['Leave','noop','','danger']]);
+    else if (k.startsWith('slot:')) body += slotMenu(k.slice(5));
+    else if (k === 'drawmenu') body += menu([['Redraw (everyone gets a new name)','redraw','','danger'],['Undo draw','undodraw','','danger']]);
+  }
+  return `<div class="scroll" style="display:flex;flex-direction:column">${body}</div>${toast()}${tabs()}`;
+}
+function render() {
+  document.getElementById('phone').innerHTML = phone();
+  document.getElementById('vlabel').textContent = `${UI.variant} (${VARIANTS[UI.variant][0]})`;
+  document.getElementById('panel').innerHTML = `<h3>Try</h3><button data-act="tab" data-v="list">My List tab</button><button data-act="tab" data-v="ex">Exchanges tab (you organize)</button><button data-act="reset">Reset</button>
+    <h3>UI</h3><pre>${esc(JSON.stringify({ variant:UI.variant, tab:UI.tab, page:UI.page, lens:UI.lens, sheet:UI.sheet, setup:UI.setup }, null, 1))}</pre>
+    <h3>Log</h3><pre>${UI.log.map(esc).join('\n') || '—'}</pre>
+    <h3>What the Organizer can never see</h3><pre>the pairs (service computes; each giver sees only theirs)\nclaims on their own list\nwho joined through which link beyond "joined"</pre>
+    <h3>Data</h3><pre>${esc(JSON.stringify({ items:S.items.map(i => `${i.id} ${i.name}${i.archived?' [removed]':''}${i.received?' [received]':''}${i.hiddenIn.length?' [hidden: Shermans]':''}`), slots:S.ex.slots.map(s => `${s.name}: ${s.status}`), drawn:S.ex.drawn, avoidSwaps:S.ex.avoidSwaps, pins:S.ex.pins }, null, 1))}</pre>`;
+}
+function setVariant(k) { Object.assign(UI, { variant:k, page:null, menu:null, sheet:null, setup:null, lens:'all' }); const u = new URL(location); u.searchParams.set('variant', k); history.replaceState(null,'',u); render(); }
+document.addEventListener('input', ev => { const id = ev.target.dataset.cell || ev.target.dataset.name; if (id) item(id).name = ev.target.value ?? ev.target.textContent; });
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('[data-act]'); if (!t) { if (UI.menu && !ev.target.closest('.menu')) { UI.menu = null; render(); } return; }
+  const a = t.dataset.act, v = t.dataset.v;
+  if (a !== 'menu') UI.menu = UI.menu && a === 'closemenu' ? null : UI.menu;
+  switch (a) {
+    case 'tab': UI.tab = v; UI.page = null; UI.menu = null; break;
+    case 'menu': { const r = t.getBoundingClientRect(), pr = document.getElementById('phone').getBoundingClientRect(); UI.menu = { key:v, y: Math.min(r.bottom - pr.top, 430) }; break; }
+    case 'closemenu': UI.menu = null; break;
+    case 'edit': UI.menu = null; UI.sheet = { id:v }; break;
+    case 'closesheet': UI.sheet = null; break;
+    case 'received': item(v).received = !item(v).received; UI.menu = null; log(`${v} received=${item(v).received} (owner's taken mark)`); break;
+    case 'eye': { const i = item(v); i.hiddenIn = i.hiddenIn.length ? [] : ['l1']; UI.menu = null; log(`${v} ${i.hiddenIn.length?'hidden from':'shown to'} the Shermans (lens copy rewritten)`); break; }
+    case 'remove': UI.sheet = null; removeItem(v); break;
+    case 'undo': { const i = item(UI.toast.id); i.archived = false; log(`${i.id} undo: back on the list${UI.variant==='B'?' (givers never saw it go)':' (claimers\' "Removed" clears)'}`); UI.toast = null; break; }
+    case 'add': S.items.push({ id:'w'+(S.items.length+1), name:'New item', price:'', want:1, received:false, archived:false, hiddenIn:[] }); log('added item'); break;
+    case 'paste': UI.menu = null; log('→ paste import (decided in #121): preview, Purchased/struck rows unticked'); break;
+    case 'lens': UI.lens = v; break;
+    case 'newlens': log('new lens: name it for its audience; "everything except what I hide" by default'); break;
+    case 'manage': UI.menu = null; UI.page = 'manage'; break;
+    case 'back': UI.page = null; break;
+    case 'setup': if (v === 'draw') { drawNow(); } else UI.setup = v; break;
+    case 'closesetup': UI.setup = null; break;
+    case 'drawsheet': UI.sheet = 'drawsetup'; break;
+    case 'draw': UI.sheet = null; drawNow(); break;
+    case 'tell': log('share sheet: "Names are drawn! Open Hush to see yours"'); UI.sheet = null; break;
+    case 'swaps': S.ex.avoidSwaps = !S.ex.avoidSwaps; log('avoid swaps ' + S.ex.avoidSwaps); break;
+    case 'lastyear': S.ex.avoidLastYear = !S.ex.avoidLastYear; break;
+    case 'pin': S.ex.pins.push('Dan → Megan'); log('pinned Dan → Megan ("Set by Ryan" in Dan\'s name opening)'); break;
+    case 'sendlink': case 'copylink': { const s = S.ex.slots.find(x => x.name === v); if (a==='sendlink') s.status = 'sent'; UI.menu = null; log(`${a==='sendlink'?'share sheet':'copied'}: "This link is just for ${v}, don't post it in the group"`); break; }
+    case 'reissue': UI.menu = null; log(`${v}: new link, old one dead`); break;
+    case 'unbind': { const s = S.ex.slots.find(x => x.name === v); s.status = 'unsent'; UI.menu = null; log(`${v} unbound${S.ex.drawn?' — they may have seen a name: redraw offered':''}`); break; }
+    case 'noacct': { const s = S.ex.slots.find(x => x.name === v); s.status = s.status === 'none' ? 'unsent' : 'none'; UI.menu = null; log(`${v}: ${s.status==='none'?'no account, receives only, never drawn as giver':'gets a join link'}`); break; }
+    case 'dropslot': S.ex.slots = S.ex.slots.filter(x => x.name !== v); UI.menu = null; log(`${v} removed${S.ex.drawn?' (dropout patched: their giver takes their giftee)':''}`); break;
+    case 'addslot': S.ex.slots.push({ name:'Grandma', status:'unsent' }); log('added Grandma'); break;
+    case 'redraw': case 'undodraw': UI.menu = null; S.ex.drawn = a === 'redraw'; log(a === 'redraw' ? 'redraw: everyone gets a new name opening' : 'draw undone: givers told'); break;
+    case 'reset': S = JSON.parse(JSON.stringify(S0)); Object.assign(UI, { page:null, menu:null, sheet:null, setup:null, toast:null }); break;
+    case 'noop': UI.menu = null; log('(not prototyped)'); break;
+    default: return;
+  }
+  render();
+});
+const cycle = d => setVariant(KEYS[(KEYS.indexOf(UI.variant) + d + KEYS.length) % KEYS.length]);
+document.getElementById('prev').onclick = () => cycle(-1);
+document.getElementById('next').onclick = () => cycle(1);
+document.addEventListener('keydown', ev => { if (ev.target.closest('input,textarea,[contenteditable]')) return; if (ev.key === 'ArrowLeft') cycle(-1); if (ev.key === 'ArrowRight') cycle(1); });
+if (!VARIANTS[UI.variant]) UI.variant = 'A';
+render();
+</script>
+</body>
+</html>
