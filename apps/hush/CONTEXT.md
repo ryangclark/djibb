@@ -109,7 +109,7 @@ _Avoid_: purchased, delivered, done
 A named claim shows its giver to other givers; an anonymous one shows no one until its giver signs it.
 
 **Signing**:
-An anonymous claim's giver letting the other givers know it's theirs. Only the giver decides: now, on the day, or never. A named claim counts as signed from the start. The giftee learns nothing from signing.
+An anonymous claim's giver letting the other givers know it's theirs. Only the giver decides: now, on the day, or never. A named claim is one signed now, from the start. The giftee learns nothing from signing.
 _Avoid_: reveal (that's what the giftee gets), unmasking
 
 **Inbox**:

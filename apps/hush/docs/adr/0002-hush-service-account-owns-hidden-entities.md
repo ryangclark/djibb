@@ -52,7 +52,7 @@ From Hush ADR 0003 (GH #89):
 - **Caller tokens:** besides `GET /auth/session`, the service uses the caller's token once when they link a shared list, to prove they own it (and its master Wishlist). It still never stores the token.
 - **Exchange Lists:** the service is `editor`, not `viewer`, so it can write each participant's shared-list pointer after that ownership proof. (Superseded by GH #112 below: `admin` while the Exchange is open.)
 - **Never-do #6** excepts signing your *own* claim at your request (or on the day, as you chose), and delivering signed claims and assignments to a giftee's inbox in a reveal (GH #95), after the service verifies authorship in the audit log.
-- **Never-do #8** excepts restoring a claim tampered with by someone other than its author, writing a claim's `Signed:` line (formerly `Revealed:`), rewriting its `Sign:` timing at its giver's request, and writing the revealed marker (GH #95, #112).
+- **Never-do #8** excepts restoring a claim tampered with by someone other than its author, writing a claim's `Signed:` line (formerly `Revealed:`), rewriting its `Sign:` timing at its giver's request (GH #95, #112). Since GH #114 it also removes `Signed:` lines it didn't write; the revealed marker is gone.
 
 From Hush ADR 0005 (GH #92):
 
