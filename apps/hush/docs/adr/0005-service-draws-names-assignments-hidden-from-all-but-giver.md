@@ -1,6 +1,6 @@
 # ADR 0005: The service draws names; each assignment is visible only to its giver
 
-- **Status:** Accepted; amended by GH #95 and GH #112 (provisional, revisit at build)
+- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build)
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change)
 - **Decided in:** GH #92 (map: GH #76). Builds on Hush ADR 0002 (the service owns hidden entities).
@@ -16,13 +16,16 @@ The Organizer is nearly always a giftee in their own Exchange. With the spreadsh
 - **Rules:**
   - No self-draw. Always on.
   - **Exclusions:** the Organizer sets them per pair. They are stored one-way, and the UI defaults to adding both directions.
-  - **Avoid last year's pairs:** a soft rule. It reads the previous Exchange's assignments when there is one in Hush, so it does nothing in 2026. Last year's pairs from the spreadsheet are never typed in, because whoever typed them would learn them.
-  - **Avoid swaps** (A has B and B has A): a soft rule.
+  - **Avoid last year's pairs:** a soft rule, **off by default** (GH #115). It reads the previous Exchange's assignments when there is one in Hush, so it does nothing in 2026. Last year's pairs from the spreadsheet are never typed in, because whoever typed them would learn them.
+  - **Avoid swaps** (A has B and B has A): a soft rule, **off by default** (GH #115).
+  - The Organizer can turn either soft rule on. The toggle says "Makes it easier to guess who drew whom in small groups": with 3 couples excluded from each other, a couple who share their names guess their own giver right 30% of the time (blind: 25%), and 50% with avoid-swaps on. With 2 couples and avoid-swaps, only two draws exist and one name gives away all four.
   - A single big loop is not required.
 - Soft rules are dropped only when no draw satisfies them. If the hard rules have no solution, nothing is drawn, and the Organizer is told which participant is boxed in.
+- **Forced assignments** (GH #115): before drawing, the service counts the valid draws (cheap at family size). Any assignment that is the same in every valid draw was in effect chosen by the rules, so its giver's name opening says "The rules decided this one", like a pin. The Organizer is told beforehand how many assignments the rules force and can loosen them. Hush doesn't refuse such a draw.
+- **What Hush promises** (GH #115): nobody, the Organizer included, can *read* the draw. What can be *worked out* from the rules, your own name and family gossip is accepted, and Hush doesn't try to hide it.
 - **Pins:** the Organizer can pin pairs by hand, and the service draws the rest around them. Assigning everyone by hand is pinning everyone. A pinned assignment shows its giver "Set by <Organizer>". If the Organizer pins their *own* giver, Hush warns them that they will know who is giving to them.
 - **Timing:** names can be drawn before everyone has joined. The draw needs only participant slots, and each slot is bound to its person through its own join link (GH #112), so nobody else can join as "Grandma" and receive her assignment. A giver who joins later sees their assignment after their next `reconcile`.
-- **Late joiner** (no redraw): the service picks a random giver A, who has B, and makes it A → newcomer → B. **Dropout** (no redraw): whoever had the dropout takes the dropout's giftee. Both patches obey the same rules; if they can't, Hush offers a redraw. The changed giver and the newcomer each get a name opening. A patch tells the changed giver a second pairing (in A → newcomer → B, A can work out newcomer → B); see GH #115.
+- **Late joiner** (no redraw): the service picks a random giver A, who has B, and makes it A → newcomer → B. **Dropout** (no redraw): whoever had the dropout takes the dropout's giftee. Both patches obey the same rules; if they can't, Hush offers a redraw. The changed giver and the newcomer each get a name opening. A patch tells the changed giver a second pairing (in A → newcomer → B, A can work out newcomer → B). Accepted (GH #115): the Organizer's patch confirmation offers "Or redraw so nobody can work anything out".
 - **Redraw:** the Organizer can redraw at any time, after confirming. Every giver is told to check their new giftee. Claims are untouched, because they belong to Wishlists (ADR 0003).
 - **Undo draw:** the Organizer can ask the service to archive every assignment (they live in service-owned inboxes). Givers are told the draw was cancelled, and the Exchange's mode can change again. That is the only way to switch an assigned Exchange to open after names are drawn.
 - Every draw action needs owner or co-organizer `admin` on the Exchange List (ADR 0002).
@@ -46,7 +49,14 @@ The assignment is hidden on screen too, not just from other accounts, because th
 - **Name opening:** after a draw, redraw or patch, the giver's next open of the Exchange shows a one-time, full-screen "Open your name" moment. A pin's "Set by <Organizer>" is shown there.
 - **Afterwards** nothing in Hush marks, sorts or mentions the giftee: no banner on their list, no highlight on the Exchange home. The giver can see it again under "Your name" (in the Exchange menu), behind press-and-hold.
 - **No assignment-aware warning.** Claiming outside your assignment is `allow` in every Exchange (amends GH #84, which defaulted assigned Exchanges to `warn`), because a warning shown only on non-giftee lists would give the assignment away.
-- **Your own claims** show as a small ✓ on the item. The PR #110 review notes the ✓ itself can give an assignment away when a list is shown to others; GH #115. The full list is "My claims" in the menu, across everyone's lists rather than per person.
+- **Your own claims** (amended by GH #115): a ✓ on an item says *you* claimed it, which gives the assignment away when a list is pulled up in front of family. So the ✓s are hidden behind a control in the list header:
+  - **hold** to peek; **hold and slide** along the header (an unlock-style track) to keep them on; **one tap** on the lit button turns them off. Hard to turn on, easy to turn off. A single tap while off shows the hint "Hold to peek · slide to keep on".
+  - On desktop: hold the mouse or `M` to peek; drag the button or `Shift+M` to keep on.
+  - "Kept on" ends when you leave the Exchange, Hush goes to the background, or after a few minutes idle. The button stays lit while on.
+  - The ✓s start **off** in assigned Exchanges and **on** in open ones. Same control everywhere.
+  - With a screen reader on, the control is a plain "Show my claims" toggle with the same auto-off, also offered in the Exchange menu.
+  - The claim sheet still says "You already claimed this", so the check happens when you act even with ✓s off. **Taken** shows regardless, since it doesn't say by whom.
+- **My claims** is its own tab: everything you've claimed, for everyone, in every Exchange, grouped by person with each claim's note and a rough per-person total from `Price:` lines (marked approximate). It opens only with the same hold-and-slide and locks again when you leave it, like "Your name". To be tried in the giver-view prototype (`prototype/hush-giver-view`).
 
 ## Considered options
 
