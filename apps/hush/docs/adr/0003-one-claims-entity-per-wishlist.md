@@ -1,6 +1,6 @@
 # ADR 0003: One Claims entity per Wishlist, with integrity from a narrowed checker and service repair
 
-- **Status:** Accepted; amended by GH #95, GH #112 and GH #114 (provisional, revisit at build)
+- **Status:** Accepted; amended by GH #95, GH #112, GH #114 and GH #118 (provisional, revisit at build)
 - **Date:** 2026-11-15
 - **Layer:** Hush client. Depends on three core changes: GH #98 (narrow checker, amending ADR 0021), GH #96 (`createListItem` keeps `description`) and GH #111 (the audit log records the authenticated author).
 - **Decided in:** GH #89 (map: GH #76). Builds on ADR 0027 (read secrecy via entity decomposition) and Hush ADR 0002 (the service owns hidden entities).
@@ -86,3 +86,12 @@ Provisional, revisit at build. Found by the agent review of PR #110.
 - **`By:` is merged into `Signed:`.** A named claim is a claim with `Sign: now`. The client tells the service when it makes the claim, and the service writes `Signed:` straight away. The repair rule becomes "remove every `Signed:` the service didn't write". If the service is down, a named claim shows as anonymous until it is back, so failures err toward privacy. `Sign:` (timing) and `Exchange:` (on suggestions) stay author-written. The service checks `Exchange:` against the roster.
 - **The revealed marker is dropped.** Under Hush ADR 0006 a claim's inbox copy has an id derived from the claim id, so delivering it twice converges, and "was it revealed?" means "does the inbox hold that item?". Nothing about reveals is written into Claims(W).
 - **"Which claims are mine" comes from the service.** It answers from the audit log (GH #111), only to the author's own token. The Hush client may cache the answer, never as the truth.
+
+## Amendment: when the item changes, disappears, or the claim was a mistake (GH #118)
+
+The giftee learns nothing from any of this. They edit, archive and delete freely, exactly as they would if nothing were claimed. Every state below is derived on the giver's side from the claim and the current item.
+
+- **Snapshot.** A claim saves the item's name, link and price in its own text at claim time. When the item no longer matches, its claimers see "Changed since you claimed: was …".
+- **Over-claimed.** When the want-count drops below the claimed count, nothing is retracted automatically. Claimers see "More claimed than wanted (2 of 1)", everyone else sees the item as taken, and the givers sort it out.
+- **Removed.** When an item is archived, deleted, or drops out of the lens a giver browses before the occasion, the claim stays and shows "Removed from the list" with its snapshot, plus "Still giving it" and "Retract". It ends as given or retracted, never deleted. On a standing list, archiving still means given, shown as "Marked received". Because the state is derived, an owner who unarchives clears the warning. A grace period before claimers see "Removed", so a giftee can have second thoughts quietly, is left open.
+- **Mistakes.** "Claim" shows Undo for about 10 seconds, and "Unclaim" stays in My claims. Both set the count to 0 (retracted). Retracted rows are hidden from other givers. Claiming again raises the giver's own row, found through the service's "which claims are mine", rather than adding a row.
