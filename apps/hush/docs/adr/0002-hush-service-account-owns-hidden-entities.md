@@ -73,3 +73,11 @@ From GH #112 (provisional, revisit at build):
   - **Before sign-in**, a link shows only the Exchange name, the Organizer's first name, the occasion date and the slot's name, never the participants, any Wishlist or whether names are drawn. Before binding, a "You're joining as Grandma: yes / no" check.
   - **One account fills at most one slot per Exchange.** A second redemption is refused with a prompt to switch accounts. A slot with no account (a child) gets no link, receives only, and is never drawn as a giver. When that child later gets an account, the slot gets a link and the child is added as an editor on their list; ownership stays put until someone asks.
   - **Unbind:** the Organizer can unbind a slot. The service removes that account from the Exchange and from every Claims entity it reached only through that slot, then reissues the link. If the person already saw a name opening, the dialog says so and offers a redraw (the GH #115 pattern).
+
+## Amendment: notifications are a seam, delivered in-app in v1 (GH #119)
+
+- **One seam.** The service raises notification events through a single `notify(account, kind)`, with kinds such as names-drawn, reminder, reveal and inbox-new. v1 delivers them only in the app: the inbox tab's unread count and "what's new" marks.
+- **Content-free.** A notification never carries a name, an item or an assignment. Anything sent outside the app only ever says "You have something new in Hush", with a link. Every future channel adapter (email, SMS, push) inherits this.
+- **No scheduler.** The service stays call-driven. Moments that depend on the date (a reminder a week out, reveal day) are raised when the Organizer acts, or picked up by the next `reconcile`. The Organizer's screen offers "Tell everyone" at those moments: a share-sheet message for the family chat that the Organizer sends themselves.
+- **"What's new" marks every changed list**, not just the giver's giftee's, so the mark can't point at an assignment (GH #115).
+- **Deferred:** which outside channel, where its addresses come from (asked at join, never kept in the roster), and opt-outs. These are on the map's fog.
