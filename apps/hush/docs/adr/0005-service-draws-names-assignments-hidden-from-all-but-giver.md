@@ -56,7 +56,7 @@ The assignment is hidden on screen too, not just from other accounts, because th
   - The ✓s start **off** in assigned Exchanges and **on** in open ones. Same control everywhere.
   - With a screen reader on, the control is a plain "Show my claims" toggle with the same auto-off, also offered in the Exchange menu.
   - The claim sheet still says "You already claimed this", so the check happens when you act even with ✓s off. **Taken** shows regardless, since it doesn't say by whom.
-- **My claims** (tab label **Purchases** since GH #122) is its own tab: everything you've claimed, for everyone, in every Exchange, grouped by person with each claim's note and a rough per-person total from `Price:` lines (marked approximate). It opens only with the same hold-and-slide and locks again when you leave it, like "Your name". To be tried in the giver-view prototype (`prototype/hush-giver-view`).
+- **My claims** (tab label provisionally **Purchases** since GH #122; see GH #123) is its own tab: everything you've claimed, for everyone, in every Exchange, grouped by person with each claim's note and a rough per-person total from `Price:` lines (marked approximate). It opens only with the same hold-and-slide and locks again when you leave it, like "Your name". To be tried in the giver-view prototype (`prototype/hush-giver-view`).
 
 ## Considered options
 
@@ -77,7 +77,7 @@ The assignment is hidden on screen too, not just from other accounts, because th
 
 Chosen from the prototype on branch `prototype/hush-participant-screens` (variant A's shell with variant C's Exchange landing).
 
-- **Four bottom tabs:** **Exchanges**, **Purchases**, **My List** and **Inbox** (with an unread count). "Purchases" is the tab label for what was called My claims above. The domain word stays **claim**, and a claim is a plan to give, not proof of purchase. The tab keeps the hold-and-slide lock. My List is the owner's Wishlist editor (GH #123).
+- **Four bottom tabs:** **Exchanges**, **Purchases**, **My List** and **Inbox** (with an unread count). "Purchases" is a provisional label for what was called My claims above; whether it merges with My List is open in GH #123. The domain word stays **claim**, and a claim is a plan to give, not proof of purchase. The tab keeps the hold-and-slide lock. My List is the owner's Wishlist editor (GH #123).
 - **Exchange landing:** a grid of people cards, alphabetical, all alike. Your own card is muted and the giftee is never singled out. A dot on a card marks a list that changed since you last looked (GH #119).
 - **Progressive disclosure:** routine actions (Unclaim, Your name, Exchange details, leaving) sit behind a ⋮ menu, and settings behind a gear. Only states that need an answer stay on screen, such as a removed item's "Still giving it / Retract".
 - **Name opening:** the first time a name is available, a full-screen splash opens it once. The service marks it viewed, and from then on "Your name" lives in the Exchange's ⋮ menu, behind the same hold-to-peek. A redraw or patch brings the splash back once.
