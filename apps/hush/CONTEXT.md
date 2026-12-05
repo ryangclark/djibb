@@ -15,7 +15,7 @@ Whether an Exchange is still running. It closes some weeks after its occasion, o
 _Avoid_: open (that's a mode), archived, finished
 
 **Participant**:
-A person taking part in an Exchange, under a display name that belongs to that Exchange ("Grandma" here, "Linda" elsewhere). A participant who brings no shared list is a giver only. Each participant is one person; a couple are two participants.
+A person taking part in an Exchange, under a display name that belongs to that Exchange ("Grandma" here, "Linda" elsewhere). A participant who brings no shared list is a giver only. Each participant is one person; a couple are two participants. A participant without an account (usually a child, whose parent links their list) receives only and is never drawn as a giver. One account fills at most one participant per Exchange.
 _Avoid_: member (that's djibb's sharing word)
 
 **Organizer**:
@@ -27,7 +27,7 @@ Someone the Organizer has made a second runner of the Exchange, with the same po
 _Avoid_: admin, helper
 
 **Join link**:
-A one-time link for one participant's place in an Exchange. Whoever opens it becomes that participant.
+A one-time link for one participant's place in an Exchange. Whoever opens it becomes that participant. The Organizer sends each one privately and can copy it again or reissue it until it's used. **Unbinding** a participant frees their place and issues a fresh link.
 _Avoid_: invite (that's djibb's emailed invitation), code
 
 **Assigned / open**:
