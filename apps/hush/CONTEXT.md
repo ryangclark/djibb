@@ -10,13 +10,25 @@ Hush (hush.gifts) is a gift-exchange client over the djibb protocol: year-round 
 One occasion's round of giving among its participants, e.g. "Sherman Holiday Exchange · 2026". Its lasting name carries over to next year's Exchange; its year or date is data, not part of the name.
 _Avoid_: group, exchange group, circle, family, Secret Santa
 
+**Active / closed**:
+Whether an Exchange is still running. It closes some weeks after its occasion, or when its Organizer closes it, and can be reopened until next year's Exchange is started from it. A standing list never closes.
+_Avoid_: open (that's a mode), archived, finished
+
 **Participant**:
-A person taking part in an Exchange, under a display name that belongs to that Exchange ("Grandma" here, "Linda" elsewhere). A participant who brings no shared list is a giver only.
+A person taking part in an Exchange, under a display name that belongs to that Exchange ("Grandma" here, "Linda" elsewhere). A participant who brings no shared list is a giver only. Each participant is one person; a couple are two participants.
 _Avoid_: member (that's djibb's sharing word)
 
 **Organizer**:
 The person who runs an Exchange, usually also a participant. Not the same thing as djibb's `admin` or `owner` roles.
 _Avoid_: host, admin
+
+**Co-organizer**:
+Someone the Organizer has made a second runner of the Exchange, with the same powers.
+_Avoid_: admin, helper
+
+**Join link**:
+A one-time link for one participant's place in an Exchange. Whoever opens it becomes that participant.
+_Avoid_: invite (that's djibb's emailed invitation), code
 
 **Assigned / open**:
 The two modes of an Exchange. In an assigned Exchange each giver has a giftee; in an open one everyone gives to anyone.
@@ -26,11 +38,11 @@ _Avoid_: secret mode, free-for-all (fine in UI copy), Secret Santa (fine in UI c
 Creating an Exchange's assignments at random. The Organizer can also set them by hand.
 
 **Assignment**:
-One giver→giftee pairing in an assigned Exchange. Known only to its giver, until an assignment reveal tells the giftee.
+One giver→giftee pairing in an assigned Exchange. Known only to its giver (and, for a pin, the Organizer), until an assignment reveal tells the giftee.
 _Avoid_: match, pairing
 
 **Name opening**:
-The one-time moment a giver first sees their assignment, after a draw or redraw. Afterwards Hush shows the assignment only when the giver asks, so a list can be looked at with others without giving it away.
+The one-time moment a giver first sees their assignment, after a draw, a redraw, or a change that gives them a new giftee. Afterwards Hush shows the assignment only when the giver asks, so a list can be looked at with others without giving it away.
 _Avoid_: reveal (that's what the giftee gets), unwrap
 
 **Exclusion**:
@@ -46,7 +58,7 @@ Making all of an Exchange's assignments again. Adding a late joiner or removing 
 _Avoid_: reshuffle
 
 **Giver / giftee**:
-Roles within an Exchange. In an open Exchange everyone is both.
+Roles within an Exchange. In an open Exchange everyone is both. A Wishlist's giftees are the participants who bring it, not necessarily its owner.
 _Avoid_: buyer, recipient, Santa
 
 ### Lists and items
@@ -56,7 +68,7 @@ A person's long-lived List of the things they'd like, kept all year round. A Lis
 _Avoid_: gift list, registry
 
 **Owner**:
-The person whose Wishlist it is. Same word as djibb's `owner` role.
+The person who keeps a Wishlist. Same word as djibb's `owner` role. Not always its giftee: a parent can keep a child's Wishlist.
 
 **Shared list**:
 The list a participant brings to an Exchange: their Wishlist, or a lens of it. The other participants read it through ordinary djibb sharing.
@@ -86,7 +98,12 @@ _Avoid_: group
 
 **Claim**:
 A giver's mark that they're getting an item, hidden from its giftee. One state: no separate "reserved" or "purchased".
+Not djibb's "claim" (accepting an invitation, or claiming an entity).
 _Avoid_: reservation, purchase, bought (fine in UI copy)
+
+**Claimed / given / retracted**:
+The states of a claim, which follow from the Exchange, never set by the giver. A claim is claimed until the occasion has passed, then given. One taken back is retracted.
+_Avoid_: purchased, delivered, done
 
 **Named / anonymous claim**:
 A named claim shows its giver to other givers; an anonymous one shows no one until its giver signs it.
@@ -104,5 +121,5 @@ A giftee learning who gave to them, delivered to their inbox. Two kinds: a **cla
 _Avoid_: item reveal, gifter reveal, signing (that's for the other givers)
 
 **Taken**:
-An item whose claims cover its count, or which its owner has marked taken. An open-ended item is taken only when its owner marks it.
+An item whose claimed (not yet given) claims cover its count, or which its owner has marked taken. An open-ended item is taken only when its owner marks it.
 _Avoid_: purchased, claimed (for the item)

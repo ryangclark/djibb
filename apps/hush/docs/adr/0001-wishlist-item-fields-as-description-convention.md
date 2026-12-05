@@ -10,7 +10,7 @@ A Hush wishlist item has a name, one or more links, a price, notes and a want-co
 ## The shape
 
 - **name:** plain text, never a markdown link, so it reads cleanly wherever an item is quoted.
-- **want-count:** stored in the real Quantity (`value`), not in `description`. A fixed count of N is `target_value: N, max_value: N`, defaulting to 1. Open-ended ("as many as you like") leaves out `max_value`; Hush reads "no max" as open-ended.
+- **want-count:** stored in the item's Quantity, not in `description`: a fixed count of N is `target_value: N, max_value: N`, defaulting to 1. The schema also requires a `unit`. `Quantity.value` is not the want-count; on wishlist items it is reserved for the owner's taken mark (ADR 0004). Open-ended ("as many as you like") leaves out `max_value`; Hush reads "no max" as open-ended.
 - **description:** free notes first (size and colour go here), then a blank line, then a trailing run of recognised `Key: value` lines:
 
   ```
@@ -25,7 +25,7 @@ A Hush wishlist item has a name, one or more links, a price, notes and a want-co
 - **No** picture field and no "most wanted" flag: list order is priority.
 - **Suggestions** use the same shape.
 
-Parsing and writing live in **one Hush module**. Owners only ever edit through Hush's form, never the raw string. Each `Key: value` line corresponds to one future `meta` key.
+Parsing and writing live in **one Hush module**. Hush's form never shows the raw string, but djibb.com's edit panel does, so an owner can edit it there; the tolerant parser is what keeps that safe. Each `Key: value` line corresponds to one future `meta` key.
 
 ## Considered options
 
@@ -34,6 +34,6 @@ Parsing and writing live in **one Hush module**. Owners only ever edit through H
 
 ## Consequences
 
-- On djibb.com a wishlist item shows only its name: djibb.com never renders item descriptions.
-- `createListItem` currently drops `description` on insert (GH #96). Under this convention every item depends on `description`, so fix that bug as a build slice rather than working around it.
+- On djibb.com the raw `description`, `Key: value` lines included, is shown and editable in the item edit panel (`EditPanel.svelte`). The parser must accept whatever comes back.
+- `createListItem` currently drops `description` on insert (GH #96). Under this convention every item depends on `description`, so fix that bug as a build slice rather than working around it. For claims it is a hard v1 blocker, because a checker has no follow-up `setItemFields` (ADR 0003).
 - **When to move to `meta`:** a second client needs to read these fields, or the server does (budget filters, link previews), or the field set has stopped changing after family use. Moving costs a protocol ADR plus a one-time migration of existing wishlists, and the single module makes the client side a swap.

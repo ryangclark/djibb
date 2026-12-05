@@ -1,6 +1,6 @@
 # ADR 0002: A Hush service account owns every hidden entity
 
-- **Status:** Accepted; amended by Hush ADR 0003 (GH #89, #93) and ADR 0005 (GH #92), see "Amendments" below
+- **Status:** Accepted; amended by Hush ADR 0003 (GH #89, #93) and ADR 0005 (GH #92), see "Amendments" below; GH #112 amendments provisional, revisit at build
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change; one operator CLI chore)
 - **Decided in:** GH #88 (map: GH #76). Facts from [research for GH #79](https://github.com/ryangclark/djibb/blob/research/service-identity-options/docs/research/service-identity-options.md).
@@ -17,8 +17,8 @@ Hush runs its own small backend service whose djibb account **owns every entity 
 
 - **Runs as** Hush's own SvelteKit server routes, deployed with the app. Its token is a server-only secret. No cron, no separate Worker, nothing inside `server-cf`.
 - **Account:** a dedicated account (e.g. `a/hush`) with no email and no sign-in method. Nobody can sign in as it, so it cannot be deleted or purged, which keeps owned entities from passing to a giver or going ownerless.
-- **Token:** non-expiring, minted once by the operator with a `seed-service` command generalised from `seed-operator`. Rotating means revoking and re-seeding. Never the operator account.
-- **Triggers:** djibb sends no events, so clients call the service at the moments that matter (a participant links a shared list, the Organizer adds or removes someone, the draw). There is also an idempotent `reconcile(exchange)` that any participant's client calls when opening an Exchange. It rebuilds the membership every hidden entity should have from the Exchange List and repairs drift. No polling.
+- **Token:** non-expiring, minted once by the operator with a `seed-service` command generalised from `seed-operator`. That command does not exist yet (GH #108, a production blocker). Rotating means revoking and re-seeding. Never the operator account.
+- **Triggers:** djibb sends no events, so clients call the service at the moments that matter (a participant links a shared list, the Organizer adds or removes someone, the draw). There is also an idempotent `reconcile(exchange)` that any participant's client calls when opening an Exchange. It rebuilds the membership every hidden entity should have from the Exchange's roster (GH #112) and repairs drift, including drift in the Exchange List's display copy. No polling.
 - **Caller identity:** the client sends its user's djibb token. The service uses it only for `GET /auth/session`, then discards it. Permissions are checked by reading the Exchange List with the service's own token: the Organizer's client adds the service as `viewer` on each Exchange List it creates. Any member may reconcile. Organizer-only actions require owner or co-organizer `admin` on the Exchange.
 - **If the service is down,** claiming still works: givers write to Claims directly. Only setup changes wait.
 
@@ -28,7 +28,7 @@ Hush runs its own small backend service whose djibb account **owns every entity 
 2. be a member of any Wishlist or shared list (it reads participants, never items);
 3. grant anyone `admin` on a hidden entity (`setListAuthRules` lets an admin replace the owner), or give a giftee any role on an entity hidden from them;
 4. file a hidden entity under a Workspace (always `workspaceId: null`);
-5. invite by email (the Organizer invites; per-inviter caps would choke a shared account);
+5. invite by email (per-inviter caps would choke a shared account). Joining uses per-slot join links instead (GH #112), so djibb's invite-email link problem (GH #99) doesn't block joining;
 6. reveal who wrote anything (its API never returns audit-log data);
 7. store a user's token;
 8. write a claim (givers write their own). Identity-free "taken" marks on a shared ledger are left to GH #89.
@@ -43,20 +43,27 @@ Hush runs its own small backend service whose djibb account **owns every entity 
 
 - One secret opens every hidden entity, and the operator can read everything regardless. "Hidden" means hidden from participants, not from the platform.
 - Assumes a `viewer` pulling the Exchange List sees member account ids (earlier decisions rely on this too). Verify at build.
+- Exchange settings (occasion date, mode, signing default, assignment-reveal switch) need somewhere to live on the Exchange List; there is no List `meta` mutator yet (GH #105), so they use a `description` convention until there is.
 
 ## Amendments
 
 From Hush ADR 0003 (GH #89):
 
 - **Caller tokens:** besides `GET /auth/session`, the service uses the caller's token once when they link a shared list, to prove they own it (and its master Wishlist). It still never stores the token.
-- **Exchange Lists:** the service is `editor`, not `viewer`, so it can write each participant's shared-list pointer and account id after that ownership proof. Still never `admin`.
+- **Exchange Lists:** the service is `editor`, not `viewer`, so it can write each participant's shared-list pointer after that ownership proof. (Superseded by GH #112 below: `admin` while the Exchange is open.)
 - **Never-do #6** excepts signing your *own* claim at your request (or on the day, as you chose), and delivering signed claims and assignments to a giftee's inbox in a reveal (GH #95), after the service verifies authorship in the audit log.
-- **Never-do #8** excepts restoring a claim tampered with by someone other than its author, and writing a claim's `Signed:` line (formerly `Revealed:`).
+- **Never-do #8** excepts restoring a claim tampered with by someone other than its author, writing a claim's `Signed:` line (formerly `Revealed:`), rewriting its `Sign:` timing at its giver's request, and writing the revealed marker (GH #95, #112).
 
 From Hush ADR 0005 (GH #92):
 
-- **Draw results** are not one entity per giver. Each person has one service-owned **inbox** (that person as `viewer`) holding their assignments across all Exchanges, plus one memberless **Draw List** per Exchange for pins and the draw log. The service computes every draw; the Organizer cannot read the full set.
+- **Draw results** are not one entity per giver. Each person has one service-owned **inbox** (that person as `viewer`) holding their assignments across all Exchanges, plus one memberless **roster** per Exchange (named Draw List until GH #112) for pins, the draw log and the verified bindings. The service computes every draw; the Organizer cannot read the full set.
 
 From GH #93 (recorded in Hush ADR 0003, §Suggestions):
 
 - **Never-do #8** also excepts editing or archiving a suggestion at its suggester's request, after verifying authorship in the audit log.
+
+From GH #112 (provisional, revisit at build):
+
+- **The roster** is the only source the service trusts for who is in an Exchange: each participant's bound account and linked Wishlist (and lens), recorded after the edit-access proof. The Exchange List holds display data only.
+- **The service is `admin` on an Exchange List while the Exchange is open**, so redeeming a join link adds the joiner at once. When the Exchange closes it drops to `viewer` and revokes unused join links; reopening restores `admin`. "No human administers a hidden entity" is unchanged: the Exchange List is the Organizer's own visible List, and an admin still can't touch its owner. Never-do #3 is unchanged.
+- **Join links:** the service mints a one-time join code per participant slot and records it in the roster. Redeeming it binds the redeemer's account to that slot. The Organizer can reissue it.

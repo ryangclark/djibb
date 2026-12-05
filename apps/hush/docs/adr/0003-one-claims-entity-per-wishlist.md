@@ -1,8 +1,8 @@
 # ADR 0003: One Claims entity per Wishlist, with integrity from a narrowed checker and service repair
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by GH #95 and GH #112 (provisional, revisit at build)
 - **Date:** 2026-11-15
-- **Layer:** Hush client. Depends on one core change (GH #98, amending ADR 0021).
+- **Layer:** Hush client. Depends on three core changes: GH #98 (narrow checker, amending ADR 0021), GH #96 (`createListItem` keeps `description`) and GH #111 (the audit log records the authenticated author).
 - **Decided in:** GH #89 (map: GH #76). Builds on ADR 0027 (read secrecy via entity decomposition) and Hush ADR 0002 (the service owns hidden entities).
 
 Each Wishlist has exactly **one Claims entity**, shared by every Exchange that Wishlist feeds, so taken-ness is shared across Exchanges with no ledger, no copy step and no lag. The Hush service owns it. Givers are narrowed `checker`s on it, and the Wishlist's owner has no role on it. Integrity and attribution come from the narrowed role plus the service reading the Claims entity's audit log. No fingerprints, no cryptography.
@@ -10,8 +10,8 @@ Each Wishlist has exactly **one Claims entity**, shared by every Exchange that W
 ## The shape
 
 - **Claims(W)** belongs to Wishlist W. It is owned by the Hush service, has `workspaceId: null` and `default_role: 'restricted'`, and names W (the link lives on the hidden side).
-- **Members:** every participant of every Exchange where W is linked, as `checker`, **except W's owner**. Nobody else.
-- **Owner proof:** linking a shared list goes through the service, which uses the caller's token once to confirm they own W (and the lens, if any), then discards it. The service then writes the pointer and the participant's account id onto their participant item in the Exchange List. This is why the service is `editor` on Exchange Lists (amends ADR 0002).
+- **Members:** every participant of every **active** Exchange where W is linked, as `checker`, **except W's giftees** (the accounts bound to the participants who brought W). Nobody else. Amended by GH #112, see below.
+- **Owner proof:** linking a shared list goes through the service, which uses the caller's token once to confirm they can edit W (and the lens, if any), then discards it. The service records the binding in the Exchange's **roster** (GH #112) and writes a display pointer onto their participant item in the Exchange List.
 - **Anchor:** claims point at **master Wishlist item ids**, even when a giver browses a lens. A lens must map each item back to its master item id.
 - **Discovery:** `reconcile(exchange)` returns the Claims id for every other participant's Wishlist in that Exchange, never the caller's own.
 - **A claim row** is one item, written through the same parse/write module as items (Hush ADR 0001):
@@ -21,7 +21,10 @@ Each Wishlist has exactly **one Claims entity**, shared by every Exchange that W
     - `Exchange: <id>`: names are shown only for claims made in the viewer's own Exchange;
     - `By: <account id>`: named claims only;
     - `Sign: now | on the day | never`: when an anonymous claim gets signed, chosen at claim time with the Exchange's default (GH #95);
-    - `Signed: <account id>`: written only by the service (was `Revealed:`, GH #95).
+    - `Signed: <account id>`: written only by the service (was `Revealed:`, GH #95);
+    - a **revealed** marker, written by the service when a claim reveal delivers the claim (GH #112).
+
+    Any checker can create a row with any of these lines, so the service treats `By:`, `Signed:` and the revealed marker as untrusted unless the audit log shows it wrote them. Whether they stay in text or move to a list only the service writes is GH #114.
 - **Notes:** a claim's optional free note ("the blue one from Target", "similar from Macy's") is the notes part of its `description`. The UI offers the item's links as quick picks that fill it in. A checker cannot edit text, so the whole description lands at creation (needs GH #96 fixed), and changing a note means retracting and claiming again (GH #90).
 - **Anonymous claims** are claims without `By:`. Pulls never reveal a row's writer.
 - **Sections:** the service creates Claims(W) with two ListGroups in the same `initList` call: **Claims** and **Suggestions** (GH #93). A row's section says what kind it is; there is no marker line. No other section exists until one is chosen, because a ListGroup can't be added to an existing List (GH #97). The service sends no `defaultRole` (setting it is operator-only); a signed-in creator's default is already `restricted`.
@@ -37,14 +40,14 @@ Each Wishlist has exactly **one Claims entity**, shared by every Exchange that W
 
 ## Integrity and attribution
 
-- **Narrowed `checker`** (GH #98, amending ADR 0021): read, `createListItem`, `setItemQuantity`, nothing else. No text edits, no archiving of claims or of the entity. Items carry no author, so core cannot limit a checker to *their own* rows.
-- **The service fills that gap from the audit log.** Each entity's `mutations` table records the writer's `account_id` for every mutation, and only the owner (the service) can read it. Using it, the service:
+- **Narrowed `checker`** (GH #98, amending ADR 0021): read, `createListItem`, `setItemQuantity`, nothing else. A created row can still carry any `description`, including service-only lines (see GH #114). No text edits, no archiving of claims or of the entity. Items carry no author, so core cannot limit a checker to *their own* rows.
+- **The service fills that gap from the audit log.** Each entity's `mutations` table records a writer's `account_id`, readable by the owner and any `admin`. Hidden entities have no admins (ADR 0002 never-do #3), so only the service reads it. **Today that `account_id` is whatever the client's envelope declares, and it may be null** (GH #111); everything below depends on fixing that. Using it, the service:
   - restores claim counts changed by anyone other than the claim's author (at `reconcile`);
   - checks that a named claim's `By:` matches its author, and repairs it if not;
   - answers "which of these claims are mine?" for the caller only (the client also keeps its own claim ids in the giver's private "Hush keys" List);
   - performs a **signing**: on the author's request (or at the occasion, for `Sign: on the day`), it verifies authorship and writes `Signed:` on that one claim.
 
-  These carve out two exceptions to ADR 0002's never-do list: "never reveal who wrote anything" now excepts signing your own claim at your request, and "never write a claim" now excepts restoring a tampered claim and writing `Signed:`.
+  These carve out exceptions to ADR 0002's never-do list (with GH #95's additions: delivering reveals, and rewriting a claim's `Sign:` timing at its giver's request): "never reveal who wrote anything" now excepts signing your own claim at your request, and "never write a claim" now excepts restoring a tampered claim and writing `Signed:`.
 
 ## Considered options
 
@@ -56,7 +59,7 @@ Each Wishlist has exactly **one Claims entity**, shared by every Exchange that W
 
 - GH #98 is a **hard v1 blocker**, with its scope widened to include append.
 - Repair waits until the next reconcile. Prevention of count tampering would need items to record an author in core, which is not pursued.
-- Verify at build: the `mutations.account_id` envelope field is checked against the caller's credentials.
+- `mutations.account_id` is not checked against the caller today: only a declared id the session isn't signed in as is rejected, and a missing one passes. GH #111 is a hard v1 blocker.
 
 ## Amendment: signing and reveal (GH #95)
 
@@ -66,3 +69,13 @@ Two acts that were both called "reveal" are now separate:
 - **Reveal** lets the *giftee* learn who gave to them. A **claim reveal** covers signed claims only: the service copies each one (item, giver, note) into the giftee's **inbox** (Hush ADR 0005). Triggers are the occasion time, the Organizer's "reveal all" and the giver's "reveal now". None of them can reveal an unsigned claim, so anonymity stays the giver's choice, even though the service could read authorship from the audit log.
 
 **Rejected: ADR 0027's timing dial** (switching the giftee's role on the claims entity from `restricted` to `viewer`). Claims(W) is shared by every Exchange and every year and holds the Suggestions section, so giving the owner read access would show them every claim and suggestion ever made on W, including future ones. Hush reveals by copying into the inbox, never by changing a role.
+
+## Amendment: giftees, the roster, active Exchanges and claim status (GH #112)
+
+Provisional, revisit at build. Found by the agent review of PR #110.
+
+- **The giftee follows the participant, not W's owner.** W's **giftees** are the accounts bound to the participants who brought W to an Exchange, and those are who Claims(W) leaves out. Linking W needs edit access, not ownership. A parent links a child's list for the child's participant: if the child has no account, nobody is left out and the parent is an ordinary giver; if the child has one, the child is left out even if they edit W. A couple are two participants who both link one W, so both are its giftees.
+- **Membership comes only from the roster.** The service builds Claims membership from the bindings it recorded in the Exchange's roster (ADR 0005), never from the Exchange List, which the Organizer can edit. So an Organizer can't quietly repoint a participant at an alt account to read their own Claims. Adding a visible extra participant remains possible and is accepted: everyone sees it, and it gets drawn.
+- **Only active Exchanges count.** An Exchange closes about 30 days after its occasion date or when the Organizer closes it; a standing list never closes. On close, its givers are removed from every Claims entity they aren't in through another active Exchange (the view floor stops their reads), and each giver's own claims are copied into their inbox as a lasting record. A closed Exchange can be reopened until next year's is forked from it.
+- **Claim status is derived, never set by a giver.** A claim is **claimed** until its Exchange's occasion date passes, then **given**; count 0 is **retracted**. On a standing list (no date) a claim stays claimed until the owner archives the item. **Taken** counts claimed rows only, so a gift given in 2026 doesn't make the item look taken in 2027. After the occasion the owner's inbox gets a "From <Exchange>: <items>, keep them on your list?" prompt, naming no givers unless a claim reveal already did.
+- **Revealed** is a separate marker, not a status: the service writes it when a claim reveal delivers a claim, so a later `reconcile` never delivers it twice. Where it lives is GH #114.
