@@ -1,0 +1,68 @@
+# ADR 0003: One Claims entity per Wishlist, with integrity from a narrowed checker and service repair
+
+- **Status:** Accepted
+- **Date:** 2026-11-15
+- **Layer:** Hush client. Depends on one core change (GH #98, amending ADR 0021).
+- **Decided in:** GH #89 (map: GH #76). Builds on ADR 0027 (read secrecy via entity decomposition) and Hush ADR 0002 (the service owns hidden entities).
+
+Each Wishlist has exactly **one Claims entity**, shared by every Exchange that Wishlist feeds, so taken-ness is shared across Exchanges with no ledger, no copy step and no lag. The Hush service owns it. Givers are narrowed `checker`s on it, and the Wishlist's owner has no role on it. Integrity and attribution come from the narrowed role plus the service reading the Claims entity's audit log. No fingerprints, no cryptography.
+
+## The shape
+
+- **Claims(W)** belongs to Wishlist W. It is owned by the Hush service, has `workspaceId: null` and `default_role: 'restricted'`, and names W (the link lives on the hidden side).
+- **Members:** every participant of every Exchange where W is linked, as `checker`, **except W's owner**. Nobody else.
+- **Owner proof:** linking a shared list goes through the service, which uses the caller's token once to confirm they own W (and the lens, if any), then discards it. The service then writes the pointer and the participant's account id onto their participant item in the Exchange List. This is why the service is `editor` on Exchange Lists (amends ADR 0002).
+- **Anchor:** claims point at **master Wishlist item ids**, even when a giver browses a lens. A lens must map each item back to its master item id.
+- **Discovery:** `reconcile(exchange)` returns the Claims id for every other participant's Wishlist in that Exchange, never the caller's own.
+- **A claim row** is one item, written through the same parse/write module as items (Hush ADR 0001):
+  - `name` = the Wishlist item id; `references_entity_id` = W;
+  - `value` = how many this giver is getting (default 1); **retracting** sets it to 0;
+  - `description` lines:
+    - `Exchange: <id>`: names are shown only for claims made in the viewer's own Exchange;
+    - `By: <account id>`: named claims only;
+    - `Sign: now | on the day | never`: when an anonymous claim gets signed, chosen at claim time with the Exchange's default (GH #95);
+    - `Signed: <account id>`: written only by the service (was `Revealed:`, GH #95).
+- **Notes:** a claim's optional free note ("the blue one from Target", "similar from Macy's") is the notes part of its `description`. The UI offers the item's links as quick picks that fill it in. A checker cannot edit text, so the whole description lands at creation (needs GH #96 fixed), and changing a note means retracting and claiming again (GH #90).
+- **Anonymous claims** are claims without `By:`. Pulls never reveal a row's writer.
+- **Sections:** the service creates Claims(W) with two ListGroups in the same `initList` call: **Claims** and **Suggestions** (GH #93). A row's section says what kind it is; there is no marker line. No other section exists until one is chosen, because a ListGroup can't be added to an existing List (GH #97). The service sends no `defaultRole` (setting it is operator-only); a signed-in creator's default is already `restricted`.
+
+## Suggestions (GH #93)
+
+- A **suggestion** is a row in the Suggestions section, in the Wishlist item shape (Hush ADR 0001: name, notes, `Link:`, `Price:`, want-count in Quantity), plus `Exchange:` and, when named, `By:`. Named or anonymous follows the claim default for the suggester's Exchange.
+- Any giver on Claims(W) can add one. Every giver on W sees it, across all of W's Exchanges, whichever lens they browse. The owner sees no sign of it.
+- Claims on a suggestion are ordinary rows in the Claims section, with `name` set to the suggestion row's id. Taken-ness works the same as for items.
+- **Edit and remove go through the service:** it checks in the audit log that the caller wrote the suggestion, then applies `setItemFields` or archives it. If the service is down, adding still works and only editing waits. A removed suggestion keeps its claims, and Hush shows it as "Removed by its suggester · N claimed".
+- Hidden tips attached to the owner's items are not in v1.
+- Rejected: a separate service-owned Suggestions List per Wishlist (N more Lists, and it still needs narrowed givers), and suggestions private to their suggester (nobody else can buy toward them or avoid duplicating them).
+
+## Integrity and attribution
+
+- **Narrowed `checker`** (GH #98, amending ADR 0021): read, `createListItem`, `setItemQuantity`, nothing else. No text edits, no archiving of claims or of the entity. Items carry no author, so core cannot limit a checker to *their own* rows.
+- **The service fills that gap from the audit log.** Each entity's `mutations` table records the writer's `account_id` for every mutation, and only the owner (the service) can read it. Using it, the service:
+  - restores claim counts changed by anyone other than the claim's author (at `reconcile`);
+  - checks that a named claim's `By:` matches its author, and repairs it if not;
+  - answers "which of these claims are mine?" for the caller only (the client also keeps its own claim ids in the giver's private "Hush keys" List);
+  - performs a **signing**: on the author's request (or at the occasion, for `Sign: on the day`), it verifies authorship and writes `Signed:` on that one claim.
+
+  These carve out two exceptions to ADR 0002's never-do list: "never reveal who wrote anything" now excepts signing your own claim at your request, and "never write a claim" now excepts restoring a tampered claim and writing `Signed:`.
+
+## Considered options
+
+- **One Claims entity per Exchange × Wishlist, plus an identity-free taken ledger written by the service.** Names never cross Exchanges, but twice the entities, and the copy step lags until a reconcile. That is exactly the window in which double-buys happen. The accepted cost of the chosen design: givers in one Exchange can technically read *named* claims from another Exchange. That is a name the giver chose to show, and Hush doesn't display it.
+- **Salted fingerprints for anonymous claims** (from GH #84). Revealing one claim exposed the giver's whole secret, and fixing that made the reveal forgeable unless every giver had a keypair. The audit log already gives the service unforgeable authorship.
+- **Relying on the UI alone, without #98.** Any giver could rename, rewrite or archive any claim, or archive the whole Claims entity.
+
+## Consequences
+
+- GH #98 is a **hard v1 blocker**, with its scope widened to include append.
+- Repair waits until the next reconcile. Prevention of count tampering would need items to record an author in core, which is not pursued.
+- Verify at build: the `mutations.account_id` envelope field is checked against the caller's credentials.
+
+## Amendment: signing and reveal (GH #95)
+
+Two acts that were both called "reveal" are now separate:
+
+- **Signing** lets the *other givers* know who made an anonymous claim. It is the `Signed:` line above (formerly `Revealed:`). Each claim records when it gets signed, `now`, `on the day` or `never`, with the Exchange's default (assigned Exchanges default to `on the day`, so the draw can't leak before the occasion). A checker can't edit text, so a later change goes through the service. A named claim counts as signed from the start.
+- **Reveal** lets the *giftee* learn who gave to them. A **claim reveal** covers signed claims only: the service copies each one (item, giver, note) into the giftee's **inbox** (Hush ADR 0005). Triggers are the occasion time, the Organizer's "reveal all" and the giver's "reveal now". None of them can reveal an unsigned claim, so anonymity stays the giver's choice, even though the service could read authorship from the audit log.
+
+**Rejected: ADR 0027's timing dial** (switching the giftee's role on the claims entity from `restricted` to `viewer`). Claims(W) is shared by every Exchange and every year and holds the Suggestions section, so giving the owner read access would show them every claim and suggestion ever made on W, including future ones. Hush reveals by copying into the inbox, never by changing a role.

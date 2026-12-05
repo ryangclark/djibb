@@ -26,7 +26,8 @@ If a per-context `CONTEXT.md` doesn't exist yet, **proceed silently**. Don't fla
 │   ├── server-cf/   (CONTEXT.md?)       ← the Cloudflare backend (+ djibb CLI bin)
 │   └── client/      (CONTEXT.md?)       ← shared client substrate
 └── apps/
-    └── djibb-com/   (CONTEXT.md?)       ← the webapp client
+    ├── djibb-com/   (CONTEXT.md?)       ← the webapp client
+    └── hush/        CONTEXT.md          ← Hush gift-exchange client (planned)
 ```
 
 `(CONTEXT.md?)` = lives there when `/domain-modeling` creates it; read it if present.

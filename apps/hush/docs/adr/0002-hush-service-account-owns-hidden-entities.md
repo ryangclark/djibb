@@ -1,0 +1,62 @@
+# ADR 0002: A Hush service account owns every hidden entity
+
+- **Status:** Accepted; amended by Hush ADR 0003 (GH #89, #93) and ADR 0005 (GH #92), see "Amendments" below
+- **Date:** 2026-11-15
+- **Layer:** Hush client (no protocol change; one operator CLI chore)
+- **Decided in:** GH #88 (map: GH #76). Facts from [research for GH #79](https://github.com/ryangclark/djibb/blob/research/service-identity-options/docs/research/service-identity-options.md).
+
+Hush runs its own small backend service whose djibb account **owns every entity that hides something from a participant**: Claims, any shared taken ledger, and per-giver draw results (the exact set is decided by GH #89 and GH #92). No human participant owns or administers a hidden entity.
+
+## Why
+
+- **The Organizer is usually also a giftee.** An entity's owner can read it and its audit log, which records who wrote each row. With human owners, someone else would have to own the hidden entities for the Organizer's wishlist, and every human owner could see behind anonymous claims on the lists they own.
+- **Hush users hold Bearer tokens, and `transferOwnership` refuses Bearer tokens.** A human who creates a hidden entity cannot cleanly hand it over. The `changeMemberRole(role: 'owner')` path that bypasses this looks like an oversight and is not relied on.
+- A service also makes a draw that no participant (including the Organizer) can read in full *possible*. Whether v1 uses that is GH #92's call.
+
+## How it works
+
+- **Runs as** Hush's own SvelteKit server routes, deployed with the app. Its token is a server-only secret. No cron, no separate Worker, nothing inside `server-cf`.
+- **Account:** a dedicated account (e.g. `a/hush`) with no email and no sign-in method. Nobody can sign in as it, so it cannot be deleted or purged, which keeps owned entities from passing to a giver or going ownerless.
+- **Token:** non-expiring, minted once by the operator with a `seed-service` command generalised from `seed-operator`. Rotating means revoking and re-seeding. Never the operator account.
+- **Triggers:** djibb sends no events, so clients call the service at the moments that matter (a participant links a shared list, the Organizer adds or removes someone, the draw). There is also an idempotent `reconcile(exchange)` that any participant's client calls when opening an Exchange. It rebuilds the membership every hidden entity should have from the Exchange List and repairs drift. No polling.
+- **Caller identity:** the client sends its user's djibb token. The service uses it only for `GET /auth/session`, then discards it. Permissions are checked by reading the Exchange List with the service's own token: the Organizer's client adds the service as `viewer` on each Exchange List it creates. Any member may reconcile. Organizer-only actions require owner or co-organizer `admin` on the Exchange.
+- **If the service is down,** claiming still works: givers write to Claims directly. Only setup changes wait.
+
+## The service must never
+
+1. be the operator or hold any privilege an ordinary account lacks;
+2. be a member of any Wishlist or shared list (it reads participants, never items);
+3. grant anyone `admin` on a hidden entity (`setListAuthRules` lets an admin replace the owner), or give a giftee any role on an entity hidden from them;
+4. file a hidden entity under a Workspace (always `workspaceId: null`);
+5. invite by email (the Organizer invites; per-inviter caps would choke a shared account);
+6. reveal who wrote anything (its API never returns audit-log data);
+7. store a user's token;
+8. write a claim (givers write their own). Identity-free "taken" marks on a shared ledger are left to GH #89.
+
+## Considered options
+
+- **No service, human-owned hidden entities.** Nothing to deploy, but at least one participant per Exchange can see behind the secrecy, the draw is readable by the Organizer, and purge hand-offs land on givers.
+- **A module inside `server-cf`.** One deploy and direct DO access, but client rules end up in the shared backend, with more authority than needed.
+- **A 90-day token via the connect ceremony.** Needs a human every season. Claims and reconcile are needed all year.
+
+## Consequences
+
+- One secret opens every hidden entity, and the operator can read everything regardless. "Hidden" means hidden from participants, not from the platform.
+- Assumes a `viewer` pulling the Exchange List sees member account ids (earlier decisions rely on this too). Verify at build.
+
+## Amendments
+
+From Hush ADR 0003 (GH #89):
+
+- **Caller tokens:** besides `GET /auth/session`, the service uses the caller's token once when they link a shared list, to prove they own it (and its master Wishlist). It still never stores the token.
+- **Exchange Lists:** the service is `editor`, not `viewer`, so it can write each participant's shared-list pointer and account id after that ownership proof. Still never `admin`.
+- **Never-do #6** excepts signing your *own* claim at your request (or on the day, as you chose), and delivering signed claims and assignments to a giftee's inbox in a reveal (GH #95), after the service verifies authorship in the audit log.
+- **Never-do #8** excepts restoring a claim tampered with by someone other than its author, and writing a claim's `Signed:` line (formerly `Revealed:`).
+
+From Hush ADR 0005 (GH #92):
+
+- **Draw results** are not one entity per giver. Each person has one service-owned **inbox** (that person as `viewer`) holding their assignments across all Exchanges, plus one memberless **Draw List** per Exchange for pins and the draw log. The service computes every draw; the Organizer cannot read the full set.
+
+From GH #93 (recorded in Hush ADR 0003, §Suggestions):
+
+- **Never-do #8** also excepts editing or archiving a suggestion at its suggester's request, after verifying authorship in the audit log.
