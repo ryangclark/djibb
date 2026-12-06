@@ -22,16 +22,14 @@
  *   node bin/seed-operator.ts --execute --remote    # run it against prod D1
  *   node bin/seed-operator.ts --rotate --execute --remote   # revoke prior operator tokens first
  *
- * Pure + dependency-free like `djibb.ts`; runs under plain `node` via
- * TypeScript type-stripping (Node >= 23.6), no build step.
+ * Token minting and SQL live in `lib/seed.ts` (shared with `seed-service`,
+ * tested in `test/seedService.test.ts`); the wrangler call in
+ * `lib/wrangler.ts`. Runs under plain `node` via TypeScript type-stripping
+ * (Node >= 23.6), no build step.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { buildOperatorSeedSql, mintBearerCredential, OPERATOR_ACCOUNT_ID } from './lib/seed.ts';
+import { executeD1File, parseScope } from './lib/wrangler.ts';
 
 const c = {
     bold: (s: string) => `\x1b[1m${s}\x1b[0m`,
@@ -42,134 +40,35 @@ const c = {
 };
 const PASS = c.green('✓');
 
-/**
- * Mirrors `OPERATOR_ACCOUNT_ID` in `packages/protocol/src/list/index.ts`.
- * Kept as a literal (not imported) for the same reason `djibb.ts`
- * re-derives `SEED_POOL_LIST_ID`: Node's type-stripping can't follow the
- * protocol package's import resolution. Must stay in sync with the source
- * of truth there.
- */
-const OPERATOR_ACCOUNT_ID = 'a/djibb';
-/** D1 binding's database name (see packages/server-cf/wrangler.toml). */
-const D1_DATABASE = 'djibb-auth';
-
-/** url-safe 64-char alphabet, matching `@djibb/protocol` id. */
-const URLSAFE =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-/** Mirrors `ID_LENGTH` so the credential id looks like any `newId('credential')`. */
-const ID_SUFFIX_LEN = 21;
-/**
- * Mirrors `SECRET_LENGTH` in `src/auth/credential.ts`: 43 url-safe chars
- * ≈ 258 bits of entropy — the threshold that makes unsalted SHA-256
- * storage safe. Must stay in sync; `VerifyBearerCredential` length-gates
- * the secret on it.
- */
-const SECRET_LEN = 43;
-
-/** A fresh url-safe random string of `len` chars (cryptographically random). */
-function randomUrlSafe(len: number): string {
-    const bytes = randomBytes(len);
-    let out = '';
-    for (let i = 0; i < len; i++) out += URLSAFE[bytes[i]! % 64];
-    return out;
-}
-
-/** SHA-256(raw) as lowercase hex — mirrors `hashSecret` in credential.ts. */
-function sha256Hex(raw: string): string {
-    return createHash('sha256').update(raw, 'utf8').digest('hex');
-}
-
-/**
- * Build the seed SQL. Idempotent on the account (INSERT OR IGNORE — the
- * id is stable forever); always inserts a *new* `issued_credentials` row,
- * since the secret is fresh each run. `--rotate` first revokes any
- * existing (non-revoked) operator credentials so prior tokens stop
- * authenticating — soft state, not a hard delete (ADR 0022 §4 retains
- * revoked rows for credential history).
- */
-function buildSql(
-    credentialId: string,
-    secretHash: string,
-    rotate: boolean
-): string {
-    const lines: string[] = [];
-
-    // Stable operator account. Epoch-int timestamps — AccountSchema does
-    // `new Date(value * 1000)`, so a string default (CURRENT_TIMESTAMP)
-    // would break parse on the auth hot path.
-    lines.push(
-        `INSERT OR IGNORE INTO accounts ` +
-            `(id, display_name, email, email_verified, provider_name, provider_client_id, time_created, time_updated, user_name) ` +
-            `VALUES ('${OPERATOR_ACCOUNT_ID}', 'djibb', 'operator@djibb.internal', 1, 'djibb', 'operator', unixepoch(), unixepoch(), 'djibb-operator');`
-    );
-
-    if (rotate) {
-        // Revoke prior operator credentials so old tokens stop
-        // authenticating (VerifyBearerCredential rejects `time_revoked`).
-        // Soft state — the rows are kept for history.
-        lines.push(
-            `UPDATE issued_credentials SET time_revoked = unixepoch() ` +
-                `WHERE account_id = '${OPERATOR_ACCOUNT_ID}' AND time_revoked IS NULL;`
-        );
-    }
-
-    // The operator's CLI API key. Non-expiring (revoke-only); the raw
-    // secret never lands here — only its SHA-256.
-    lines.push(
-        `INSERT INTO issued_credentials ` +
-            `(credential_id, secret_hash, account_id, label, time_created) ` +
-            `VALUES ('${credentialId}', '${secretHash}', '${OPERATOR_ACCOUNT_ID}', 'djibb operator CLI', unixepoch());`
-    );
-
-    return lines.join('\n');
-}
-
-function main(): number {
+async function main(): Promise<number> {
     const args = process.argv.slice(2);
-    const execute = args.includes('--execute');
     const rotate = args.includes('--rotate');
-    const local = args.includes('--local');
-    const remote = args.includes('--remote');
-
-    if (execute && local === remote) {
-        console.error(
-            c.red('with --execute, pass exactly one of --local or --remote')
-        );
+    const target = parseScope(args);
+    if ('error' in target) {
+        console.error(c.red(target.error));
         return 1;
     }
 
     // The bearer token is `<credential_id>.<secret>` (ADR 0022). The
     // credential_id is a public handle; the secret is the only thing that
     // must stay private, and only its SHA-256 is persisted.
-    const credentialId = `c/${randomUrlSafe(ID_SUFFIX_LEN)}`;
-    const secret = randomUrlSafe(SECRET_LEN);
-    const token = `${credentialId}.${secret}`;
-    const sql = buildSql(credentialId, sha256Hex(secret), rotate);
+    const credential = await mintBearerCredential();
+    const { token } = credential;
+    const statements = buildOperatorSeedSql({ credential, rotate });
 
     console.log(c.bold('seed-operator') + c.dim(` — ${OPERATOR_ACCOUNT_ID}`));
     console.log(c.dim('\n── SQL ──'));
-    console.log(sql.replace(/^/gm, '  '));
+    console.log(statements.join('\n').replace(/^/gm, '  '));
 
-    if (execute) {
-        // wrangler resolves the D1 binding from packages/server-cf/
-        // wrangler.toml, so run from the package root (this script is
-        // packages/server-cf/bin/...).
-        const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-        const sqlFile = join(tmpdir(), `djibb-seed-operator-${Date.now()}.sql`);
-        writeFileSync(sqlFile, sql + '\n', 'utf8');
-        const scope = local ? '--local' : '--remote';
+    if (target.execute) {
         try {
-            execFileSync(
-                'npx',
-                ['wrangler', 'd1', 'execute', D1_DATABASE, scope, '--file', sqlFile],
-                { cwd: serverDir, stdio: 'inherit' }
-            );
+            executeD1File(target.scope, statements, 'seed-operator');
         } catch (err) {
             console.error(c.red(`\nwrangler execute failed: ${(err as Error).message}`));
             console.error(c.dim('  (is wrangler logged in? is the local D1 migrated?)'));
             return 1;
         }
-        console.log(`\n${PASS} operator seeded (${scope.replace('--', '')})`);
+        console.log(`\n${PASS} operator seeded (${target.scope.replace('--', '')})`);
     } else {
         console.log(
             c.yellow('\ndry run') +
@@ -202,4 +101,4 @@ function main(): number {
     return 0;
 }
 
-process.exit(main());
+process.exit(await main());

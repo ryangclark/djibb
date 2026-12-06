@@ -106,6 +106,25 @@ you only choose how the credential *arrives*.
   0022 deferred (ADR 0024, now built). Either way you end up with an
   ordinary `issued_credentials` row. Give it an honest `label` — that label
   *is* the client's identity in the management surface.
+- [ ] **A client's own backend service** (e.g. Hush, Hush ADR 0002) gets its
+  own account and a non-expiring token from `seed-service` (GH #108):
+
+  ```sh
+  cd packages/server-cf
+  npm run seed-service -- --account a/hush --name Hush --execute --remote
+  npm run seed-service -- --account a/hush --execute --remote            # rotate
+  npm run seed-service -- --account a/hush --revoke --execute --remote   # revoke only
+  ```
+
+  Without `--execute` it is a dry run; `--local` targets the local D1. The
+  account has no email and no sign-in method, so nobody can sign in as it,
+  delete it, or get it purged. It is never the operator (`a/djibb` is
+  refused) and has no flags. The token has no expiry and no entity binding.
+  Every run revokes the account's live tokens before printing a new one,
+  so update the service's secret right after rotating. It refuses an id
+  that already belongs to a non-service account. Unlike signup, it mints
+  no personal workspace (that lives in a Durable Object the D1 CLI can't
+  reach, and a service files nothing under a workspace).
 - [ ] Send `Authorization: Bearer <token>` — build the transport with
   `bearerToken(token, { origin })` from `@djibb/client/transport`, which
   attaches it and the `Origin` header for you. (`anonymous({ origin })`
