@@ -1,0 +1,88 @@
+# The Hush service
+
+Hush's own server code (Hush ADR 0002): SvelteKit server routes acting as
+the `a/hush` djibb account, which owns every entity that hides something
+from a participant. Everything under `src/lib/server/` is server-only;
+SvelteKit refuses to bundle it into client code.
+
+```
+server/
+  service.js          composition root: the only module that reads the secrets
+  caller.js           caller identity: Bearer → whoIs → account id, token dropped
+  ids.js              derived ids (ADR 0006): HMAC over kind + source, key version first
+  djibb/
+    gateway.js        the DjibbGateway port: types, errors, never-do allowlist, createOwned
+    http.js           adapter: real djibb over @djibb/client (Bearer + Origin)
+    memory.js         adapter: in-memory djibb for pure tests
+  reconcile/
+    steps.js          the closed Step union
+    snapshot.js       loadSnapshot: every read
+    plan.js           plan(snapshot, now): pure
+    visibleTo.js      visibleTo(snapshot, caller): pure
+    execute.js        the executor: idempotent steps, role deltas with reread
+```
+
+Secrets live on the Hush Worker only: `DJIBB_SERVICE_TOKEN` (from
+`seed-service`) and `HUSH_ID_KEYRING` (`{"current":"A","keys":{"A":"…"}}`).
+Locally they go in `apps/hush/.env` (gitignored); never in djibb's
+`.dev.vars`.
+
+Tests: `npm test` runs everything against the in-memory gateway. The HTTP
+gateway's integration test runs against a local `wrangler dev` djibb when
+the `HUSH_IT_*` variables are set; see the header of
+`djibb/http.integration.test.js`.
+
+## Review checklist: the service must never
+
+From ADR 0002 §"The service must never", with its amendments. Tick each
+for every change under `src/lib/server/`. Where code enforces an item, the
+enforcing place is named; the rest is on the reviewer.
+
+- [ ] **1. Be the operator or hold any privilege an ordinary account lacks.**
+      `SERVICE_ACCOUNT_ID` is `a/hush`, never `a/djibb`; `seed-service`
+      refuses the operator. Enforced: `assertAllowedMutation` refuses
+      `initList` with `slot` or `defaultRole` (operator-only fields).
+- [ ] **2. Be a member of any Wishlist or shared list**, except `admin` on
+      a shared list linked to an active Exchange, used only to grant and
+      revoke `viewer` (GH #125). It reads participants, never items: no step
+      reads or copies a Wishlist's items.
+- [ ] **3. Grant anyone `admin` on a hidden entity, or give a giftee any
+      role on an entity hidden from them.** Enforced: `ensureRole` takes
+      only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run
+      time too), and role deltas never touch an owner's row (GH #127).
+      Giftees: the planner's job; `visibleTo` never hands a giftee their
+      own Claims id.
+- [ ] **4. File a hidden entity under a Workspace.** Enforced:
+      `initListMutation` always sends `workspaceId: null`, and
+      `assertAllowedMutation` refuses anything else.
+- [ ] **5. Invite by email.** Enforced: invitation mutators are not on
+      `ALLOWED_MUTATORS`. Joining is by join link (GH #112).
+- [ ] **6. Reveal who wrote anything.** No route returns audit-log data;
+      `AuditEntry` stays inside the service. Exceptions (ADR 0003): signing
+      your own claim at your request, delivering signed claims and
+      assignments to a giftee's inbox in a reveal, and "which claims are
+      mine" to the author's own token, each after checking authorship in
+      the audit log.
+- [ ] **7. Store a user's token.** Enforced by shape: `requireCaller`
+      returns only the account id; `whoIs` builds a one-call transport.
+      Never log a request's headers. The one other use (ADR 0003): once, to
+      prove a caller can edit the Wishlist they link, then dropped.
+- [ ] **8. Write a claim.** Givers write their own. Exceptions (ADR 0003,
+      GH #93, #95, #114): restoring a claim changed by someone other than
+      its author, writing or removing `Signed:` lines, rewriting `Sign:`
+      timing at its giver's request, and editing or archiving a suggestion
+      at its suggester's request after checking authorship.
+
+And from ADR 0006 and the 2026-12-05 design review:
+
+- [ ] **Never write into an entity at a derived id that the service
+      doesn't own.** Enforced: `createOwned` reads the rules back and
+      raises `OwnerCheckError`; `loadSnapshot` treats a squatted id as
+      missing and `visibleTo` hands out only owned ids.
+- [ ] **Never replace a rule set whole.** Enforced: role changes are
+      `ensureRole`/`ensureAbsent` deltas, written with `expected` and
+      confirmed by reading back.
+- [ ] **Never put content in a notice.** Enforced by type: `ensureNotice`
+      carries an account, a kind and a dedupe key, nothing else.
+- [ ] **Never read the keyring or the token from `$env` outside
+      `service.js`.**
