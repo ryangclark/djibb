@@ -52,7 +52,7 @@ export class HushServiceClient {
 	 * @param {'GET' | 'POST'} method
 	 * @param {`/api/${string}`} path
 	 * @param {unknown} [json]
-	 * @returns {Promise<T>}
+	 * @returns {Promise<T>} `undefined` for a 204 or an empty body
 	 */
 	async request(method, path, json) {
 		const token = this.#getToken();
@@ -66,6 +66,9 @@ export class HushServiceClient {
 			body: json === undefined ? undefined : JSON.stringify(json)
 		});
 		if (!res.ok) throw new HushServiceError(res.status, `${res.status} ${res.statusText}`);
-		return /** @type {T} */ (await res.json());
+		// A 204, or a 200 with nothing in it, is a valid "done": not JSON.
+		if (res.status === 204) return /** @type {T} */ (undefined);
+		const text = await res.text();
+		return /** @type {T} */ (text ? JSON.parse(text) : undefined);
 	}
 }
