@@ -14,6 +14,7 @@ import { IdTypes, newId } from '@djibb/protocol/id';
 import type { AuthorizationRules } from '@djibb/protocol/auth/rules';
 import {
     assertSingleOwner,
+    CorruptRulesError,
     countOwners,
     findOwnerAccountId,
     SingleOwnerInvariantError,
@@ -193,7 +194,7 @@ describe('single-owner invariant helpers', () => {
                     'a/y': { role: 'owner' },
                 }),
             ),
-        ).toThrow(SingleOwnerInvariantError);
+        ).toThrow(CorruptRulesError);
     });
 
     it('assertSingleOwner accepts zero or one owner', () => {
