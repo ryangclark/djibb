@@ -43,37 +43,16 @@ export const GRANTABLE_ROLES = ['viewer', 'checker', 'editor'];
  *   left alone. Use it on Lists people also edit (the Exchange List and
  *   participants' shared lists), so a human's promotion is never undone.
  *
- * Order: `viewer` < `checker` < `editor` < `admin` / `owner`. `admin` and
- * `owner` are never targets, but count as above every target.
+ * Order is djibb's `ROLE_RANK` (`viewer` < `checker` < `editor` < `admin` <
+ * `owner`), compared with `roleAtLeast` from `@djibb/protocol/auth/rules`.
+ * `admin` and `owner` are never targets, but count as above every target.
+ * Either way the write sets the exact role, guarded by `expectedRole`.
  *
  * @typedef {'exact' | 'atLeast'} RoleMode
  */
 
 /** @type {readonly RoleMode[]} */
 export const ROLE_MODES = ['exact', 'atLeast'];
-
-/**
- * A role's rank for `atLeast`. Roles below the read floor (`restricted`,
- * absent) rank lowest; `admin` and `owner` rank above every grantable role.
- *
- * @param {string | undefined} role
- * @returns {number}
- */
-export function roleRank(role) {
-	switch (role) {
-		case 'viewer':
-			return 1;
-		case 'checker':
-			return 2;
-		case 'editor':
-			return 3;
-		case 'admin':
-		case 'owner':
-			return 4;
-		default:
-			return 0;
-	}
-}
 
 /**
  * Notification kinds (ADR 0002 GH #119). Content-free by type: a notice

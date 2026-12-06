@@ -11,9 +11,10 @@
  *   may not (createElement's idempotency guard, then the role gate).
  * - A push to an id that doesn't exist must start with `initList` (404
  *   otherwise, as `/list/push` answers).
- * - `setListAuthRules` replaces the rule set whole, enforces one owner, and
- *   with `expected` returns `stale` on any mismatch (whole-object JSON),
- *   writing nothing.
+ * - `changeMemberRole` / `removeMember` change one member, with djibb
+ *   #164's `expectedRole` precondition: on a mismatch they return `stale`
+ *   and write nothing. An admin can't touch an owner, and the last owner
+ *   can't be removed or demoted (also `stale`).
  * - `createListItem` is idempotent on the item id (`INSERT OR IGNORE`).
  * - Role gates are djibb's own sets (`EDIT_ROLES`, `CHECK_ROLES`, …), and
  *   reads follow the view floor: below it, an entity reads as absent.
@@ -22,7 +23,7 @@
  * - **What a push reports** is what djibb's opt-in refusal report carries,
  *   checked against local djibb: a role denial (`auth`) only. A CAS miss
  *   (`stale`), a missing target (`gone`) and a mutator that throws (a
- *   missing parent, a second owner) all come back as a plain success. The
+ *   missing parent) all come back as a plain success. The
  *   fake records them in `outcomes` so tests can still see them; the
  *   executor must not depend on them, and verifies by reading back.
  *
@@ -43,6 +44,11 @@ import {
 	initListMutation
 } from './gateway.js';
 
+/** @param {import('./gateway.js').AuthorizationRules} rules */
+const ownerCount = (rules) =>
+	Object.values(rules.authorized_accounts).filter((r) => r.role === 'owner')
+		.length;
+
 /** Roles at or above djibb's view floor (`canRead`, ADR 0021). */
 const READ_ROLES = [
 	'owner',
@@ -56,7 +62,7 @@ const READ_ROLES = [
 /**
  * What one mutation did. `applied`, `stale` and `gone` are a mutator that
  * ran (the last two writing nothing); `auth` is the role gate; `invalid` is
- * a mutator that threw (missing parent, a second owner).
+ * a mutator that threw (a missing parent).
  *
  * @typedef {'applied' | 'auth' | 'stale' | 'gone' | 'invalid'} MutationOutcome
  */
@@ -163,21 +169,58 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 		const role = roleOf(e, accountId);
 
 		switch (m.name) {
-			case 'setListAuthRules': {
+			// changeMemberRole / removeMember as djibb #164 runs them: the
+			// `expectedRole` check first (null = not a member), then the
+			// admin-can't-touch-an-owner and last-owner rules, all `stale`.
+			case 'changeMemberRole': {
 				if (!OWNER_ROLES.includes(role)) return 'auth';
-				const next = a.authorization_rules;
-				const owners = Object.values(next.authorized_accounts).filter(
-					(r) => /** @type {any} */ (r).role === 'owner'
-				);
-				if (owners.length > 1) return 'invalid';
-				if (
-					a.expected !== undefined &&
-					JSON.stringify(e.rules) !==
-						JSON.stringify(a.expected.authorization_rules)
-				) {
+				const rules = e.rules;
+				const target =
+					rules.authorized_accounts[a.targetAccountId]?.role ?? null;
+				if (a.expectedRole !== undefined && target !== a.expectedRole)
+					return 'stale';
+				if (role !== 'owner' && (target === 'owner' || a.role === 'owner')) {
 					return 'stale';
 				}
-				e.rules = structuredClone(next);
+				/** @type {import('./gateway.js').AuthorizationRules['authorized_accounts']} */
+				let next;
+				if (a.role === 'owner') {
+					if (target === 'owner') return 'applied';
+					next = {};
+					for (const [aid, entry] of Object.entries(
+						rules.authorized_accounts
+					)) {
+						next[aid] = entry.role === 'owner' ? { role: 'admin' } : entry;
+					}
+					next[a.targetAccountId] = { role: 'owner' };
+				} else {
+					if (target === 'owner' && ownerCount(rules) <= 1) return 'stale';
+					if (target === a.role) return 'applied';
+					next = {
+						...rules.authorized_accounts,
+						[a.targetAccountId]: { role: a.role }
+					};
+				}
+				e.rules = {
+					...rules,
+					authorized_accounts: structuredClone(next),
+					set_by: rules.set_by === 'defaults' ? 'user' : rules.set_by
+				};
+				return 'applied';
+			}
+			case 'removeMember': {
+				if (!OWNER_ROLES.includes(role)) return 'auth';
+				const rules = e.rules;
+				const target =
+					rules.authorized_accounts[a.targetAccountId]?.role ?? null;
+				if (a.expectedRole !== undefined && target !== a.expectedRole)
+					return 'stale';
+				if (target === null) return 'stale';
+				if (target === 'owner' && role !== 'owner') return 'stale';
+				if (target === 'owner' && ownerCount(rules) <= 1) return 'stale';
+				const { [a.targetAccountId]: _gone, ...rest } =
+					rules.authorized_accounts;
+				e.rules = { ...rules, authorized_accounts: rest };
 				return 'applied';
 			}
 			case 'createListItem': {

@@ -3,12 +3,13 @@
  * The executor: applies a plan's steps through the gateway, in order, each
  * safe to repeat (ADR 0006).
  *
- * Role steps are deltas: read the rules, change one account's row, write
- * the whole set back with `expected` set to what was read. djibb's
- * `setListAuthRules` replaces the rule set whole and humans edit the same
- * lists, so a write without `expected` could clobber a concurrent change.
- * A write that lost the race writes nothing, so the executor rereads and
- * goes again until a read shows the delta (see `applyRoleDelta`).
+ * Role steps are per-member deltas: read the member's current role, then
+ * send `changeMemberRole` or `removeMember` for that one member, with
+ * `expectedRole` set to what was read (djibb #164). A change to any other
+ * member can't be overwritten, because the write never carries the rest of
+ * the rule set. A change to the same member makes the write `stale`: it
+ * writes nothing, and the executor rereads and resolves the step again
+ * (see `applyMemberDelta`).
  *
  * Runs stop at the first failing step and throw `ExecuteError` with what
  * was done so far. Every step is idempotent, so the next reconcile picks up
@@ -20,11 +21,12 @@ import {
 	PushRefusedError,
 	GatewayError
 } from '../djibb/gateway.js';
-import { GRANTABLE_ROLES, ROLE_MODES, roleRank } from './steps.js';
+import { roleAtLeast } from '@djibb/protocol/auth/rules';
+import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
 
 /** @typedef {import('./steps.js').Step} Step */
 /** @typedef {import('../djibb/gateway.js').DjibbGateway} DjibbGateway */
-/** @typedef {import('../djibb/gateway.js').AuthorizationRules} AuthorizationRules */
+/** @typedef {import('@djibb/protocol/auth/rules').AccountRole} AccountRole */
 
 /**
  * - `changed`: the step wrote something.
@@ -206,31 +208,41 @@ async function applyStep(gateway, step, opts) {
 			}
 			// Resolved against each read, including every re-read after a
 			// lost race, so a human's promotion in between is never undone.
-			return applyRoleDelta(gateway, step, opts.maxAttempts, (rules) => {
-				const current = rules.authorized_accounts[step.accountId]?.role;
+			return applyMemberDelta(gateway, step, opts.maxAttempts, (current) => {
 				if (current === step.role) return null;
-				if (
-					step.mode === 'atLeast' &&
-					roleRank(current) >= roleRank(step.role)
-				) {
+				if (step.mode === 'atLeast' && roleAtLeast(current, step.role))
 					return null;
-				}
 				return {
-					...rules,
-					authorized_accounts: {
-						...rules.authorized_accounts,
-						[step.accountId]: { role: step.role }
+					target: step.role,
+					mutation: {
+						name: 'changeMemberRole',
+						args: {
+							listId: step.entityId,
+							targetAccountId: step.accountId,
+							role: step.role,
+							expectedRole: current
+						}
 					}
 				};
 			});
 		}
 
 		case 'ensureAbsent':
-			return applyRoleDelta(gateway, step, opts.maxAttempts, (rules) => {
-				if (!(step.accountId in rules.authorized_accounts)) return null;
-				const { [step.accountId]: _gone, ...rest } = rules.authorized_accounts;
-				return { ...rules, authorized_accounts: rest };
-			});
+			return applyMemberDelta(gateway, step, opts.maxAttempts, (current) =>
+				current === null
+					? null
+					: {
+							target: null,
+							mutation: {
+								name: 'removeMember',
+								args: {
+									listId: step.entityId,
+									targetAccountId: step.accountId,
+									expectedRole: current
+								}
+							}
+						}
+			);
 
 		case 'ensureItem': {
 			const ts = opts.now().toISOString();
@@ -298,50 +310,48 @@ async function applyStep(gateway, step, opts) {
 }
 
 /**
- * Read the rules; if the delta already holds, stop. Otherwise apply
- * `change`, write with `expected`, and read again. `change` returns `null`
- * when the rules are already as wanted. It runs on every read, so a step's
- * mode is resolved against the current rules each time, not the snapshot.
+ * One member's role delta. Read the member's current role; `resolve`
+ * returns `null` when the step already holds, or the per-member write that
+ * makes it hold, sent with `expectedRole: current`. Then read again.
  *
- * The outcome is `changed` only when the final read shows the account's
- * row as this executor wrote it; a race resolved by someone else's write
- * (say a human promoted the account above an `atLeast` target) is
- * `unchanged`.
+ * `resolve` runs on every read, so the step's mode is resolved against the
+ * current rules each time, never the snapshot. The loop ends on a read,
+ * not on the write's answer, because djibb does not report a `stale`
+ * precondition to an HTTP pusher (GH #160, #161): the write is acked as a
+ * success and changes nothing. (A reported `stale` is caught and looped on
+ * too.)
  *
- * The loop ends on a read, not on the write's answer, because djibb does
- * not report a CAS miss to an HTTP pusher: a `stale` `setListAuthRules` is
- * acked as a success and writes nothing. So a write is only known to have
- * landed when a later read shows the delta. (If djibb starts reporting
- * `stale`, that is caught and looped on too.)
+ * The outcome is `changed` only when the final read shows the member as
+ * this executor set them; a race settled by someone else's write (say a
+ * human promoted the account above an `atLeast` target) is `unchanged`.
  *
- * Never touches the owner's row: changing it would replace or remove the
- * owner (never-do #3, GH #127), so it is refused before anything is sent.
+ * Never touches the owner's row (never-do #3, GH #127). Checked after
+ * `resolve`, so `atLeast` on an owner is a quiet no-op while `exact` or
+ * `ensureAbsent` on one is refused before anything is sent.
  *
  * @param {DjibbGateway} gateway
  * @param {import('./steps.js').EnsureRoleStep | import('./steps.js').EnsureAbsentStep} step
  * @param {number} maxAttempts Writes before giving up as `conflict`.
- * @param {(rules: AuthorizationRules) => AuthorizationRules | null} change
+ * @param {(current: AccountRole | null) => { target: AccountRole | null, mutation: import('../djibb/gateway.js').Mutation } | null} resolve
  * @returns {Promise<'changed' | 'unchanged'>}
  */
-async function applyRoleDelta(gateway, step, maxAttempts, change) {
-	/** @type {AuthorizationRules | null} */
+async function applyMemberDelta(gateway, step, maxAttempts, resolve) {
+	/** @type {{ target: AccountRole | null } | null} */
 	let written = null;
 	for (let writes = 0; ; writes++) {
 		const entity = await gateway.readEntity(step.entityId);
-		if (!entity)
+		if (!entity) {
 			throw new StepError('missing', step, `${step.entityId} is not readable`);
-		const rules = entity.rules;
-		const next = change(rules);
-		if (!next) {
-			const mine =
-				written !== null &&
-				JSON.stringify(rules.authorized_accounts[step.accountId]) ===
-					JSON.stringify(written.authorized_accounts[step.accountId]);
-			return mine ? 'changed' : 'unchanged';
 		}
-		// Checked after `change`, so `atLeast` on an owner is a no-op, while
-		// `exact` or `ensureAbsent` on one is refused.
-		if (rules.authorized_accounts[step.accountId]?.role === 'owner') {
+		const current =
+			entity.rules.authorized_accounts[step.accountId]?.role ?? null;
+		const write = resolve(current);
+		if (!write) {
+			return written !== null && written.target === current
+				? 'changed'
+				: 'unchanged';
+		}
+		if (current === 'owner') {
 			throw new StepError(
 				'guard',
 				step,
@@ -352,23 +362,12 @@ async function applyRoleDelta(gateway, step, maxAttempts, change) {
 			throw new StepError(
 				'conflict',
 				step,
-				`rules still moving after ${writes} writes`
+				`member still moving after ${writes} writes`
 			);
 		}
-		written = next;
+		written = { target: write.target };
 		try {
-			await gateway.apply(step.entityId, [
-				{
-					name: 'setListAuthRules',
-					args: {
-						listId: step.entityId,
-						authorization_rules: next,
-						// Exactly what was read, untouched: djibb compares
-						// the whole object as JSON.
-						expected: { authorization_rules: rules }
-					}
-				}
-			]);
+			await gateway.apply(step.entityId, [write.mutation]);
 		} catch (err) {
 			if (!isStale(err)) throw err;
 		}

@@ -10,6 +10,19 @@ const SECTION = 'g/AAAAAAAAAAAAAAAAAAAAA';
 const ITEM = 'i/AAAAAAAAAAAAAAAAAAAAA';
 const ONE = { value: 0, target_value: 1, unit: '' };
 
+/** The per-member role mutators the executor sends (djibb #164). */
+const ROLE_MUTATORS = ['changeMemberRole', 'removeMember'];
+
+/**
+ * What each role write did, in order.
+ *
+ * @param {import('../djibb/memory.js').MemoryDjibb} world
+ */
+const memberOutcomes = (world) =>
+	world.outcomes
+		.filter((o) => ROLE_MUTATORS.includes(o.name))
+		.map((o) => o.outcome);
+
 /** @returns {import('./steps.js').Step[]} One of every step type, in a sensible order. */
 function everyStep() {
 	return [
@@ -150,21 +163,31 @@ describe('execute', () => {
 	});
 
 	describe('role deltas', () => {
-		it('reread and retry when a human changed the rules in between', async () => {
+		/**
+		 * Set one member's role straight into the world, as a human would.
+		 *
+		 * @param {import('../djibb/memory.js').MemoryDjibb} world
+		 * @param {string} account
+		 * @param {string} role
+		 */
+		function humanSets(world, account, role) {
+			const e = /** @type {any} */ (world.entities.get(ENTITY));
+			e.rules = {
+				...e.rules,
+				authorized_accounts: {
+					...e.rules.authorized_accounts,
+					[account]: { role }
+				}
+			};
+		}
+
+		it('never overwrite a concurrent change to a different member, with no retry', async () => {
 			const world = createMemoryDjibb();
 			const hush = world.gateway(SERVICE_ACCOUNT_ID);
 			await hush.createOwned(ENTITY, { name: 'Shared' });
-			// A co-organizer's edit lands between the executor's read and its write.
-			world.interleave(() => {
-				const e = /** @type {any} */ (world.entities.get(ENTITY));
-				e.rules = {
-					...e.rules,
-					authorized_accounts: {
-						...e.rules.authorized_accounts,
-						'a/aunt': { role: 'editor' }
-					}
-				};
-			});
+			// A co-organizer's edit to someone else lands between the
+			// executor's read and its write.
+			world.interleave(() => humanSets(world, 'a/aunt', 'editor'));
 			const done = await execute(hush, [
 				{
 					type: 'ensureRole',
@@ -175,39 +198,49 @@ describe('execute', () => {
 				}
 			]);
 			expect(done[0].outcome).toBe('changed');
-			expect(
-				world.outcomes
-					.filter((o) => o.name === 'setListAuthRules')
-					.map((o) => o.outcome)
-			).toEqual(['stale', 'applied']);
-			// The human's change survived; the delta was applied on top of it.
+			// One write, applied first time: it only ever names a/grandma.
+			expect(memberOutcomes(world)).toEqual(['applied']);
 			expect(world.entities.get(ENTITY)?.rules.authorized_accounts).toEqual({
 				[SERVICE_ACCOUNT_ID]: { role: 'owner' },
 				'a/aunt': { role: 'editor' },
 				'a/grandma': { role: 'viewer' }
 			});
-			expect(
-				world.pushes.filter((p) => p.names[0] === 'setListAuthRules')
-			).toHaveLength(2);
 		});
 
-		it('give up as a conflict when the rules keep moving', async () => {
+		it('go stale on a concurrent change to the same member, then reread and re-resolve', async () => {
+			const world = createMemoryDjibb();
+			const hush = world.gateway(SERVICE_ACCOUNT_ID);
+			await hush.createOwned(ENTITY, { name: 'Claims' });
+			// The executor reads "not a member" and writes with expectedRole
+			// null; before it lands, a/grandma becomes a checker.
+			world.interleave(() => humanSets(world, 'a/grandma', 'checker'));
+			const done = await execute(hush, [
+				{
+					type: 'ensureRole',
+					entityId: ENTITY,
+					accountId: 'a/grandma',
+					role: 'viewer',
+					mode: 'exact'
+				}
+			]);
+			expect(memberOutcomes(world)).toEqual(['stale', 'applied']);
+			expect(done[0].outcome).toBe('changed');
+			expect(
+				world.entities.get(ENTITY)?.rules.authorized_accounts['a/grandma']
+			).toEqual({
+				role: 'viewer'
+			});
+		});
+
+		it('give up as a conflict when the member keeps moving', async () => {
 			const world = createMemoryDjibb();
 			const hush = world.gateway(SERVICE_ACCOUNT_ID);
 			await hush.createOwned(ENTITY, { name: 'Shared' });
-			let n = 0;
-			const bump = () => {
-				const e = /** @type {any} */ (world.entities.get(ENTITY));
-				e.rules = {
-					...e.rules,
-					authorized_accounts: {
-						...e.rules.authorized_accounts,
-						[`a/h${n++}`]: { role: 'viewer' }
-					}
-				};
-			};
-			bump(); // a/h0 is there to remove
-			for (let i = 0; i < 3; i++) world.interleave(bump);
+			const roles = ['viewer', 'checker', 'editor', 'viewer'];
+			humanSets(world, 'a/h0', roles[0]);
+			for (const role of roles.slice(1)) {
+				world.interleave(() => humanSets(world, 'a/h0', role));
+			}
 			const err = await execute(
 				hush,
 				[{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/h0' }],
@@ -215,6 +248,7 @@ describe('execute', () => {
 			).catch((e) => e);
 			expect(err).toBeInstanceOf(ExecuteError);
 			expect(err.failure.code).toBe('conflict');
+			expect(memberOutcomes(world)).toEqual(['stale', 'stale']);
 		});
 
 		it('never touch the owner row', async () => {
@@ -372,7 +406,7 @@ describe('ensureRole modes', () => {
 
 	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
 	const ruleWrites = (world) =>
-		world.pushes.filter((p) => p.names[0] === 'setListAuthRules').length;
+		world.pushes.filter((p) => ROLE_MUTATORS.includes(p.names[0])).length;
 
 	/**
 	 * @param {import('./steps.js').GrantableRole} role
@@ -440,11 +474,7 @@ describe('ensureRole modes', () => {
 		// its CAS, and the re-read must resolve the mode again.
 		world.interleave(() => setAunt(world, 'editor'));
 		const done = await execute(hush, [grant('checker', 'atLeast')]);
-		expect(
-			world.outcomes
-				.filter((o) => o.name === 'setListAuthRules')
-				.map((o) => o.outcome)
-		).toEqual(['stale']);
+		expect(memberOutcomes(world)).toEqual(['stale']);
 		expect(done[0].outcome).toBe('unchanged');
 		expect(auntRole(world)).toBe('editor');
 	});

@@ -42,9 +42,7 @@ export const SERVICE_ACCOUNT_ID = 'a/hush';
 
 /**
  * One entity as the service can read it: rules, groups and live items.
- * `rules` is exactly what djibb returned, untouched, because a role delta
- * sends it back verbatim as `setListAuthRules`'s `expected` (a whole-object
- * JSON comparison on the server).
+ * `rules` is exactly what djibb returned.
  *
  * @typedef {object} EntitySnapshot
  * @property {string} id
@@ -115,11 +113,15 @@ export const SERVICE_ACCOUNT_ID = 'a/hush';
 /**
  * The mutators the service may send at all. Anything else is refused before
  * it leaves the process: no invitations (never-do #5), no ownership moves,
- * no workspace filing (never-do #4), no member-role or claim-entity flows.
+ * no workspace filing (never-do #4), no claim-entity flows, and no
+ * whole-set `setListAuthRules` (roles change one member at a time, with an
+ * `expectedRole` precondition, so a human's edit to anyone else can never
+ * be overwritten).
  */
 export const ALLOWED_MUTATORS = /** @type {const} */ ([
 	'initList',
-	'setListAuthRules',
+	'changeMemberRole',
+	'removeMember',
 	'createListItem',
 	'setItemFields',
 	'setItemQuantity',
@@ -192,6 +194,24 @@ export function assertAllowedMutation(m) {
 			throw new GatewayError(
 				'refusedLocally',
 				'the service holds no operator privilege'
+			);
+		}
+	}
+	if (m.name === 'changeMemberRole') {
+		// Never-do #3: an admin can replace the owner (GH #127).
+		if (m.args.role === 'admin' || m.args.role === 'owner') {
+			throw new GatewayError(
+				'refusedLocally',
+				`the service never grants ${m.args.role}`
+			);
+		}
+	}
+	if (m.name === 'changeMemberRole' || m.name === 'removeMember') {
+		// Every role write carries its precondition (#164).
+		if (m.args.expectedRole === undefined) {
+			throw new GatewayError(
+				'refusedLocally',
+				`${m.name} without expectedRole could overwrite a concurrent change`
 			);
 		}
 	}

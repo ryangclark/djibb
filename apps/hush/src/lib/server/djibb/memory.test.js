@@ -56,59 +56,70 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		).toBeNull();
 	});
 
-	it('makes setListAuthRules with a stale expected write nothing, acked like djibb', async () => {
+	/**
+	 * @param {string} target
+	 * @param {'viewer' | 'checker' | 'editor' | 'admin' | 'owner'} role
+	 * @param {string | null} expectedRole
+	 * @returns {import('./gateway.js').Mutation}
+	 */
+	const change = (target, role, expectedRole) => ({
+		name: 'changeMemberRole',
+		args: { listId: ID, targetAccountId: target, role, expectedRole }
+	});
+	/**
+	 * @param {string} target
+	 * @param {string | null} expectedRole
+	 * @returns {import('./gateway.js').Mutation}
+	 */
+	const remove = (target, expectedRole) => ({
+		name: 'removeMember',
+		args: { listId: ID, targetAccountId: target, expectedRole }
+	});
+	/** @param {import('./memory.js').MemoryDjibb} world */
+	const members = (world) => world.entities.get(ID)?.rules.authorized_accounts;
+
+	it('changes one member with changeMemberRole, and a stale expectedRole writes nothing, acked like djibb', async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
 		await world.plant(SERVICE_ACCOUNT_ID, ID);
-		const before = /** @type {any} */ (await hush.readEntity(ID)).rules;
-		const next = {
-			...before,
-			authorized_accounts: {
-				...before.authorized_accounts,
-				'a/x': { role: 'viewer' }
-			}
-		};
-		await hush.apply(ID, [
-			{
-				name: 'setListAuthRules',
-				args: { listId: ID, authorization_rules: next }
-			}
-		]);
-		// djibb acks a CAS miss as a success over HTTP; the fake does too.
-		await hush.apply(ID, [
-			{
-				name: 'setListAuthRules',
-				args: {
-					listId: ID,
-					authorization_rules: before,
-					expected: { authorization_rules: before }
-				}
-			}
-		]);
+		await hush.apply(ID, [change('a/x', 'viewer', null)]);
+		expect(members(world)?.['a/x']).toEqual({ role: 'viewer' });
+		// expectedRole says "not a member", but a/x is a viewer: stale, and
+		// djibb acks it as a success over HTTP, so the fake does too.
+		await hush.apply(ID, [change('a/x', 'editor', null)]);
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
-		expect((await hush.readEntity(ID))?.rules).toEqual(next);
+		expect(members(world)?.['a/x']).toEqual({ role: 'viewer' });
+		await hush.apply(ID, [change('a/x', 'editor', 'viewer')]);
+		expect(members(world)?.['a/x']).toEqual({ role: 'editor' });
 	});
 
-	it('refuses a second owner without writing', async () => {
+	it('removes one member with removeMember, under the same precondition', async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
 		await world.plant(SERVICE_ACCOUNT_ID, ID);
-		const rules = /** @type {any} */ (await hush.readEntity(ID)).rules;
-		const two = {
-			...rules,
-			authorized_accounts: {
-				...rules.authorized_accounts,
-				'a/x': { role: 'owner' }
-			}
-		};
-		await hush.apply(ID, [
-			{
-				name: 'setListAuthRules',
-				args: { listId: ID, authorization_rules: two }
-			}
-		]);
-		expect(world.outcomes.at(-1)?.outcome).toBe('invalid');
-		expect((await hush.readEntity(ID))?.rules).toEqual(rules);
+		await hush.apply(ID, [change('a/x', 'checker', null)]);
+		await hush.apply(ID, [remove('a/x', 'viewer')]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+		await hush.apply(ID, [remove('a/x', 'checker')]);
+		expect(members(world)?.['a/x']).toBeUndefined();
+		// Removing a non-member is a no-op, reported (silently) as stale.
+		await hush.apply(ID, [remove('a/x', null)]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+	});
+
+	it("never lets an admin touch the owner's row", async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/owner', ID);
+		// The owner makes the service an admin (in the app, not through a
+		// gateway, which never sends an admin grant).
+		/** @type {any} */ (world.entities.get(ID)).rules.authorized_accounts[
+			SERVICE_ACCOUNT_ID
+		] = { role: 'admin' };
+		const asAdmin = world.gateway(SERVICE_ACCOUNT_ID);
+		// The executor never sends this; djibb refuses it anyway.
+		await asAdmin.apply(ID, [remove('a/owner', 'owner')]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+		expect(members(world)?.['a/owner']).toEqual({ role: 'owner' });
 	});
 
 	it('makes item inserts idempotent on the item id', async () => {
@@ -147,19 +158,14 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		const world = createMemoryDjibb();
 		await world.plant(SERVICE_ACCOUNT_ID, ID);
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
-		const rules = /** @type {any} */ (await hush.readEntity(ID)).rules;
 		await hush.apply(ID, [
 			{
-				name: 'setListAuthRules',
+				name: 'changeMemberRole',
 				args: {
 					listId: ID,
-					authorization_rules: {
-						...rules,
-						authorized_accounts: {
-							...rules.authorized_accounts,
-							'a/v': { role: 'viewer' }
-						}
-					}
+					targetAccountId: 'a/v',
+					role: 'viewer',
+					expectedRole: null
 				}
 			}
 		]);
@@ -212,6 +218,23 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 				{ name: 'initList', args: { listId: ID, workspaceId: 'w/x' } }
 			])
 		).rejects.toMatchObject({ code: 'refusedLocally' });
+		for (const m of /** @type {import('./gateway.js').Mutation[]} */ ([
+			// Whole-set rules writes are off the list entirely.
+			{ name: /** @type {any} */ ('setListAuthRules'), args: {} },
+			// Never-do #3: no admin or owner grants.
+			change('a/x', 'admin', null),
+			change('a/x', 'owner', null),
+			// Every role write carries its precondition.
+			{
+				name: 'changeMemberRole',
+				args: { listId: ID, targetAccountId: 'a/x', role: 'viewer' }
+			},
+			{ name: 'removeMember', args: { listId: ID, targetAccountId: 'a/x' } }
+		])) {
+			await expect(hush.apply(ID, [m])).rejects.toMatchObject({
+				code: 'refusedLocally'
+			});
+		}
 		expect(world.entities.size).toBe(0);
 	});
 
@@ -256,19 +279,14 @@ describe('createOwned', () => {
 		const world = createMemoryDjibb();
 		const mallory = world.gateway('a/mallory');
 		await world.plant('a/mallory', ID);
-		const rules = /** @type {any} */ (await mallory.readEntity(ID)).rules;
 		await mallory.apply(ID, [
 			{
-				name: 'setListAuthRules',
+				name: 'changeMemberRole',
 				args: {
 					listId: ID,
-					authorization_rules: {
-						...rules,
-						authorized_accounts: {
-							...rules.authorized_accounts,
-							[SERVICE_ACCOUNT_ID]: { role: 'editor' }
-						}
-					}
+					targetAccountId: SERVICE_ACCOUNT_ID,
+					role: 'editor',
+					expectedRole: null
 				}
 			}
 		]);

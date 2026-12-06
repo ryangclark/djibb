@@ -97,79 +97,101 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 		expect(err.owner).toBeNull(); // restricted: the service can't even read it
 	});
 
-	it('a stale setListAuthRules writes nothing and is acked as a success', async () => {
-		// Pins djibb's behaviour: the opt-in refusal report carries role
-		// denials, not CAS misses, so the executor verifies by reading back.
-		const id = await i.roster(`l/${randomString(21)}`);
-		const e = await hush().createOwned(id, { name: 'Roster' });
-		const wrong = { ...e.rules, default_role: /** @type {const} */ ('viewer') };
-		const next = {
-			...e.rules,
-			authorized_accounts: {
-				...e.rules.authorized_accounts,
-				'a/viewer': { role: /** @type {const} */ ('viewer') }
-			}
-		};
-		await hush().apply(id, [
-			{
-				name: 'setListAuthRules',
-				args: {
-					listId: id,
-					authorization_rules: next,
-					expected: { authorization_rules: wrong }
-				}
-			}
-		]);
-		expect((await hush().readEntity(id))?.rules).toEqual(e.rules);
+	/**
+	 * @param {string} entityId
+	 * @param {string} account
+	 * @param {'viewer' | 'checker' | 'editor'} role
+	 * @param {string | null} expectedRole
+	 * @returns {import('./gateway.js').Mutation}
+	 */
+	const setMember = (entityId, account, role, expectedRole) => ({
+		name: 'changeMemberRole',
+		args: { listId: entityId, targetAccountId: account, role, expectedRole }
 	});
 
-	it('a role delta rereads and retries when the rules moved under it', async () => {
-		const id = await i.roster(`l/${randomString(21)}`);
-		await hush().createOwned(id, { name: 'Shared' });
-		// Another writer lands between the executor's read and its write.
+	/**
+	 * The service's gateway, with another writer's mutation landing just
+	 * before its first write.
+	 *
+	 * @param {import('./gateway.js').Mutation} other
+	 * @returns {import('./gateway.js').DjibbGateway}
+	 */
+	function racedBy(other) {
 		const inner = hush();
 		let raced = false;
-		/** @type {import('./gateway.js').DjibbGateway} */
-		const racing = {
+		return {
 			...inner,
 			async apply(entityId, mutations) {
 				if (!raced) {
 					raced = true;
-					const now = /** @type {any} */ (await inner.readEntity(entityId))
-						.rules;
-					await inner.apply(entityId, [
-						{
-							name: 'setListAuthRules',
-							args: {
-								listId: entityId,
-								authorization_rules: {
-									...now,
-									authorized_accounts: {
-										...now.authorized_accounts,
-										'a/mallory': { role: 'checker' }
-									}
-								}
-							}
-						}
-					]);
+					await inner.apply(entityId, [other]);
 				}
 				return inner.apply(entityId, mutations);
 			}
 		};
-		const done = await execute(racing, [
-			{
-				type: 'ensureRole',
-				entityId: id,
-				accountId: 'a/viewer',
-				role: 'viewer',
-				mode: 'atLeast'
-			}
-		]);
+	}
+
+	it('a stale expectedRole writes nothing and is acked as a success', async () => {
+		// Pins djibb's behaviour (#164, #160/#161): the opt-in refusal report
+		// carries role denials, not precondition misses, so the executor
+		// verifies by reading back.
+		const id = await i.roster(`l/${randomString(21)}`);
+		const e = await hush().createOwned(id, { name: 'Roster' });
+		await hush().apply(id, [setMember(id, 'a/viewer', 'viewer', 'editor')]);
+		expect((await hush().readEntity(id))?.rules).toEqual(e.rules);
+		await hush().apply(id, [setMember(id, 'a/viewer', 'viewer', null)]);
+		expect(
+			(await hush().readEntity(id))?.rules.authorized_accounts['a/viewer']
+		).toEqual({
+			role: 'viewer'
+		});
+	});
+
+	it('a concurrent change to a different member is never overwritten', async () => {
+		const id = await i.roster(`l/${randomString(21)}`);
+		await hush().createOwned(id, { name: 'Shared' });
+		const done = await execute(
+			racedBy(setMember(id, 'a/mallory', 'checker', null)),
+			[
+				{
+					type: 'ensureRole',
+					entityId: id,
+					accountId: 'a/viewer',
+					role: 'viewer',
+					mode: 'atLeast'
+				}
+			]
+		);
 		expect(done[0].outcome).toBe('changed');
 		expect((await hush().readEntity(id))?.rules.authorized_accounts).toEqual({
 			[SERVICE_ACCOUNT_ID]: { role: 'owner' },
 			'a/mallory': { role: 'checker' },
 			'a/viewer': { role: 'viewer' }
+		});
+	});
+
+	it('a concurrent promotion of the same member goes stale, and atLeast keeps it', async () => {
+		const id = await i.roster(`l/${randomString(21)}`);
+		await hush().createOwned(id, { name: 'Shared' });
+		// The executor reads "not a member" and writes checker with
+		// expectedRole null; the race makes a/viewer an editor first.
+		const done = await execute(
+			racedBy(setMember(id, 'a/viewer', 'editor', null)),
+			[
+				{
+					type: 'ensureRole',
+					entityId: id,
+					accountId: 'a/viewer',
+					role: 'checker',
+					mode: 'atLeast'
+				}
+			]
+		);
+		expect(done[0].outcome).toBe('unchanged');
+		expect(
+			(await hush().readEntity(id))?.rules.authorized_accounts['a/viewer']
+		).toEqual({
+			role: 'editor'
 		});
 	});
 

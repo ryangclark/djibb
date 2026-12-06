@@ -49,7 +49,8 @@ enforcing place is named; the rest is on the reviewer.
 - [ ] **3. Grant anyone `admin` on a hidden entity, or give a giftee any
       role on an entity hidden from them.** Enforced: `ensureRole` takes
       only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run
-      time too), and role deltas never touch an owner's row (GH #127).
+      time too), the gateway refuses a `changeMemberRole` to `admin` or
+      `owner`, and role deltas never touch an owner's row (GH #127).
       Giftees: the planner's job; `visibleTo` never hands a giftee their
       own Claims id.
 - [ ] **4. File a hidden entity under a Workspace.** Enforced:
@@ -79,15 +80,17 @@ And from ADR 0006 and the 2026-12-05 design review:
       doesn't own.** Enforced: `createOwned` reads the rules back and
       raises `OwnerCheckError`; `loadSnapshot` treats a squatted id as
       missing and `visibleTo` hands out only owned ids.
-- [ ] **Never replace a rule set whole.** Enforced: role changes are
-      `ensureRole`/`ensureAbsent` deltas, written with `expected` and
-      confirmed by reading back.
+- [ ] **Never replace a rule set whole.** Enforced: `setListAuthRules` is
+      off `ALLOWED_MUTATORS`. Role changes are one member at a time
+      (`changeMemberRole`/`removeMember`, djibb #164), each carrying
+      `expectedRole` (the gateway refuses one without it), and confirmed by
+      reading back.
 - [ ] **Never demote a human on a List people also edit.** Every
       `ensureRole` states its mode, and the executor has no default:
   - `atLeast` on the Exchange List and participants' shared lists. A role
-    at or above the target (`viewer` < `checker` < `editor` < `admin`/`owner`)
-    is left alone, re-checked on every re-read, so a promotion that lands
-    mid-retry survives.
+    at or above the target (djibb's `roleAtLeast`: `viewer` < `checker` <
+    `editor` < `admin` < `owner`) is left alone, re-checked on every re-read,
+    so a promotion that lands mid-retry survives.
   - `exact` on the service's own hidden entities (Claims, inboxes,
     rosters), where only the service decides roles.
   - The one planned exception is the service's own drop from `admin` to
