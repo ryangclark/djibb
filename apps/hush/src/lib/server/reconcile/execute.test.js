@@ -111,10 +111,10 @@ describe('execute', () => {
 			'changed',
 			'changed',
 			'changed',
-			'sent',
 			'changed',
 			'changed',
-			'sent',
+			'changed',
+			'changed',
 			'sent'
 		]);
 
@@ -379,7 +379,9 @@ describe('execute', () => {
 				itemId: ITEM
 			}
 		]).catch((e) => e);
-		expect(forbidden.failure.code).toBe('forbidden');
+		// Item steps read first, so an entity the service can't read is
+		// missing before anything is sent.
+		expect(forbidden.failure.code).toBe('missing');
 	});
 });
 
@@ -883,5 +885,172 @@ describe('final refusals (djibb #164)', () => {
 			code: 'refused',
 			reason: 'not_member'
 		});
+	});
+});
+
+describe('every write is confirmed by reading back', () => {
+	const MALLORY_LIST = 'l/MalloryListAAAAAAAAA';
+
+	/**
+	 * A list Mallory owns, which the service can read but not write
+	 * (viewer), holding one item of Mallory's.
+	 */
+	async function readOnlyList() {
+		const world = createMemoryDjibb();
+		const mallory = world.gateway('a/mallory');
+		await mallory.createOwned(MALLORY_LIST, {
+			name: 'Shared',
+			sections: [{ id: SECTION, name: 'Wishes' }]
+		});
+		/** @type {any} */ (
+			world.entities.get(MALLORY_LIST)
+		).rules.authorized_accounts[SERVICE_ACCOUNT_ID] = { role: 'viewer' };
+		await execute(mallory, [
+			{
+				type: 'ensureItem',
+				entityId: MALLORY_LIST,
+				item: {
+					id: ITEM,
+					parentId: SECTION,
+					name: 'Scarf',
+					description: '',
+					referencesEntityId: null,
+					value: ONE
+				}
+			}
+		]);
+		return world;
+	}
+
+	/**
+	 * The service's gateway over a transport that loses the response to a
+	 * push that committed as a refusal: the retry, with the same client and
+	 * mutation ids, is acked as already processed, so `apply` resolves
+	 * cleanly. This is what the HTTP adapter's same-client retry can do
+	 * after a network fault or a 5xx.
+	 *
+	 * @param {import('../djibb/memory.js').MemoryDjibb} world
+	 * @returns {import('../djibb/gateway.js').DjibbGateway}
+	 */
+	function losingRefusals(world) {
+		const inner = world.gateway(SERVICE_ACCOUNT_ID);
+		return {
+			...inner,
+			async apply(entityId, mutations) {
+				try {
+					await inner.apply(entityId, mutations);
+				} catch (err) {
+					if (!(err instanceof PushRefusedError)) throw err;
+					// Response lost; the retry is acked with no refusals.
+				}
+			}
+		};
+	}
+
+	/** @type {import('./steps.js').EnsureItemStep} */
+	const newItem = {
+		type: 'ensureItem',
+		entityId: MALLORY_LIST,
+		item: {
+			id: 'i/ServiceItemAAAAAAAAA',
+			parentId: SECTION,
+			name: 'p/1',
+			description: '',
+			referencesEntityId: null,
+			value: ONE
+		}
+	};
+
+	it('ensureItem fails, not "sent", when a lost refusal means nothing was created', async () => {
+		const world = await readOnlyList();
+		const err = await execute(losingRefusals(world), [newItem]).catch((e) => e);
+		expect(err).toBeInstanceOf(ExecuteError);
+		expect(err.failure.code).toBe('unconfirmed');
+		expect(
+			world.entities.get(MALLORY_LIST)?.elements.has(newItem.item.id)
+		).toBe(false);
+	});
+
+	it('ensureArchived fails, not "sent", when a lost refusal means nothing was archived', async () => {
+		const world = await readOnlyList();
+		const err = await execute(losingRefusals(world), [
+			{ type: 'ensureArchived', entityId: MALLORY_LIST, itemId: ITEM }
+		]).catch((e) => e);
+		expect(err.failure.code).toBe('unconfirmed');
+		expect(world.entities.get(MALLORY_LIST)?.elements.get(ITEM)?.archived).toBe(
+			false
+		);
+	});
+
+	it('ensureItem is unchanged, sending nothing, when the item is already there', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, {
+			name: 'Inbox',
+			sections: [{ id: SECTION, name: 'Inbox' }]
+		});
+		const step = { ...newItem, entityId: ENTITY };
+		expect((await execute(hush, [step]))[0].outcome).toBe('changed');
+		const pushes = world.pushes.length;
+		expect((await execute(hush, [step]))[0].outcome).toBe('unchanged');
+		expect(world.pushes.length).toBe(pushes);
+	});
+
+	it('ensureItem fails when an archived item sits at the id (djibb never re-creates it)', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, {
+			name: 'Inbox',
+			sections: [{ id: SECTION, name: 'Inbox' }]
+		});
+		const step = { ...newItem, entityId: ENTITY };
+		await execute(hush, [
+			step,
+			{ type: 'ensureArchived', entityId: ENTITY, itemId: step.item.id }
+		]);
+		const err = await execute(hush, [step]).catch((e) => e);
+		expect(err.failure.code).toBe('unconfirmed');
+	});
+
+	it('ensureArchived is unchanged, sending nothing, when the item is already gone', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, { name: 'Inbox' });
+		const done = await execute(hush, [
+			{ type: 'ensureArchived', entityId: ENTITY, itemId: ITEM }
+		]);
+		expect(done[0].outcome).toBe('unchanged');
+		expect(world.pushes).toHaveLength(1); // the create only
+	});
+
+	it('role and item-field steps already confirm: a lost refusal is retried, then reported', async () => {
+		const world = await readOnlyList();
+		// The service is only a viewer, so its member write is refused. The
+		// first refusal is lost; the read-back shows nothing changed; the next
+		// attempt goes out on a fresh client and its refusal is final.
+		let lost = false;
+		const inner = world.gateway(SERVICE_ACCOUNT_ID);
+		/** @type {import('../djibb/gateway.js').DjibbGateway} */
+		const gw = {
+			...inner,
+			async apply(entityId, mutations) {
+				try {
+					await inner.apply(entityId, mutations);
+				} catch (err) {
+					if (lost) throw err;
+					lost = true;
+				}
+			}
+		};
+		const err = await execute(gw, [
+			{
+				type: 'ensureRole',
+				entityId: MALLORY_LIST,
+				accountId: 'a/x',
+				role: 'viewer',
+				mode: 'atLeast'
+			}
+		]).catch((e) => e);
+		expect(err.failure.code).toBe('forbidden');
 	});
 });

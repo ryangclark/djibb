@@ -36,9 +36,12 @@ import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
  * - `superseded`: the item moved since the step was planned (a giver's
  *   claim, a human's edit), so the step wrote nothing and leaves it to the
  *   next reconcile.
- * - `sent`: written without a read first, idempotent on djibb's side
- *   (`ensureItem`, `ensureArchived`, `createOwned`, notices), so it can't
- *   tell whether anything changed.
+ * - `sent`: `createOwned` (confirmed by its owner check, but it can't tell
+ *   a new entity from an existing one) and notices (no write yet).
+ *
+ * Every step that writes confirms by reading back: `changed` and
+ * `unchanged` mean a read showed the intended state. An acked write is
+ * never taken on trust, because a refusal can be lost (see `unconfirmed`).
  *
  * @typedef {{ step: Step, outcome: 'changed' | 'unchanged' | 'superseded' | 'sent' }} StepResult
  */
@@ -53,12 +56,16 @@ import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
  * - `refused`: djibb refused for another reason (`precondition`, `skipped`).
  * - `conflict`: still `stale` after every retry.
  * - `transport`: djibb couldn't be reached or answered an unexpected error.
+ * - `unconfirmed`: djibb acked the write but a read-back doesn't show it.
+ *   A refusal can be lost: the HTTP adapter retries a push with the same
+ *   client after a network fault or 5xx, and if the first attempt had
+ *   committed as a refusal, djibb acks the retry as already processed.
  * - `corrupt`: djibb found the entity's stored rules already broken
  *   (`corrupt_rules`). An alert, like `ownerCheck`.
  *
  * Refusals carrying a djibb reason code keep it on `StepError.reason`.
  *
- * @typedef {'ownerCheck' | 'guard' | 'forbidden' | 'missing' | 'refused' | 'conflict' | 'transport' | 'corrupt'} StepErrorCode
+ * @typedef {'ownerCheck' | 'guard' | 'forbidden' | 'missing' | 'refused' | 'conflict' | 'transport' | 'corrupt' | 'unconfirmed'} StepErrorCode
  */
 
 export class StepError extends Error {
@@ -283,6 +290,7 @@ async function applyStep(gateway, step, opts) {
 		case 'ensureItem': {
 			const ts = opts.now().toISOString();
 			const { item } = step;
+			if (await liveItem(gateway, step, item.id)) return 'unchanged';
 			await gateway.apply(step.entityId, [
 				{
 					name: 'createListItem',
@@ -305,7 +313,16 @@ async function applyStep(gateway, step, opts) {
 					}
 				}
 			]);
-			return 'sent';
+			if (!(await liveItem(gateway, step, item.id))) {
+				throw new StepError(
+					'unconfirmed',
+					step,
+					`${item.id} is not there after the write: djibb refused it (a ` +
+						'refusal can be lost when a push is retried), or an archived ' +
+						'item already holds the id'
+				);
+			}
+			return 'changed';
 		}
 
 		case 'ensureItemFields': {
@@ -368,10 +385,19 @@ async function applyStep(gateway, step, opts) {
 			});
 
 		case 'ensureArchived':
+			if (!(await liveItem(gateway, step, step.itemId))) return 'unchanged';
 			await gateway.apply(step.entityId, [
 				{ name: 'archiveListItem', args: { id: step.itemId } }
 			]);
-			return 'sent';
+			if (await liveItem(gateway, step, step.itemId)) {
+				throw new StepError(
+					'unconfirmed',
+					step,
+					`${step.itemId} is still live after the write: djibb refused it ` +
+						'(a refusal can be lost when a push is retried)'
+				);
+			}
+			return 'changed';
 
 		case 'ensureNotice':
 			await opts.onNotice(step);
@@ -380,6 +406,20 @@ async function applyStep(gateway, step, opts) {
 		default:
 			return unreachable(step);
 	}
+}
+
+/**
+ * Is the item live (present, not archived) as the service reads it?
+ *
+ * @param {DjibbGateway} gateway
+ * @param {Step & { entityId: string }} step
+ * @param {string} itemId
+ */
+async function liveItem(gateway, step, itemId) {
+	const entity = await gateway.readEntity(step.entityId);
+	if (!entity)
+		throw new StepError('missing', step, `${step.entityId} is not readable`);
+	return entity.items.some((i) => i.id === itemId);
 }
 
 /**

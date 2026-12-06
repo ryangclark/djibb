@@ -101,6 +101,20 @@ describe('http gateway', () => {
 		expect(calls[1].body.clientGroupID).toBe(calls[0].body.clientGroupID);
 	});
 
+	it('a retry after a lost response is acked with no refusals, so callers must read back', async () => {
+		// The first attempt committed (as a refusal) but its response was
+		// lost to a 502; djibb acks the retry as already processed.
+		const { fetch, calls } = stubFetch((_u, _i, n) =>
+			n === 1 ? new Response('lost', { status: 502 }) : json({ refusals: [] })
+		);
+		await expect(
+			gatewayWith(fetch).apply(ID, [
+				{ name: 'archiveListItem', args: { id: 'i/a' } }
+			])
+		).resolves.toBeUndefined();
+		expect(calls).toHaveLength(2);
+	});
+
 	it('does not retry a 429: it fails at once as a transport error', async () => {
 		const { fetch, calls } = stubFetch(
 			() =>
