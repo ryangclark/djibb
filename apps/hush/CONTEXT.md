@@ -75,7 +75,7 @@ The list a participant brings to an Exchange: their Wishlist, or a lens of it. T
 _Avoid_: entry, lens (for the role)
 
 **Lens**:
-A List showing a chosen part of someone's Wishlist to one audience, kept in step with it by its owner. Named for its audience ("For the Shermans") and reusable across Exchanges and years.
+A List showing a chosen part of someone's Wishlist to one audience, kept in step with it by its owner. Named for its audience ("For the Shermans") and reusable across Exchanges and years. Shown in the app by its name only; the word "lens" never appears on screen. Today each one is made for an Exchange, the first time its owner hides something from that Exchange.
 _Avoid_: filter, view, sub-list
 
 **Item**:

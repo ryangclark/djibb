@@ -56,7 +56,7 @@ The assignment is hidden on screen too, not just from other accounts, because th
   - The ✓s start **off** in assigned Exchanges and **on** in open ones. Same control everywhere.
   - With a screen reader on, the control is a plain "Show my claims" toggle with the same auto-off, also offered in the Exchange menu.
   - The claim sheet still says "You already claimed this", so the check happens when you act even with ✓s off. **Taken** shows regardless, since it doesn't say by whom.
-- **My claims** (tab label provisionally **Purchases** since GH #122; see GH #123) is its own tab: everything you've claimed, for everyone, in every Exchange, grouped by person with each claim's note and a rough per-person total from `Price:` lines (marked approximate). It opens only with the same hold-and-slide and locks again when you leave it, like "Your name". To be tried in the giver-view prototype (`prototype/hush-giver-view`).
+- **My claims** (tab label **Giving** since GH #123) is its own tab: everything you've claimed, for everyone, in every Exchange, grouped by person with each claim's note and a rough per-person total from `Price:` lines (marked approximate). It opens only with the same hold-and-slide and locks again when you leave it, like "Your name". To be tried in the giver-view prototype (`prototype/hush-giver-view`).
 
 ## Considered options
 
@@ -77,7 +77,14 @@ The assignment is hidden on screen too, not just from other accounts, because th
 
 Chosen from the prototype on branch `prototype/hush-participant-screens` (variant A's shell with variant C's Exchange landing).
 
-- **Four bottom tabs:** **Exchanges**, **Purchases**, **My List** and **Inbox** (with an unread count). "Purchases" is a provisional label for what was called My claims above; whether it merges with My List is open in GH #123. The domain word stays **claim**, and a claim is a plan to give, not proof of purchase. The tab keeps the hold-and-slide lock. My List is the owner's Wishlist editor (GH #123).
+- **Four bottom tabs:** **Exchanges**, **Giving** (was Purchases), **My List** and **Inbox** (with an unread count). The tab was labelled "Purchases" here, then renamed **Giving** in GH #123. The domain word stays **claim**, and a claim is a plan to give, not proof of purchase. The tab keeps the hold-and-slide lock. My List is the owner's Wishlist editor (GH #123).
 - **Exchange landing:** a grid of people cards, alphabetical, all alike. Your own card is muted and the giftee is never singled out. A dot on a card marks a list that changed since you last looked (GH #119).
 - **Progressive disclosure:** routine actions (Unclaim, Your name, Exchange details, leaving) sit behind a ⋮ menu, and settings behind a gear. Only states that need an answer stay on screen, such as a removed item's "Still giving it / Retract".
 - **Name opening:** the first time a name is available, a full-screen splash opens it once. The service marks it viewed, and from then on "Your name" lives in the Exchange's ⋮ menu, behind the same hold-to-peek. A redraw or patch brings the splash back once.
+
+## Amendment: the Organizer's screens and the Giving tab (GH #123)
+
+- **The Organizer works on the people grid itself.** For the Organizer and co-organizers, each person card shows its join-link status (joined, link sent, not sent, no account) and has a ⋮ with: send or copy the link, reissue, unbind, no account / has an account now, and remove (GH #117). No explainer text. Other participants see the plain grid.
+- **A sticky footer**, "4 of 6 joined · Draw names…", opens a bottom sheet with the rules (couples, avoid-swaps and avoid-last-year off by default with the odds note, pins) and "Draw now". After the draw: "Nobody can see the whole draw, not even you", then "Tell everyone" (GH #119).
+- **The Exchange's gear** holds the less frequent actions: co-organizers, reveal assignments on the day, close or reopen, redraw, undo draw.
+- **Giving** (was Purchases) holds your claims, plus a section for items you're considering but haven't claimed. That shortlist is private to you, so it lives in a List only you own and never in Claims(W). The whole tab sits behind the hold-and-slide lock. My List and Giving stay separate tabs for v1, because only Giving needs the lock.

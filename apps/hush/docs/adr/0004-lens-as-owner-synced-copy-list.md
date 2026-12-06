@@ -1,6 +1,6 @@
 # ADR 0004: A lens is a copy List kept in step by its owner's client
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by GH #123
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change)
 - **Decided in:** GH #91 (map: GH #76). Builds on Hush ADR 0001 (item fields) and ADR 0003 (one Claims entity per Wishlist).
@@ -30,3 +30,12 @@ Claims(W) is shared by givers across every Exchange that W feeds (ADR 0003), so 
 
 - Edits made outside Hush reach lens copies only on the owner's next open in Hush.
 - Lens items have their own ids, so anything item-addressed (claims, suggestions) must go through `Source:` to the master id.
+
+## Amendment: My List and lenses on screen (GH #123)
+
+Chosen from the prototype on branch `prototype/hush-participant-screens` (`owner-organizer-screens.PROTOTYPE.html`), mixing variants A, B and C.
+
+- **My List** is a list of rows. Tapping a row opens a short bottom sheet (name, price, how many, links). Each row's ⋮ holds the less frequent actions: Hide from <audience>, Mark received, Remove. There is no "Edit" step. "+ Add an item" floats above the tab bar in thumb reach. The header ⋮ holds Paste from a spreadsheet (GH #121), Received items and **Manage visibility…**.
+- **Pills preview audiences:** "Everyone" plus one pill per lens, shown by name. The UI never says "lens". In v1 a lens is made automatically, one per Exchange, the first time the owner hides something from that Exchange, and it carries over when next year's Exchange is started from this one. Lenses not tied to an Exchange (e.g. a list embedded on a family website) would fit the same pill row later; they are out of scope for v1.
+- **Manage visibility…** is a full-screen grid, items × audiences, with a checkbox per cell (variant C's columns). It's for occasional bulk changes, not the default view.
+- **Removing an item** happens right away, with a 10-second Undo. No quiet grace period (resolves the question left open by GH #118). Unarchiving later clears givers' "Removed" state, since that state is derived.
