@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { verifyRequestOrigin } from './utils/origin';
-import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
+import {
+    ACTIVE_ACCOUNT_HEADER,
+    PUSH_OUTCOMES_HEADER,
+} from '@djibb/protocol/websocket/constants';
 
 import { CatalogApp } from './catalog/fetch';
 import { list_app, template_app, workspace_app } from './list/fetch';
@@ -129,7 +132,7 @@ app.use(
                 'Authorization',
                 'Content-Type',
                 'x-replicache-requestid',
-                'X-Djibb-Active-Account',
+                ACTIVE_ACCOUNT_HEADER,
                 PUSH_OUTCOMES_HEADER,
             ],
             credentials: originVerified,

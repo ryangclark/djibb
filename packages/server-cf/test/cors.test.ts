@@ -5,7 +5,10 @@ import {
 } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 
-import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
+import {
+    ACTIVE_ACCOUNT_HEADER,
+    PUSH_OUTCOMES_HEADER,
+} from '@djibb/protocol/websocket/constants';
 import worker from '../src/index';
 
 // GH #102 / #128: `@djibb/client` sends `X-Djibb-Active-Account`
@@ -62,7 +65,7 @@ describe('CORS preflight', () => {
                 'authorization',
                 'content-type',
                 'x-replicache-requestid',
-                'x-djibb-active-account',
+                ACTIVE_ACCOUNT_HEADER.toLowerCase(),
                 PUSH_OUTCOMES_HEADER.toLowerCase(),
             ])
         );

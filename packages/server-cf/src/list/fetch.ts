@@ -18,7 +18,10 @@ import {
     partitionConnectedClients,
 } from '../auth/d1';
 import { AuthorizationRoleEnum } from '@djibb/protocol/auth/rules';
-import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
+import {
+    ACTIVE_ACCOUNT_HEADER,
+    PUSH_OUTCOMES_HEADER,
+} from '@djibb/protocol/websocket/constants';
 
 import {
     BadRequestError,
@@ -45,7 +48,6 @@ import { GetEntity } from '../derived-index/d1';
 import { asLocalList } from './durable_object';
 import { initListArgsSchema, mintFromBlankArgsSchema } from '@djibb/protocol/list/mutators/client';
 
-const ACTIVE_ACCOUNT_HEADER = 'X-Djibb-Active-Account';
 
 type EntityType = 'list' | 'template' | 'workspace';
 
