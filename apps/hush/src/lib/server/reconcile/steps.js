@@ -1,0 +1,95 @@
+// @ts-check
+/**
+ * The closed `Step` union: everything a reconcile can ask the executor to
+ * do, listed up front from the ADRs. Later slices add *cases to the
+ * planner*, not new shapes here; a new step type means a new handler in
+ * `execute.js`, and the type checker refuses an unhandled one.
+ *
+ * Every step is a desired end state ("ensure …"), so applying it twice is
+ * the same as applying it once.
+ *
+ * | Step                 | From                                                          |
+ * | -------------------- | ------------------------------------------------------------- |
+ * | `createOwned`        | ADR 0006: create at a derived id, then the owner check        |
+ * | `ensureRole`         | ADR 0006 amendment: role delta (checker on Claims, viewer on  |
+ * |                      | an inbox or shared list, the service's own admin → viewer)    |
+ * | `ensureAbsent`       | ADR 0006 amendment: role delta (closing, unbind, giftees)     |
+ * | `ensureItem`         | inbox copies, assignments, pending pairings (ADR 0003, 0005)  |
+ * | `ensureItemFields`   | display pointer and copy repair, `Signed:` lines, seen mark   |
+ * | `ensureItemQuantity` | restoring a tampered claim count (ADR 0003)                   |
+ * | `ensureArchived`     | undo draw, suggestion removal (ADR 0003, 0005)                |
+ * | `ensureNotice`       | the notify seam (ADR 0002 GH #119, ADR 0006 amendment)        |
+ */
+
+/**
+ * Roles the service may grant. Never `admin` or `owner` (never-do #3: an
+ * admin can replace the owner); the executor refuses them at run time too.
+ *
+ * @typedef {'viewer' | 'checker' | 'editor'} GrantableRole
+ */
+
+/** @type {readonly GrantableRole[]} */
+export const GRANTABLE_ROLES = ['viewer', 'checker', 'editor'];
+
+/**
+ * Notification kinds (ADR 0002 GH #119). Content-free by type: a notice
+ * names a person, a kind and a dedupe key, never a name, item or assignment.
+ *
+ * @typedef {'names-drawn' | 'reminder' | 'reveal' | 'inbox-new'} NoticeKind
+ */
+
+/** @type {readonly NoticeKind[]} */
+export const NOTICE_KINDS = ['names-drawn', 'reminder', 'reveal', 'inbox-new'];
+
+/**
+ * @typedef {object} ItemSpec
+ * @property {string} id A derived item id, so a repeat converges.
+ * @property {string} parentId The entity or a section in it.
+ * @property {string} name
+ * @property {string} description
+ * @property {string | null} referencesEntityId
+ * @property {import('../djibb/gateway.js').Quantity} value
+ */
+
+/**
+ * @typedef {object} ItemFields
+ * @property {string} [name]
+ * @property {string} [description]
+ * @property {string | null} [referencesEntityId]
+ */
+
+/**
+ * @typedef {{ type: 'createOwned', entityId: string, olderIds: string[], init: import('../djibb/gateway.js').CreateInit }} CreateOwnedStep
+ * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole }} EnsureRoleStep
+ * @typedef {{ type: 'ensureAbsent', entityId: string, accountId: string }} EnsureAbsentStep
+ * @typedef {{ type: 'ensureItem', entityId: string, item: ItemSpec }} EnsureItemStep
+ * @typedef {{ type: 'ensureItemFields', entityId: string, itemId: string, fields: ItemFields }} EnsureItemFieldsStep
+ * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity }} EnsureItemQuantityStep
+ * @typedef {{ type: 'ensureArchived', entityId: string, itemId: string }} EnsureArchivedStep
+ * @typedef {{ type: 'ensureNotice', accountId: string, kind: NoticeKind, dedupeKey: string }} EnsureNoticeStep
+ */
+
+/**
+ * @typedef {CreateOwnedStep
+ *   | EnsureRoleStep
+ *   | EnsureAbsentStep
+ *   | EnsureItemStep
+ *   | EnsureItemFieldsStep
+ *   | EnsureItemQuantityStep
+ *   | EnsureArchivedStep
+ *   | EnsureNoticeStep} Step
+ */
+
+/** @typedef {Step['type']} StepType */
+
+/** @type {readonly StepType[]} */
+export const STEP_TYPES = [
+	'createOwned',
+	'ensureRole',
+	'ensureAbsent',
+	'ensureItem',
+	'ensureItemFields',
+	'ensureItemQuantity',
+	'ensureArchived',
+	'ensureNotice'
+];
