@@ -88,3 +88,12 @@ Chosen from the prototype on branch `prototype/hush-participant-screens` (varian
 - **A sticky footer**, "4 of 6 joined · Draw names…", opens a bottom sheet with the rules (couples, avoid-swaps and avoid-last-year off by default with the odds note, pins) and "Draw now". After the draw: "Nobody can see the whole draw, not even you", then "Tell everyone" (GH #119).
 - **The Exchange's gear** holds the less frequent actions: co-organizers, reveal assignments on the day, close or reopen, redraw, undo draw.
 - **Giving** (was Purchases) holds your claims, plus a **Maybe** section: items you're considering but haven't claimed. Maybes are private to you, so it lives in a List only you own and never in Claims(W). The whole tab sits behind the hold-and-slide lock. My List and Giving stay separate tabs for v1, because only Giving needs the lock.
+
+## Amendment: shared devices (GH #124)
+
+The djibb client keeps a local copy of every List it has opened (claims, Maybes, the inbox and assignments), which outlives closing the app.
+
+- **One person at a time.** No account switcher: one would let anyone holding the device switch into your account and open your name. Switching means sign out, then sign in, which with Google is about two taps.
+- **Signing out wipes the device:** the local copy, the inbox, claims, Maybes and the token. It lives behind the gear and warns "Anything not yet synced will be lost" only when unsynced changes exist.
+- **"This is a shared device"** is a checkbox on the sign-in screen, off by default. When ticked, the token lasts only for that browser session and the local copy is wiped when it ends.
+- **A couple sharing one email account** needs no new rule. The holder fills their own slot, and the partner's slot is marked no account (receives only), with the holder linking the partner's list. If the partner later gets their own email, their slot gets a join link (GH #117).
