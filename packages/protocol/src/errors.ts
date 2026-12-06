@@ -94,6 +94,26 @@ export class BadMutationError extends DjibbError {
     }
 }
 
+/**
+ * A mutation would write a `name`/`description` longer than `TEXT_LIMITS`
+ * allows. Thrown by the client-mutator wrapper *before* the write is
+ * applied or enqueued, so the caller can tell the user why, instead of the
+ * server skip-and-acking it and the next pull silently rolling it back.
+ */
+export class TextTooLongError extends BadMutationError {
+    constructor(
+        /** Arg path of the offending string, e.g. `item.name`. */
+        readonly field: string,
+        readonly length: number,
+        readonly limit: number
+    ) {
+        super(
+            `${field} is too long: ${length.toLocaleString('en-US')} characters, ` +
+                `the limit is ${limit.toLocaleString('en-US')}`
+        );
+    }
+}
+
 export class BadRequestError extends DjibbError {
     constructor(message: string = 'Bad Request') {
         super(message, CoreErrorCode.BadRequest, 400);
