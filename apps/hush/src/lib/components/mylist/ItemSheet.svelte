@@ -67,9 +67,22 @@
 		if (!error) dialog?.close();
 	}
 
+	/**
+	 * Close, unless a save is in flight: closing then would unmount the
+	 * sheet and lose any error the save comes back with.
+	 */
+	function dismiss() {
+		if (!saving) dialog?.close();
+	}
+
+	/** @param {Event} event Escape key. */
+	function onCancel(event) {
+		if (saving) event.preventDefault();
+	}
+
 	/** @param {MouseEvent} event */
 	function onBackdrop(event) {
-		if (event.target === dialog) dialog?.close();
+		if (event.target === dialog) dismiss();
 	}
 </script>
 
@@ -77,6 +90,7 @@
 	bind:this={dialog}
 	{@attach openModal}
 	{onclose}
+	oncancel={onCancel}
 	onclick={onBackdrop}
 	aria-labelledby="item-sheet-title"
 	class="mx-auto mt-auto mb-0 max-h-[90svh] w-full max-w-md rounded-t-2xl bg-paper p-0 text-ink backdrop:bg-black/40"
@@ -92,7 +106,8 @@
 				type="button"
 				class="-m-2 p-2 text-soft"
 				aria-label="Close"
-				onclick={() => dialog?.close()}
+				disabled={saving}
+				onclick={dismiss}
 			>
 				<IconX size={22} aria-hidden="true" />
 			</button>

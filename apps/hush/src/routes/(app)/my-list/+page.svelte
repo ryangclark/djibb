@@ -19,9 +19,10 @@
 	import {
 		wishlistRows,
 		newWishlistItem,
-		itemChanges
+		itemChanges,
+		editConflict
 	} from '$lib/wishlist/items.js';
-	import { withHushMarker } from '$lib/records/hushMarker.js';
+	import { hasHushMarker, withHushMarker } from '$lib/records/hushMarker.js';
 	import { markReceived } from '$lib/records/wantCount.js';
 
 	/**
@@ -42,6 +43,8 @@
 	let handle = $state.raw(/** @type {EntityHandle | null} */ (null));
 	let failed = $state(false);
 	let destroyed = false;
+	/** Found by name, not marker: re-mark it once it has loaded. */
+	let adopting = false;
 
 	async function load() {
 		failed = false;
@@ -52,7 +55,8 @@
 			const found = await findMyWishlist(accountId);
 			if (destroyed) return;
 			if (found) {
-				handle = subscriptions.open(found);
+				adopting = found.adopt;
+				handle = subscriptions.open(found.id);
 				return;
 			}
 			const listId = newId('list');
@@ -82,15 +86,29 @@
 	const rows = $derived(
 		handle && listId ? wishlistRows(handle.data, listId) : []
 	);
+	$effect(() => {
+		if (!loaded || !adopting || !handle || !listId) return;
+		adopting = false;
+		const root = /** @type {{ description?: string }} */ (handle.data[listId]);
+		const description = root.description ?? '';
+		if (hasHushMarker(description, WISHLIST_KIND)) return;
+		void handle.mutate.setDescription({
+			listId,
+			description: withHushMarker(description, WISHLIST_KIND),
+			expected: { description }
+		});
+	});
+
 	const wanted = $derived(rows.filter((r) => !r.received));
 	const received = $derived(rows.filter((r) => r.received));
 	let showReceived = $state(false);
 
-	let sheet = $state(
-		/** @type {{ mode: 'add' } | { mode: 'edit', id: string } | null} */ (null)
+	// An edit keeps the row as it was when the sheet opened: saving diffs
+	// the draft against that, never against the live row, so a change made
+	// elsewhere meanwhile isn't silently reverted.
+	let sheet = $state.raw(
+		/** @type {{ mode: 'add' } | { mode: 'edit', opened: Row } | null} */ (null)
 	);
-	const editingId = $derived(sheet?.mode === 'edit' ? sheet.id : null);
-	const editing = $derived(rows.find((r) => r.id === editingId) ?? null);
 
 	let toast = $state(
 		/** @type {{ key: number, message: string, undo: () => void } | null} */ (
@@ -130,16 +148,24 @@
 		}
 	}
 
-	/** @param {Row} row @param {Draft} draft */
-	async function edit(row, draft) {
+	/** @param {Row} opened @param {Draft} draft */
+	async function edit(opened, draft) {
 		if (!handle) return 'Your list isn’t open yet.';
-		const { fields, quantity } = itemChanges(row, draft);
-		if (!fields && !quantity) return null;
+		const changes = itemChanges(opened, draft);
+		if (!changes) return null;
+		const live = rows.find((r) => r.id === opened.id) ?? null;
+		if (editConflict(live, changes)) {
+			return live
+				? 'This item was changed somewhere else while you were editing. Close it and open it again to see the latest.'
+				: 'This item was removed somewhere else while you were editing.';
+		}
 		try {
-			// One mutation, so the name, notes and count land together.
+			// One guarded mutation, so the name, notes and count land together
+			// and only over what this sheet saw.
 			await handle.mutate.setItemFields({
-				id: row.id,
-				fields: { ...fields, ...(quantity && { value: quantity }) }
+				id: opened.id,
+				fields: changes.fields,
+				expected: changes.expected
 			});
 			return null;
 		} catch (err) {
@@ -152,15 +178,19 @@
 		if (!handle) return;
 		const { mutate } = handle;
 		const before = row.quantity;
-		void mutate.setItemQuantity({
-			itemId: row.id,
-			quantity: markReceived(before, isReceived)
-		});
+		const after = markReceived(before, isReceived);
+		void mutate.setItemQuantity({ itemId: row.id, quantity: after });
 		showToast(
 			isReceived
 				? `Marked “${row.name}” received.`
 				: `“${row.name}” is back on your list.`,
-			() => mutate.setItemQuantity({ itemId: row.id, quantity: before })
+			// Guarded: once the count or mark has moved on, Undo does nothing.
+			() =>
+				mutate.setItemQuantity({
+					itemId: row.id,
+					quantity: before,
+					expected: { quantity: after }
+				})
 		);
 	}
 
@@ -180,7 +210,7 @@
 {#snippet itemRow(/** @type {Row} */ row)}
 	<ItemRow
 		{row}
-		onopen={() => (sheet = { mode: 'edit', id: row.id })}
+		onopen={() => (sheet = { mode: 'edit', opened: row })}
 		onreceived={(r) => setReceived(row, r)}
 		onremove={() => remove(row)}
 	/>
@@ -267,17 +297,18 @@
 		onsave={add}
 		onclose={() => (sheet = null)}
 	/>
-{:else if editing}
-	{#key editing.id}
+{:else if sheet?.mode === 'edit'}
+	{@const opened = sheet.opened}
+	{#key opened.id}
 		<ItemSheet
 			initial={{
-				name: editing.name,
-				fields: editing.fields,
-				want: editing.want
+				name: opened.name,
+				fields: opened.fields,
+				want: opened.want
 			}}
 			title="Edit item"
 			submitLabel="Save"
-			onsave={(draft) => edit(editing, draft)}
+			onsave={(draft) => edit(opened, draft)}
 			onclose={() => (sheet = null)}
 		/>
 	{/key}
