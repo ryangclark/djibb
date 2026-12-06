@@ -84,11 +84,21 @@ export function sqlString(value: string): string {
  * must never be the operator: the DO grants operator privileges by id
  * alone (`envelope.accountId === OPERATOR_ACCOUNT_ID`), so a "service"
  * seeded at that id would be the operator.
+ *
+ * The name part may not be exactly {@link ID_SUFFIX_LEN} chars: that is
+ * the shape of a signup id (`newId('account')`), so refusing it keeps the
+ * two id spaces disjoint and a service can never take, or be taken by, a
+ * person's id.
  */
 export function parseServiceAccountId(raw: string): string {
     if (!/^a\/[A-Za-z0-9_-]{2,64}$/.test(raw)) {
         throw new Error(
             `invalid account id "${raw}": expected a/<name> (2–64 of A–Z a–z 0–9 _ -)`
+        );
+    }
+    if (raw.length - 2 === ID_SUFFIX_LEN) {
+        throw new Error(
+            `invalid account id "${raw}": a ${ID_SUFFIX_LEN}-char name is the signup id format; pick a shorter or longer name`
         );
     }
     if (raw === OPERATOR_ACCOUNT_ID) {
@@ -252,4 +262,64 @@ export function classifyExistingAccount(
         return 'service';
     }
     return 'not-service';
+}
+
+/** `seed-service` flags that take a value. */
+const SEED_SERVICE_VALUE_FLAGS = new Set(['--account', '--name', '--label']);
+/** `seed-service` flags that stand alone. */
+const SEED_SERVICE_SWITCHES = new Set([
+    '--revoke',
+    '--execute',
+    '--local',
+    '--remote',
+]);
+
+export type SeedServiceArgs = {
+    /** Value flags, keyed by flag (`--account` → `a/hush`). */
+    values: Map<string, string>;
+    switches: Set<string>;
+};
+
+/**
+ * Parse `seed-service`'s argv in one pass. Refuses an unknown or repeated
+ * flag, and a value flag whose next token is missing or is itself a flag
+ * (`--name --execute`), rather than guessing.
+ */
+export function parseSeedServiceArgs(
+    argv: string[]
+): SeedServiceArgs | { error: string } {
+    const values = new Map<string, string>();
+    const switches = new Set<string>();
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i]!;
+        if (values.has(arg) || switches.has(arg)) {
+            return { error: `${arg} given twice` };
+        }
+        if (SEED_SERVICE_VALUE_FLAGS.has(arg)) {
+            const value = argv[i + 1];
+            if (value === undefined || value.startsWith('--')) {
+                return { error: `${arg} needs a value` };
+            }
+            values.set(arg, value);
+            i++;
+        } else if (SEED_SERVICE_SWITCHES.has(arg)) {
+            switches.add(arg);
+        } else {
+            return { error: `unknown argument: ${arg}` };
+        }
+    }
+    return { values, switches };
+}
+
+/**
+ * `--name` only names a *new* account (`INSERT OR IGNORE` keeps an
+ * existing row). Say so instead of dropping it silently.
+ */
+export function ignoredNameWarning(
+    accountId: string,
+    state: ReturnType<typeof classifyExistingAccount>,
+    name: string | undefined
+): string | null {
+    if (name === undefined || state === 'absent') return null;
+    return `--name is ignored: ${accountId} already exists and keeps its display name`;
 }

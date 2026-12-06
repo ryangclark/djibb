@@ -9,19 +9,21 @@
  * account: never the operator, no flags. The token is non-expiring and
  * unbound (`time_expires`/`bound_entity_id` NULL), revocable.
  *
- * Re-running rotates: every live token for the account is revoked and a
- * new one printed. `--revoke` revokes and mints nothing. The previous
- * token stops working as soon as the SQL runs, so update the service's
- * secret right after rotating.
+ * Re-running rotates: a new token is minted and printed, then every other
+ * live token for the account is revoked (in that order, so a failure
+ * partway never leaves no live token). `--revoke` revokes and mints
+ * nothing. The previous token stops working as soon as the SQL runs, so
+ * update the service's secret right after rotating.
  *
- *   node bin/seed-service.ts --account a/hush                       # dry run: print SQL + token
+ *   node bin/seed-service.ts --account a/hush                       # dry run: print SQL only
  *   node bin/seed-service.ts --account a/hush --execute --local     # local D1
  *   node bin/seed-service.ts --account a/hush --execute --remote    # prod D1 (mint or rotate)
  *   node bin/seed-service.ts --account a/hush --revoke --execute --remote
  *
  * Options: `--name <display name>` (default: the id's name part, used only
- * when the account is first created), `--label <credential label>`
- * (default `<name> service`).
+ * when the account is first created; warns if given for an existing one),
+ * `--label <credential label>` (default `<name> service`). The id's name
+ * part may not be 21 chars, the signup id format.
  *
  * Unlike signup (`CreateAccount`), this does not mint a personal
  * workspace: that lives in a Durable Object, which `wrangler d1 execute`
@@ -32,7 +34,9 @@
 import {
     buildServiceSeedSql,
     classifyExistingAccount,
+    ignoredNameWarning,
     mintBearerCredential,
+    parseSeedServiceArgs,
     parseServiceAccountId,
     sqlString,
 } from './lib/seed.ts';
@@ -47,28 +51,15 @@ const c = {
 };
 const PASS = c.green('✓');
 
-const KNOWN_FLAGS = new Set([
-    '--account', '--name', '--label', '--revoke', '--execute', '--local', '--remote',
-]);
-const VALUE_FLAGS = new Set(['--account', '--name', '--label']);
-
 async function main(): Promise<number> {
-    const args = process.argv.slice(2);
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i]!;
-        if (!KNOWN_FLAGS.has(a)) {
-            console.error(c.red(`unknown argument: ${a}`));
-            return 1;
-        }
-        if (VALUE_FLAGS.has(a)) i++;
+    const parsed = parseSeedServiceArgs(process.argv.slice(2));
+    if ('error' in parsed) {
+        console.error(c.red(parsed.error));
+        return 1;
     }
-    const flag = (name: string): string | undefined => {
-        const i = args.indexOf(name);
-        const v = i >= 0 ? args[i + 1] : undefined;
-        return v && !v.startsWith('--') ? v : undefined;
-    };
+    const { values, switches } = parsed;
 
-    const rawAccount = flag('--account');
+    const rawAccount = values.get('--account');
     if (!rawAccount) {
         console.error(c.red('--account a/<name> is required'));
         return 1;
@@ -80,16 +71,16 @@ async function main(): Promise<number> {
         console.error(c.red((err as Error).message));
         return 1;
     }
-    const target = parseScope(args);
+    const target = parseScope([...switches]);
     if ('error' in target) {
         console.error(c.red(target.error));
         return 1;
     }
 
-    const revokeOnly = args.includes('--revoke');
+    const revokeOnly = switches.has('--revoke');
     const shortName = accountId.slice(2);
-    const displayName = flag('--name') ?? shortName;
-    const label = flag('--label') ?? `${shortName} service`;
+    const displayName = values.get('--name') ?? shortName;
+    const label = values.get('--label') ?? `${shortName} service`;
 
     console.log(
         c.bold('seed-service') +
@@ -131,6 +122,8 @@ async function main(): Promise<number> {
         console.log(
             c.dim(state === 'absent' ? '  new account' : revokeOnly ? '  existing service account' : '  existing service account: rotating')
         );
+        const warning = ignoredNameWarning(accountId, state, values.get('--name'));
+        if (warning) console.log(c.yellow(`  ${warning}`));
     }
 
     const credential = revokeOnly ? null : await mintBearerCredential();
@@ -159,13 +152,20 @@ async function main(): Promise<number> {
 
     if (!credential) return 0;
 
+    // A dry run stored nothing, so its token would never authenticate.
+    // Don't print something that looks like a working secret.
+    if (!target.execute) {
+        console.log(
+            c.dim('\n  No token printed: a dry run mints nothing usable. The credential in the SQL above is throwaway.')
+        );
+        return 0;
+    }
+
     // The token is the secret: printed once, last.
     console.log(c.bold(`\n── ${accountId} token (store this secret now; it is not shown again) ──`));
     console.log(`  ${c.green(credential.token)}`);
     console.log(c.dim('\n  header:  Authorization: Bearer <token>'));
-    if (target.execute) {
-        console.log(c.dim('  Any earlier token for this account is now revoked.'));
-    }
+    console.log(c.dim('  Any earlier token for this account is now revoked.'));
     return 0;
 }
 

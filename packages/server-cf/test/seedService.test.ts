@@ -17,7 +17,9 @@ import {
     OPERATOR_ACCOUNT_ID as BIN_OPERATOR_ACCOUNT_ID,
     buildOperatorSeedSql,
     buildServiceSeedSql,
+    ignoredNameWarning,
     mintBearerCredential,
+    parseSeedServiceArgs,
     parseServiceAccountId,
     serviceProviderClientId,
     type SeedCredential,
@@ -114,6 +116,19 @@ describe('seed-service account', () => {
         expect(() => parseServiceAccountId("a/hu'sh")).toThrow();
         expect(() => parseServiceAccountId('a/')).toThrow();
         expect(parseServiceAccountId('a/hush')).toBe('a/hush');
+    });
+
+    it("refuses a 21-char id suffix, signup's format, so the two can never collide", () => {
+        // Signup ids are `a/` + 21 random url-safe chars (`newId('account')`).
+        expect(() => parseServiceAccountId(`a/${'h'.repeat(21)}`)).toThrow(
+            /21/,
+        );
+        expect(parseServiceAccountId(`a/${'h'.repeat(20)}`)).toBe(
+            `a/${'h'.repeat(20)}`,
+        );
+        expect(parseServiceAccountId(`a/${'h'.repeat(22)}`)).toBe(
+            `a/${'h'.repeat(22)}`,
+        );
     });
 
     it('mirrors the protocol operator id', () => {
@@ -292,5 +307,56 @@ describe('seed-operator SQL (shared builders)', () => {
             (await VerifyBearerCredential(env.DJIBB_AUTH, second.token))
                 ?.account.id,
         ).toBe(OPERATOR_ACCOUNT_ID);
+    });
+});
+
+describe('seed-service arguments', () => {
+    it('parses value flags and switches into one map', () => {
+        const parsed = parseSeedServiceArgs([
+            '--account', 'a/hush', '--name', 'Hush', '--execute', '--local',
+        ]);
+        expect(parsed).toEqual({
+            values: new Map([
+                ['--account', 'a/hush'],
+                ['--name', 'Hush'],
+            ]),
+            switches: new Set(['--execute', '--local']),
+        });
+    });
+
+    it('rejects a value flag whose value is missing', () => {
+        expect(parseSeedServiceArgs(['--account', 'a/hush', '--name'])).toEqual({
+            error: expect.stringMatching(/--name needs a value/),
+        });
+    });
+
+    it('rejects a value flag followed by another flag instead of a value', () => {
+        // Before: `--name --execute` swallowed `--execute` during
+        // validation, then `--name` silently fell back to the default.
+        expect(
+            parseSeedServiceArgs([
+                '--account', 'a/hush', '--name', '--execute', '--local',
+            ]),
+        ).toEqual({ error: expect.stringMatching(/--name needs a value/) });
+        expect(
+            parseSeedServiceArgs(['--account', '--remote']),
+        ).toEqual({ error: expect.stringMatching(/--account needs a value/) });
+    });
+
+    it('rejects unknown and repeated flags', () => {
+        expect(parseSeedServiceArgs(['--acount', 'a/hush'])).toEqual({
+            error: expect.stringMatching(/unknown argument: --acount/),
+        });
+        expect(
+            parseSeedServiceArgs(['--account', 'a/hush', '--account', 'a/other']),
+        ).toEqual({ error: expect.stringMatching(/--account given twice/) });
+    });
+
+    it('warns that --name is ignored for an existing account', () => {
+        expect(ignoredNameWarning('a/hush', 'service', 'Hush')).toMatch(
+            /--name is ignored/,
+        );
+        expect(ignoredNameWarning('a/hush', 'service', undefined)).toBeNull();
+        expect(ignoredNameWarning('a/hush', 'absent', 'Hush')).toBeNull();
     });
 });
