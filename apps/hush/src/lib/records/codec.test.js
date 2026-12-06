@@ -133,9 +133,9 @@ describe('writeRecord', () => {
 
 	it('writes just notes, or just keys', () => {
 		expect(write({ notes: 'n', fields: [] })).toBe('n');
-		expect(
-			write({ notes: '', fields: [{ key: 'Link', value: 'a' }] })
-		).toBe('Link: a');
+		expect(write({ notes: '', fields: [{ key: 'Link', value: 'a' }] })).toBe(
+			'Link: a'
+		);
 		expect(write({ notes: '', fields: [] })).toBe('');
 	});
 });
@@ -159,9 +159,9 @@ describe('notes that look like fields', () => {
 	});
 
 	it('writes plainly when there is nothing to confuse', () => {
-		expect(write({ notes: 'Size: M', fields: [{ key: 'Link', value: 'a' }] })).toBe(
-			'Size: M\n\nLink: a'
-		);
+		expect(
+			write({ notes: 'Size: M', fields: [{ key: 'Link', value: 'a' }] })
+		).toBe('Size: M\n\nLink: a');
 	});
 });
 
@@ -253,7 +253,9 @@ const anyNotes = fc
 		),
 		{ maxLength: 6 }
 	)
-	.map((lines) => normaliseNotes(lines.map((l) => l.replace(/[\r\n]/g, ' ')).join('\n')));
+	.map((lines) =>
+		normaliseNotes(lines.map((l) => l.replace(/[\r\n]/g, ' ')).join('\n'))
+	);
 
 describe('codec properties', () => {
 	it('read ∘ write gives back any notes and fields, even notes that look like fields', () => {
@@ -294,9 +296,7 @@ describe('codec properties', () => {
 	it('loses nothing: every non-blank hand-edited line survives a read and write', () => {
 		fc.assert(
 			fc.property(handText, (text) => {
-				const out = write(readRecord(text, recognise))
-					.split('\n')
-					.map(squash);
+				const out = write(readRecord(text, recognise)).split('\n').map(squash);
 				for (const line of text.split(/\r?\n/)) {
 					const s = squash(line);
 					if (!s) continue;

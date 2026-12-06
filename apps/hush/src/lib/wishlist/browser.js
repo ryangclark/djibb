@@ -7,6 +7,7 @@
 import { pullEntity } from '@djibb/client/oneshot';
 import { api, DjibbHttpError } from '$lib/api/client';
 import { localStore } from '$lib/auth/browser.js';
+import { unflushedLedger } from '$lib/replicache/ledger.js';
 import { findWishlist } from './findWishlist.js';
 
 /** @returns {Promise<{ id: string, type: string, name: string | null }[]>} */
@@ -46,6 +47,10 @@ export function findMyWishlist(accountId) {
 		accountId,
 		storage: localStore,
 		catalog,
-		readDescription
+		readDescription,
+		// The unflushed-work ledger (GH #43) is staked before every mutation,
+		// a List's `initList` included, and cleared only once the queue has
+		// drained, so it is exactly "this device has work djibb hasn't seen".
+		hasLocalWork: (id) => unflushedLedger.accountsFor(id).includes(accountId)
 	});
 }

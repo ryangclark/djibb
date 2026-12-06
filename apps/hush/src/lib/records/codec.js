@@ -100,7 +100,8 @@ export function readRecord(text, recognise) {
 
 	// The candidate block: key-shaped and blank lines at the end.
 	let blockStart = lines.length;
-	while (blockStart > 0 && kinds[blockStart - 1].kind !== 'text') blockStart -= 1;
+	while (blockStart > 0 && kinds[blockStart - 1].kind !== 'text')
+		blockStart -= 1;
 
 	// The run starts at the earliest key line in the block that sits at the
 	// top, under a blank line, or under the fence, and has a recognised key
@@ -154,7 +155,9 @@ export function readRecord(text, recognise) {
 		if (
 			last > 0 &&
 			isFence(noteLines[last]) &&
-			(kinds[above].kind === 'field' || kinds[above].kind === 'unknown' || isFence(noteLines[above]))
+			(kinds[above].kind === 'field' ||
+				kinds[above].kind === 'unknown' ||
+				isFence(noteLines[above]))
 		) {
 			noteLines = noteLines.slice(0, last);
 		}
@@ -177,9 +180,12 @@ export function readRecord(text, recognise) {
  */
 export function writeRecord({ notes, fields }, recognise) {
 	const body = normaliseNotes(notes);
-	const keyLines = fields.map(({ key, value }) => `${key}: ${value}`).join('\n');
+	const keyLines = fields
+		.map(({ key, value }) => `${key}: ${value}`)
+		.join('\n');
 	const plain = [body, keyLines].filter(Boolean).join('\n\n');
-	if (!body || readsBackAs(plain, { notes: body, fields }, recognise)) return plain;
+	if (!body || readsBackAs(plain, { notes: body, fields }, recognise))
+		return plain;
 	return keyLines ? `${body}\n${FENCE}\n${keyLines}` : `${body}\n${FENCE}`;
 }
 
@@ -193,6 +199,9 @@ function readsBackAs(text, record, recognise) {
 	return (
 		back.notes === record.notes &&
 		back.fields.length === record.fields.length &&
-		back.fields.every((f, i) => f.key === record.fields[i].key && f.value === record.fields[i].value)
+		back.fields.every(
+			(f, i) =>
+				f.key === record.fields[i].key && f.value === record.fields[i].value
+		)
 	);
 }

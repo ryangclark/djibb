@@ -125,12 +125,17 @@ const anyNotes = fc
 			fc.constant(''),
 			fc.constant('---'),
 			fc
-				.tuple(fc.constantFrom('Link', 'PRICE', 'Wanted', 'Size'), fc.string({ maxLength: 10 }))
+				.tuple(
+					fc.constantFrom('Link', 'PRICE', 'Wanted', 'Size'),
+					fc.string({ maxLength: 10 })
+				)
 				.map(([k, v]) => `${k}: ${v}`)
 		),
 		{ maxLength: 6 }
 	)
-	.map((ls) => normaliseNotes(ls.map((l) => l.replace(/[\r\n]/g, ' ')).join('\n')));
+	.map((ls) =>
+		normaliseNotes(ls.map((l) => l.replace(/[\r\n]/g, ' ')).join('\n'))
+	);
 
 describe('ItemFields properties', () => {
 	it('parse ∘ format gives back any notes, links and price', () => {

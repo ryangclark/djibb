@@ -100,25 +100,59 @@ function sameFields(a, b) {
 }
 
 /**
- * What an edit changes: `fields` for `setItemFields`, `quantity` for
- * `setItemQuantity`, each `null` when untouched. A description whose fields
- * didn't change is left exactly as stored, hand edits and all.
- *
- * @param {Row} row
- * @param {Draft} draft
- * @returns {{ fields: { name?: string, description?: string } | null, quantity: Quantity | null }}
+ * @typedef {object} Changes One guarded `setItemFields` write.
+ * @property {{ name?: string, description?: string, value?: Quantity }} fields
+ *   Only what the edit changed.
+ * @property {{ name?: string, description?: string, value?: Quantity }} expected
+ *   Those same keys as they were when the sheet opened: the server's
+ *   compare-and-set, so a change made elsewhere meanwhile is never reverted.
  */
-export function itemChanges(row, draft) {
-	/** @type {{ name?: string, description?: string }} */
-	const fields = {};
-	const name = draft.name.trim();
-	if (name && name !== row.name) fields.name = name;
-	if (!sameFields(row.fields, draft.fields))
-		fields.description = formatItemFields(draft.fields);
 
-	const sameWant = draft.want.count === row.want.count;
-	return {
-		fields: Object.keys(fields).length ? fields : null,
-		quantity: sameWant ? null : writeWant(row.quantity, draft.want)
+/**
+ * What an edit changes, diffed against the row as it was when the sheet
+ * opened (not as it is now), or `null` for nothing. A description whose
+ * fields didn't change is left exactly as stored, hand edits and all.
+ *
+ * @param {Row} opened The row snapshot taken when the sheet opened.
+ * @param {Draft} draft
+ * @returns {Changes | null}
+ */
+export function itemChanges(opened, draft) {
+	/** @type {Changes} */
+	const out = { fields: {}, expected: {} };
+	const name = draft.name.trim();
+	if (name && name !== opened.name.trim()) {
+		out.fields.name = name;
+		out.expected.name = opened.name;
+	}
+	if (!sameFields(opened.fields, draft.fields)) {
+		out.fields.description = formatItemFields(draft.fields);
+		out.expected.description = opened.description;
+	}
+	if (draft.want.count !== opened.want.count) {
+		out.fields.value = writeWant(opened.quantity, draft.want);
+		out.expected.value = opened.quantity;
+	}
+	return Object.keys(out.fields).length ? out : null;
+}
+
+/**
+ * Whether a field this edit writes has changed elsewhere since the sheet
+ * opened (or the item is gone). The screen says so instead of writing; the
+ * `expected` guard covers the race the screen can't see.
+ *
+ * @param {Row | null} live The row as it is now.
+ * @param {Changes} changes
+ */
+export function editConflict(live, changes) {
+	if (!live) return true;
+	/** @type {Record<string, unknown>} */
+	const now = {
+		name: live.name,
+		description: live.description,
+		value: live.quantity
 	};
+	return Object.entries(changes.expected).some(
+		([k, v]) => JSON.stringify(now[k]) !== JSON.stringify(v)
+	);
 }

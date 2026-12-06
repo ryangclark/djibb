@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { ListItemSchema } from '@djibb/protocol/list';
-import { wishlistRows, newWishlistItem, itemChanges } from './items.js';
+import {
+	wishlistRows,
+	newWishlistItem,
+	itemChanges,
+	editConflict
+} from './items.js';
 
 const L = 'l/' + 'L'.repeat(21);
 const id = (/** @type {string} */ c) => 'i/' + c.repeat(21);
@@ -96,45 +101,97 @@ describe('newWishlistItem', () => {
 });
 
 describe('itemChanges', () => {
-	const row = wishlistRows(
+	/** @param {Record<string, unknown>} over */
+	const rowWith = (over) =>
+		wishlistRows(
+			{
+				[L]: { id: L, type: 'list', child_element_refs: [id('a')] },
+				[id('a')]: item(id('a'), {
+					name: 'Scarf',
+					description: 'blue\r\n\r\nlink:  x \r\nColour: navy',
+					...over
+				})
+			},
+			L
+		)[0];
+	const row = rowWith({});
+	/** @param {Partial<import('./items.js').Draft>} over */
+	const draft = (over) => ({
+		name: row.name,
+		fields: row.fields,
+		want: row.want,
+		...over
+	});
+
+	it('changes nothing when nothing was edited, leaving a hand-edited description as it is', () => {
+		expect(itemChanges(row, draft({}))).toBe(null);
+	});
+
+	it('rewrites the description only when its fields changed, guarded by what was opened', () => {
+		expect(
+			itemChanges(row, draft({ fields: { ...row.fields, price: '$5' } }))
+		).toEqual({
+			fields: { description: 'blue\n\nColour: navy\n\nLink: x\nPrice: $5' },
+			expected: { description: row.description }
+		});
+	});
+
+	it('puts a rename and a new want-count in one write, each guarded', () => {
+		expect(
+			itemChanges(row, draft({ name: 'Wool scarf', want: { count: null } }))
+		).toEqual({
+			fields: {
+				name: 'Wool scarf',
+				value: { target_value: 1, value: 0, unit: '' }
+			},
+			expected: { name: 'Scarf', value: row.quantity }
+		});
+	});
+
+	it('trims both sides before comparing names', () => {
+		const spaced = rowWith({ name: '  Scarf ' });
+		expect(itemChanges(spaced, draft({ name: 'Scarf  ' }))).toBe(null);
+		expect(itemChanges(spaced, draft({ name: '   ' }))).toBe(null);
+	});
+});
+
+/** @template T @param {T | null} v @returns {T} */
+function must(v) {
+	if (v === null) throw new Error('expected changes');
+	return v;
+}
+
+describe('editConflict', () => {
+	const base = wishlistRows(
 		{
 			[L]: { id: L, type: 'list', child_element_refs: [id('a')] },
-			[id('a')]: item(id('a'), {
-				name: 'Scarf',
-				description: 'blue\r\n\r\nlink:  x \r\nColour: navy'
-			})
+			[id('a')]: item(id('a'), { name: 'Scarf', description: 'blue' })
 		},
 		L
 	)[0];
 
-	it('changes nothing when nothing was edited, leaving a hand-edited description as it is', () => {
-		expect(
-			itemChanges(row, { name: 'Scarf', fields: row.fields, want: row.want })
-		).toEqual({ fields: null, quantity: null });
-	});
-
-	it('rewrites the description only when its fields changed', () => {
-		const changes = itemChanges(row, {
-			name: 'Scarf',
-			fields: { ...row.fields, price: '$5' },
-			want: row.want
-		});
-		expect(changes).toEqual({
-			fields: { description: 'blue\n\nColour: navy\n\nLink: x\nPrice: $5' },
-			quantity: null
-		});
-	});
-
-	it('sends a rename and a new want-count separately', () => {
-		expect(
-			itemChanges(row, {
+	it('is false when the fields being written are as they were when the sheet opened', () => {
+		const changes = must(
+			itemChanges(base, {
 				name: 'Wool scarf',
-				fields: row.fields,
-				want: { count: null }
+				fields: base.fields,
+				want: base.want
 			})
-		).toEqual({
-			fields: { name: 'Wool scarf' },
-			quantity: { target_value: 1, value: 0, unit: '' }
-		});
+		);
+		// Someone else changed the description meanwhile: not ours to touch.
+		const live = { ...base, description: 'red' };
+		expect(editConflict(live, changes)).toBe(false);
+	});
+
+	it('is true when a field being written changed elsewhere since the sheet opened', () => {
+		const changes = must(
+			itemChanges(base, {
+				name: 'Wool scarf',
+				fields: base.fields,
+				want: base.want
+			})
+		);
+		expect(editConflict({ ...base, name: 'Silk scarf' }, changes)).toBe(true);
+		expect(editConflict(null, changes)).toBe(true);
 	});
 });
