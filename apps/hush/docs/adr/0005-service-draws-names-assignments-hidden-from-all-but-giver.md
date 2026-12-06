@@ -36,11 +36,11 @@ The Organizer is nearly always a giftee in their own Exchange. With the spreadsh
 - **Inbox:** one per person.
   - The service owns it, it has `workspaceId: null` and `default_role: 'restricted'`, and its person is its only member, as `viewer`. It is created when they first join any Exchange.
   - Each assignment is one item: `name` is the giftee's participant item id, and `description` carries `Exchange: <id>`, `Drawn: <date>` and `Pinned` (when pinned). The giver's client gets the giftee's display name from the Exchange List.
-  - The client compares `Drawn:` with what it last showed to say "check your new giftee".
+  - ~~The client compares `Drawn:` with what it last showed~~ The service records that a name opening was seen (GH #125).
   - `reconcile` returns the inbox id to its own person only.
   - The inbox is the expected home for anything else the service tells one person only (reveal, notifications). From GH #112 it also receives each giver's own claims when an Exchange closes, and the owner's post-season "keep them on your list?" prompt.
   - **Assignment reveal** (GH #95): when the Organizer turns it on, or at the occasion time if they chose that, the service writes "your giver was …" into each giftee's inbox. It is a switch on the Exchange, off by default, and is the only way the full set of pairings ever leaves the service.
-- **Roster** (named Draw List until GH #112): one per Exchange, owned by the service, with no members. It holds the pins, a dated log of draws and patches, each slot's join code, and each participant's verified binding (account, Wishlist, lens), which is the only source `reconcile` trusts. Pairings are not copied there: the service owns every inbox and reads them when it needs the full set. The Organizer's client reads pins back through a service call (owner or co-organizer only), so co-organizers work.
+- **Roster** (named Draw List until GH #112): one per Exchange, owned by the service, with no members. It holds the pins, a dated log of draws and patches, each slot's join code, and each participant's verified binding (account, Wishlist, lens), which is the only source `reconcile` trusts. Pairings are not copied there, except pending ones for slots nobody has joined yet (GH #125): the service owns every inbox and reads them when it needs the full set. The Organizer's client reads pins back through a service call (owner or co-organizer only), so co-organizers work.
 
 ## Showing an assignment (GH #94)
 
@@ -97,3 +97,8 @@ The djibb client keeps a local copy of every List it has opened (claims, Maybes,
 - **Signing out wipes the device:** the local copy, the inbox, claims, Maybes and the token. It lives behind the gear and warns "Anything not yet synced will be lost" only when unsynced changes exist.
 - **"This is a shared device"** is a checkbox on the sign-in screen, off by default. When ticked, the token lasts only for that browser session and the local copy is wiped when it ends.
 - **A couple sharing one email account** needs no new rule. The holder fills their own slot, and the partner's slot is marked no account (receives only), with the holder linking the partner's list. If the partner later gets their own email, their slot gets a join link (GH #117).
+
+## Amendment: pending assignments and the seen mark (GH #125)
+
+- **Pending assignments.** When names are drawn before a slot's person has joined, that slot's assignment waits in the roster, which has no members, so only the service can read it. When the person joins, the service moves it into their inbox, and their next open shows the name opening.
+- **The seen mark is the service's.** "Got it" on the name-opening splash calls the service, which marks that assignment item in the inbox. The unbind dialog (GH #117) and the one-time splash (GH #122) read that mark. The client keeps no seen-state of its own.

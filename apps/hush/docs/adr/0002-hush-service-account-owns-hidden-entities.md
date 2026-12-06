@@ -25,7 +25,7 @@ Hush runs its own small backend service whose djibb account **owns every entity 
 ## The service must never
 
 1. be the operator or hold any privilege an ordinary account lacks;
-2. be a member of any Wishlist or shared list (it reads participants, never items);
+2. be a member of any Wishlist or shared list (it reads participants, never items). Loosened by GH #125: it is `admin` on shared lists linked to an active Exchange, only to grant and revoke `viewer`;
 3. grant anyone `admin` on a hidden entity (`setListAuthRules` lets an admin replace the owner), or give a giftee any role on an entity hidden from them;
 4. file a hidden entity under a Workspace (always `workspaceId: null`);
 5. invite by email (per-inviter caps would choke a shared account). Joining uses per-slot join links instead (GH #112), so djibb's invite-email link problem (GH #99) doesn't block joining;
@@ -65,7 +65,7 @@ From GH #93 (recorded in Hush ADR 0003, §Suggestions):
 From GH #112 (provisional, revisit at build):
 
 - **The roster** is the only source the service trusts for who is in an Exchange: each participant's bound account and linked Wishlist (and lens), recorded after the edit-access proof. The Exchange List holds display data only.
-- **The service is `admin` on an Exchange List while the Exchange is open**, so redeeming a join link adds the joiner at once. When the Exchange closes it drops to `viewer` and revokes unused join links; reopening restores `admin`. "No human administers a hidden entity" is unchanged: the Exchange List is the Organizer's own visible List, and an admin still can't touch its owner. Never-do #3 is unchanged.
+- **The service is `admin` on an Exchange List while the Exchange is open**, so redeeming a join link adds the joiner at once. When the Exchange closes it drops to `viewer` and revokes unused join links; reopening restores `admin`. "No human administers a hidden entity" is unchanged: the Exchange List is the Organizer's own visible List, and the service never uses an admin's power to replace the owner. (Corrected by GH #125: djibb's `setListAuthRules` does let an admin rewrite the owner row, GH #127. Accepted for v1.) Never-do #3 is unchanged.
 - **Join links:** the service mints a one-time join code per participant slot and records it in the roster. Redeeming it binds the redeemer's account to that slot. The Organizer can reissue it.
 - **Handing out join links (GH #117):**
   - **Sending:** the Organizer sends each slot's link one-to-one through their phone's share sheet. The share text says the link is for that one person. Hush sends nothing itself.
@@ -81,3 +81,11 @@ From GH #112 (provisional, revisit at build):
 - **No scheduler.** The service stays call-driven. Moments that depend on the date (a reminder a week out, reveal day) are raised when the Organizer acts, or picked up by the next `reconcile`. The Organizer's screen offers "Tell everyone" at those moments: a share-sheet message for the family chat that the Organizer sends themselves.
 - **"What's new" marks every changed list**, not just the giver's giftee's, so the mark can't point at an assignment (GH #115).
 - **Deferred:** which outside channel, where its addresses come from (asked at join, never kept in the roster), and opt-outs. These are on the map's fog.
+
+## Amendment: reading each other's lists, admins, closing and settings (GH #125)
+
+- **The service grants read access to shared lists.** When a participant links a shared list (their Wishlist or a lens), their client also makes the service `admin` on it. From then on the service grants `viewer` to the Exchange's participants from the roster, so someone who joins can read everyone's list at once, without waiting for each owner to open Hush. Closing the Exchange revokes those grants, along with the service's own `admin` where no other active Exchange needs it. A shared list hides nothing from givers, so this gives the service no secret access.
+- **An admin can replace the owner** in djibb today (GH #127). The service and co-organizers are admins on Exchange Lists, and the service is admin on shared lists. Accepted for v1: co-organizers are chosen family members, and the service never does it. GH #127 asks for a core guard.
+- **Closing happens lazily:** at the first open of the Exchange (by anyone) after its date plus about 30 days, or when the Organizer closes it. An Exchange nobody opens has nothing to protect.
+- **Exchange settings:** the Organizer sets the Exchange's time zone, and "on the day" uses it. Only the owner and co-organizers change settings.
+- **Personal Lists** (a person's Wishlist and Maybe List) are theirs, not the service's, so their client finds them by a `Hush:` marker line in the owner's own catalog (`GET /entities`) and creates them if they're missing. v1 supports one Wishlist per person, plus lenses. Client-scoped slots (GH #126) would replace marker lines when a second client needs the same thing.
