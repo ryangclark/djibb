@@ -26,7 +26,7 @@ The service does not remember how far it has read each audit log. Claims logs ar
 
 ## Failure modes
 
-- **Key lost.** Every derived id is unreachable by computation. Recovery: list the service's own entities through `GET /catalog` (owner-only, accepts Bearer tokens) and rebuild the mapping from each entity's source line. The catalog lags, so it is never the hot path.
+- **Key lost.** Every derived id is unreachable by computation. Recovery: list the service's own entities through `GET /entities` (owner-only, accepts Bearer tokens) and rebuild the mapping from each entity's source line. The catalog lags, so it is never the hot path.
 - **Key leaked.** An attacker could pre-create entities for future Wishlists; the owner check catches it. Bump the key version: new entities use the new key, existing ones are found under the old version until migrated.
 - **Squatted id.** Only possible with the key; caught by the owner check.
 
