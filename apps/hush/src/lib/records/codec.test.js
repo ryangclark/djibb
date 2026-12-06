@@ -1,12 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import { readRecord, writeRecord } from './codec.js';
+import { readRecord, writeRecord, normaliseNotes } from './codec.js';
 
 /** Recognises `Link` and `Price`, any case, like ItemFields does. */
 const recognise = (/** @type {string} */ key) =>
 	/** @type {Record<string, string>} */ ({ link: 'Link', price: 'Price' })[
 		key.toLowerCase()
 	] ?? null;
+
+/** @param {import('./codec.js').RawRecord} r */
+const write = (r) => writeRecord(r, recognise);
 
 describe('readRecord', () => {
 	it('splits notes from a trailing run of recognised keys', () => {
@@ -118,7 +121,7 @@ describe('readRecord', () => {
 describe('writeRecord', () => {
 	it('writes notes, a blank line, then the key lines', () => {
 		expect(
-			writeRecord({
+			write({
 				notes: 'Size M',
 				fields: [
 					{ key: 'Link', value: 'a' },
@@ -129,11 +132,36 @@ describe('writeRecord', () => {
 	});
 
 	it('writes just notes, or just keys', () => {
-		expect(writeRecord({ notes: 'n', fields: [] })).toBe('n');
+		expect(write({ notes: 'n', fields: [] })).toBe('n');
 		expect(
-			writeRecord({ notes: '', fields: [{ key: 'Link', value: 'a' }] })
+			write({ notes: '', fields: [{ key: 'Link', value: 'a' }] })
 		).toBe('Link: a');
-		expect(writeRecord({ notes: '', fields: [] })).toBe('');
+		expect(write({ notes: '', fields: [] })).toBe('');
+	});
+});
+
+describe('notes that look like fields', () => {
+	it('keeps a trailing notes paragraph that starts with a known key out of the fields', () => {
+		const r = {
+			notes: 'Wanted:\n\nLink: none yet',
+			fields: [{ key: 'Link', value: 'https://real' }]
+		};
+		const text = write(r);
+		expect(text).toBe('Wanted:\n\nLink: none yet\n---\nLink: https://real');
+		expect(readRecord(text, recognise)).toEqual(r);
+	});
+
+	it('keeps notes that end in a key line as notes when there are no fields', () => {
+		const r = { notes: 'x\n\nPrice: ask me', fields: [] };
+		const text = write(r);
+		expect(text).toBe('x\n\nPrice: ask me\n---');
+		expect(readRecord(text, recognise)).toEqual(r);
+	});
+
+	it('writes plainly when there is nothing to confuse', () => {
+		expect(write({ notes: 'Size: M', fields: [{ key: 'Link', value: 'a' }] })).toBe(
+			'Size: M\n\nLink: a'
+		);
 	});
 });
 
@@ -208,11 +236,39 @@ const handText = fc
 /** @param {string} s */
 const squash = (s) => s.trim().toLowerCase().replace(/\s+/g, '');
 
+/** Any notes at all, including lines that look exactly like fields. */
+const anyNotes = fc
+	.array(
+		fc.oneof(
+			fc.string({ maxLength: 20 }),
+			fc.constant(''),
+			fc.constant('---'),
+			fc
+				.tuple(
+					fc.constantFrom('Link', 'price', 'Size', 'Wanted'),
+					fc.constantFrom(':', ': '),
+					fc.string({ maxLength: 10 })
+				)
+				.map(([k, c, v]) => `${k}${c}${v}`)
+		),
+		{ maxLength: 6 }
+	)
+	.map((lines) => normaliseNotes(lines.map((l) => l.replace(/[\r\n]/g, ' ')).join('\n')));
+
 describe('codec properties', () => {
+	it('read ∘ write gives back any notes and fields, even notes that look like fields', () => {
+		fc.assert(
+			fc.property(anyNotes, fc.array(field, { maxLength: 4 }), (n, fields) => {
+				const r = { notes: n, fields };
+				expect(readRecord(write(r), recognise)).toEqual(r);
+			})
+		);
+	});
+
 	it('read ∘ write is the identity on well-formed records', () => {
 		fc.assert(
 			fc.property(record, (r) => {
-				expect(readRecord(writeRecord(r), recognise)).toEqual(r);
+				expect(readRecord(write(r), recognise)).toEqual(r);
 			})
 		);
 	});
@@ -220,8 +276,8 @@ describe('codec properties', () => {
 	it('write ∘ read is the identity on text Hush wrote', () => {
 		fc.assert(
 			fc.property(record, (r) => {
-				const text = writeRecord(r);
-				expect(writeRecord(readRecord(text, recognise))).toBe(text);
+				const text = write(r);
+				expect(write(readRecord(text, recognise))).toBe(text);
 			})
 		);
 	});
@@ -230,7 +286,7 @@ describe('codec properties', () => {
 		fc.assert(
 			fc.property(handText, (text) => {
 				const once = readRecord(text, recognise);
-				expect(readRecord(writeRecord(once), recognise)).toEqual(once);
+				expect(readRecord(write(once), recognise)).toEqual(once);
 			})
 		);
 	});
@@ -238,7 +294,7 @@ describe('codec properties', () => {
 	it('loses nothing: every non-blank hand-edited line survives a read and write', () => {
 		fc.assert(
 			fc.property(handText, (text) => {
-				const out = writeRecord(readRecord(text, recognise))
+				const out = write(readRecord(text, recognise))
 					.split('\n')
 					.map(squash);
 				for (const line of text.split(/\r?\n/)) {

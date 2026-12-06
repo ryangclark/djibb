@@ -34,7 +34,8 @@ export function readWant(q) {
 
 /** @param {Quantity} q */
 export function isReceived(q) {
-	return q.target_value > 0 && q.value >= q.target_value;
+	// Exactly djibb.com's checkbox (List.svelte), so the two agree.
+	return q.value === q.target_value;
 }
 
 /**

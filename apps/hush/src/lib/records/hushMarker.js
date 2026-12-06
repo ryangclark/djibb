@@ -15,13 +15,20 @@ import { readRecord, writeRecord } from './codec.js';
 const recognise = (key) => (key.toLowerCase() === 'hush' ? 'Hush' : null);
 
 /**
+ * True when any line, on its own, is `Hush: <kind>` (any case or spacing).
+ * Deliberately looser than the trailing key run: the marker must survive
+ * whatever an owner writes around it on djibb.com, or Hush would lose the
+ * List and make another.
+ *
  * @param {string | null | undefined} description
  * @param {string} kind
  */
 export function hasHushMarker(description, kind) {
-	return readRecord(description, recognise).fields.some(
-		(f) => f.value.toLowerCase() === kind.toLowerCase()
-	);
+	const want = kind.toLowerCase();
+	return (description ?? '').split(/\r?\n/).some((line) => {
+		const m = /^\s*hush\s*:\s*(.*?)\s*$/i.exec(line);
+		return m !== null && m[1].toLowerCase() === want;
+	});
 }
 
 /**
@@ -31,11 +38,8 @@ export function hasHushMarker(description, kind) {
  * @param {string} kind
  */
 export function withHushMarker(description, kind) {
+	if (hasHushMarker(description, kind)) return description;
 	const record = readRecord(description, recognise);
-	if (
-		!record.fields.some((f) => f.value.toLowerCase() === kind.toLowerCase())
-	) {
-		record.fields.push({ key: 'Hush', value: kind });
-	}
-	return writeRecord(record);
+	record.fields.push({ key: 'Hush', value: kind });
+	return writeRecord(record, recognise);
 }

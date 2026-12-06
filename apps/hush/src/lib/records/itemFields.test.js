@@ -5,6 +5,7 @@ import {
 	formatItemFields,
 	emptyItemFields
 } from './itemFields.js';
+import { normaliseNotes } from './codec.js';
 
 describe('parseItemFields', () => {
 	it('reads the ADR 0001 example', () => {
@@ -102,7 +103,52 @@ const itemFields = fc.record({
 	extra: fc.constant([])
 });
 
+describe('notes that look like fields', () => {
+	it('never turn into a link or price', () => {
+		const f = {
+			notes: 'Wanted:\n\nLink: none yet',
+			links: ['https://real'],
+			price: '',
+			extra: []
+		};
+		expect(parseItemFields(formatItemFields(f))).toEqual(f);
+		const g = { notes: 'Price: ask me', links: [], price: '', extra: [] };
+		expect(parseItemFields(formatItemFields(g))).toEqual(g);
+	});
+});
+
+/** Any notes the notes box could hold, field-like lines included. */
+const anyNotes = fc
+	.array(
+		fc.oneof(
+			fc.string({ maxLength: 20 }),
+			fc.constant(''),
+			fc.constant('---'),
+			fc
+				.tuple(fc.constantFrom('Link', 'PRICE', 'Wanted', 'Size'), fc.string({ maxLength: 10 }))
+				.map(([k, v]) => `${k}: ${v}`)
+		),
+		{ maxLength: 6 }
+	)
+	.map((ls) => normaliseNotes(ls.map((l) => l.replace(/[\r\n]/g, ' ')).join('\n')));
+
 describe('ItemFields properties', () => {
+	it('parse ∘ format gives back any notes, links and price', () => {
+		fc.assert(
+			fc.property(
+				fc.record({
+					notes: anyNotes,
+					links: fc.array(line, { maxLength: 3 }),
+					price: fc.oneof(fc.constant(''), line),
+					extra: fc.constant([])
+				}),
+				(f) => {
+					expect(parseItemFields(formatItemFields(f))).toEqual(f);
+				}
+			)
+		);
+	});
+
 	it('parse ∘ format is the identity on well-formed fields', () => {
 		fc.assert(
 			fc.property(itemFields, (f) => {

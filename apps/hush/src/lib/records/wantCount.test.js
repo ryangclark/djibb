@@ -77,6 +77,12 @@ describe("the owner's taken mark (ADR 0004)", () => {
 		expect(isReceived(writeWant(marked, { count: null }))).toBe(true);
 		expect(isReceived(writeWant(newQuantity(), { count: 4 }))).toBe(false);
 	});
+
+	it('agrees with djibb.com’s checkbox: received only when value === target_value', () => {
+		expect(isReceived({ target_value: 2, value: 3, unit: '' })).toBe(false);
+		expect(isReceived({ target_value: 2, value: 2, unit: '' })).toBe(true);
+		expect(isReceived({ target_value: 0, value: 0, unit: '' })).toBe(true);
+	});
 });
 
 describe('want-count properties', () => {

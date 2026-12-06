@@ -76,5 +76,5 @@ export function formatItemFields({ notes, links, price, extra = [] }) {
 		...(oneLine(price) ? [{ key: 'Price', value: oneLine(price) }] : []),
 		...extra
 	];
-	return writeRecord({ notes, fields: lines });
+	return writeRecord({ notes, fields: lines }, recognise);
 }

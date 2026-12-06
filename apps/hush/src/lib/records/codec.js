@@ -20,6 +20,11 @@
  *   like a key (`Colour: red`) is moved, verbatim, to the end of the notes,
  *   so nothing is ever lost.
  * - A recognised key with an empty value carries nothing and is dropped.
+ * - A `---` line can fence notes off from the run: straight above the run,
+ *   or as the last line under a key-like line when there is no run. It is
+ *   read as a fence, not notes. Writing adds one only when notes would
+ *   otherwise read back as fields (`Wanted:` / blank / `Link: none yet`),
+ *   so every record Hush writes reads back exactly.
  *
  * Trust rules (e.g. "`Signed:` counts only if the service wrote it") belong
  * in the record readers built on this, never here and never in the UI.
@@ -76,6 +81,12 @@ export function normaliseNotes(notes) {
 		.trim();
 }
 
+/** The fence line between notes and the key run; see the header. */
+export const FENCE = '---';
+
+/** @param {string | undefined} line */
+const isFence = (line) => line !== undefined && line.trim() === FENCE;
+
 /**
  * Split a description into notes and recognised fields.
  *
@@ -89,11 +100,11 @@ export function readRecord(text, recognise) {
 
 	// The candidate block: key-shaped and blank lines at the end.
 	let blockStart = lines.length;
-	while (blockStart > 0 && kinds[blockStart - 1].kind !== 'text')
-		blockStart -= 1;
+	while (blockStart > 0 && kinds[blockStart - 1].kind !== 'text') blockStart -= 1;
 
 	// The run starts at the earliest key line in the block that sits at the
-	// top or under a blank line and has a recognised key at or after it.
+	// top, under a blank line, or under the fence, and has a recognised key
+	// at or after it.
 	let lastField = -1;
 	for (let i = lines.length - 1; i >= blockStart; i -= 1) {
 		if (kinds[i].kind === 'field') {
@@ -102,11 +113,17 @@ export function readRecord(text, recognise) {
 		}
 	}
 	let start = lines.length;
+	let fenced = false;
 	if (lastField !== -1) {
 		for (let i = blockStart; i <= lastField; i += 1) {
 			if (kinds[i].kind === 'blank') continue;
 			if (i === 0 || kinds[i - 1].kind === 'blank') {
 				start = i;
+				break;
+			}
+			if (i === blockStart && isFence(lines[i - 1])) {
+				start = i;
+				fenced = true;
 				break;
 			}
 		}
@@ -127,22 +144,55 @@ export function readRecord(text, recognise) {
 		}
 	}
 
+	let noteLines = lines.slice(0, fenced ? start - 1 : start);
+	if (start === lines.length) {
+		// No run: a last-line fence under a key-like line (or another fence)
+		// only kept the notes above it from being read as fields.
+		let last = noteLines.length - 1;
+		while (last >= 0 && kinds[last].kind === 'blank') last -= 1;
+		const above = last - 1;
+		if (
+			last > 0 &&
+			isFence(noteLines[last]) &&
+			(kinds[above].kind === 'field' || kinds[above].kind === 'unknown' || isFence(noteLines[above]))
+		) {
+			noteLines = noteLines.slice(0, last);
+		}
+	}
+
 	// Notes keep the blank lines above the run, so the break between the
 	// notes and any moved key lines stays as written.
-	const notes = normaliseNotes([...lines.slice(0, start), ...moved].join('\n'));
+	const notes = normaliseNotes([...noteLines, ...moved].join('\n'));
 	return { notes, fields };
 }
 
 /**
  * Join notes and fields back into a description: notes, a blank line, then
- * one `Key: value` line per field.
+ * one `Key: value` line per field. When that would read back differently
+ * (notes ending in key-like lines), the notes are fenced off with `---`.
  *
  * @param {RawRecord} record
+ * @param {Recognise} recognise
  * @returns {string}
  */
-export function writeRecord({ notes, fields }) {
-	const keyLines = fields
-		.map(({ key, value }) => `${key}: ${value}`)
-		.join('\n');
-	return [normaliseNotes(notes), keyLines].filter(Boolean).join('\n\n');
+export function writeRecord({ notes, fields }, recognise) {
+	const body = normaliseNotes(notes);
+	const keyLines = fields.map(({ key, value }) => `${key}: ${value}`).join('\n');
+	const plain = [body, keyLines].filter(Boolean).join('\n\n');
+	if (!body || readsBackAs(plain, { notes: body, fields }, recognise)) return plain;
+	return keyLines ? `${body}\n${FENCE}\n${keyLines}` : `${body}\n${FENCE}`;
+}
+
+/**
+ * @param {string} text
+ * @param {RawRecord} record
+ * @param {Recognise} recognise
+ */
+function readsBackAs(text, record, recognise) {
+	const back = readRecord(text, recognise);
+	return (
+		back.notes === record.notes &&
+		back.fields.length === record.fields.length &&
+		back.fields.every((f, i) => f.key === record.fields[i].key && f.value === record.fields[i].value)
+	);
 }
