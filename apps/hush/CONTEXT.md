@@ -86,6 +86,10 @@ _Avoid_: wish, gift idea
 An item with no set count: any number of givers can each claim some, and it's taken only when its owner says so.
 _Avoid_: unlimited, recurring
 
+**Maybe**:
+An item a giver is considering for someone but hasn't claimed. Private to that giver: it marks nothing as taken and nobody else sees it.
+_Avoid_: idea (that's a Suggestion), saved, shortlist
+
 **Suggestion**:
 An item someone else adds for a giftee, hidden from that giftee. Only the person who suggested it can change or remove it.
 _Avoid_: hidden item, idea
