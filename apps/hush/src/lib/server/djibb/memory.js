@@ -1,0 +1,383 @@
+// @ts-check
+/**
+ * An in-memory djibb for the service's pure tests: one shared world, and a
+ * `DjibbGateway` per acting account over it.
+ *
+ * It is a fake, not a mock: it enforces the djibb behaviour the executor
+ * relies on, with the same answers the real server gives.
+ *
+ * - The first creator of an id becomes its `owner`; a repeat `initList` is
+ *   a no-op for a role that may edit, and an `auth` refusal for one that
+ *   may not (createElement's idempotency guard, then the role gate).
+ * - A push to an id that doesn't exist must start with `initList` (404
+ *   otherwise, as `/list/push` answers).
+ * - `setListAuthRules` replaces the rule set whole, enforces one owner, and
+ *   with `expected` returns `stale` on any mismatch (whole-object JSON),
+ *   writing nothing.
+ * - `createListItem` is idempotent on the item id (`INSERT OR IGNORE`).
+ * - Role gates are djibb's own sets (`EDIT_ROLES`, `CHECK_ROLES`, …), and
+ *   reads follow the view floor: below it, an entity reads as absent.
+ * - Every mutation is skipped-or-applied and acked; the rest of the push
+ *   still runs.
+ * - **What a push reports** is what djibb's opt-in refusal report carries,
+ *   checked against local djibb: a role denial (`auth`) only. A CAS miss
+ *   (`stale`), a missing target (`gone`) and a mutator that throws (a
+ *   missing parent, a second owner) all come back as a plain success. The
+ *   fake records them in `outcomes` so tests can still see them; the
+ *   executor must not depend on them, and verifies by reading back.
+ *
+ * Everything else (versions, cookies, catalogs, invitations) is left out.
+ */
+
+import {
+	APPEND_ROLES,
+	CHECK_ROLES,
+	EDIT_ROLES,
+	OWNER_ROLES
+} from '@djibb/protocol/list/mutators/_shared';
+import {
+	GatewayError,
+	PushRefusedError,
+	assertAllowedMutation,
+	createOwnedVia,
+	initListMutation
+} from './gateway.js';
+
+/** Roles at or above djibb's view floor (`canRead`, ADR 0021). */
+const READ_ROLES = [
+	'owner',
+	'admin',
+	'editor',
+	'checker',
+	'viewer',
+	'ownerless'
+];
+
+/**
+ * What one mutation did. `applied`, `stale` and `gone` are a mutator that
+ * ran (the last two writing nothing); `auth` is the role gate; `invalid` is
+ * a mutator that threw (missing parent, a second owner).
+ *
+ * @typedef {'applied' | 'auth' | 'stale' | 'gone' | 'invalid'} MutationOutcome
+ */
+
+/**
+ * @typedef {object} MemoryElement
+ * @property {'group' | 'item'} type
+ * @property {string} id
+ * @property {string} name
+ * @property {string} description
+ * @property {string} parentId
+ * @property {string[]} childIds
+ * @property {string | null} referencesEntityId
+ * @property {import('./gateway.js').Quantity} value
+ * @property {boolean} archived
+ */
+
+/**
+ * @typedef {object} MemoryEntity
+ * @property {string} id
+ * @property {string} name
+ * @property {string} description
+ * @property {import('./gateway.js').AuthorizationRules} rules
+ * @property {string[]} childIds
+ * @property {Map<string, MemoryElement>} elements
+ * @property {import('./gateway.js').AuditEntry[]} audit
+ */
+
+/**
+ * @param {object} [opts]
+ * @param {Record<string, string>} [opts.tokens] Bearer token → account id, for `whoIs`.
+ */
+export function createMemoryDjibb({ tokens = {} } = {}) {
+	/** @type {Map<string, MemoryEntity>} */
+	const entities = new Map();
+	let seq = 0;
+	/** @type {Array<() => void>} */
+	const interleaved = [];
+	/** Every push, in order, for assertions. */
+	/** @type {{ accountId: string, id: string, names: string[] }[]} */
+	const pushes = [];
+	/**
+	 * What each mutation did, including the outcomes djibb never reports
+	 * back over HTTP (`stale`, `gone`, `invalid`).
+	 *
+	 * @type {{ accountId: string, id: string, name: string, outcome: MutationOutcome }[]}
+	 */
+	const outcomes = [];
+
+	/**
+	 * @param {MemoryEntity} e
+	 * @param {string} accountId
+	 */
+	const roleOf = (e, accountId) =>
+		e.rules.authorized_accounts[accountId]?.role ?? e.rules.default_role;
+
+	/**
+	 * @param {string} accountId
+	 * @param {string} id
+	 * @param {import('./gateway.js').Mutation} m
+	 * @returns {MutationOutcome}
+	 */
+	function run(accountId, id, m) {
+		const a = /** @type {Record<string, any>} */ (m.args);
+		const e = entities.get(id);
+
+		if (m.name === 'initList') {
+			if (!e) {
+				/** @type {MemoryEntity} */
+				const created = {
+					id,
+					name: a.name || 'Untitled',
+					description: a.description ?? '',
+					rules: {
+						authorized_accounts: { [accountId]: { role: 'owner' } },
+						default_role: 'restricted',
+						set_by: 'user'
+					},
+					childIds: [...(a.childElementRefs ?? [])],
+					elements: new Map(),
+					audit: []
+				};
+				for (const g of a.groups ?? []) {
+					created.elements.set(g.id, {
+						type: 'group',
+						id: g.id,
+						name: g.name,
+						description: g.description ?? '',
+						parentId: g.parent_element_ref,
+						childIds: [...(g.child_element_refs ?? [])],
+						referencesEntityId: null,
+						value: { value: 0, target_value: 0, unit: '' },
+						archived: false
+					});
+				}
+				entities.set(id, created);
+				return 'applied';
+			}
+			// A repeat create is a no-op that still counts as applied.
+			return EDIT_ROLES.includes(roleOf(e, accountId)) ? 'applied' : 'auth';
+		}
+
+		if (!e) return 'gone';
+		const role = roleOf(e, accountId);
+
+		switch (m.name) {
+			case 'setListAuthRules': {
+				if (!OWNER_ROLES.includes(role)) return 'auth';
+				const next = a.authorization_rules;
+				const owners = Object.values(next.authorized_accounts).filter(
+					(r) => /** @type {any} */ (r).role === 'owner'
+				);
+				if (owners.length > 1) return 'invalid';
+				if (
+					a.expected !== undefined &&
+					JSON.stringify(e.rules) !==
+						JSON.stringify(a.expected.authorization_rules)
+				) {
+					return 'stale';
+				}
+				e.rules = structuredClone(next);
+				return 'applied';
+			}
+			case 'createListItem': {
+				if (!APPEND_ROLES.includes(role)) return 'auth';
+				const item = a.item;
+				const parent =
+					item.parent_element_ref === id
+						? e
+						: e.elements.get(item.parent_element_ref);
+				if (!parent || ('archived' in parent && parent.archived))
+					return 'invalid';
+				if (!e.elements.has(item.id)) {
+					e.elements.set(item.id, {
+						type: 'item',
+						id: item.id,
+						name: item.name,
+						description: item.description ?? '',
+						parentId: item.parent_element_ref,
+						childIds: [],
+						referencesEntityId: item.references_entity_id ?? null,
+						value: structuredClone(item.value),
+						archived: false
+					});
+				}
+				if (!parent.childIds.includes(item.id)) parent.childIds.push(item.id);
+				return 'applied';
+			}
+			case 'setItemFields': {
+				if (!EDIT_ROLES.includes(role)) return 'auth';
+				const item = e.elements.get(a.id);
+				if (!item || item.type !== 'item' || item.archived) return 'gone';
+				const f = a.fields;
+				if (f.name !== undefined) item.name = f.name;
+				if (f.description !== undefined) item.description = f.description;
+				if (f.references_entity_id !== undefined)
+					item.referencesEntityId = f.references_entity_id;
+				if (f.value !== undefined) item.value = structuredClone(f.value);
+				return 'applied';
+			}
+			case 'setItemQuantity': {
+				if (!CHECK_ROLES.includes(role)) return 'auth';
+				const item = e.elements.get(a.itemId);
+				if (!item || item.type !== 'item' || item.archived) return 'gone';
+				if (
+					a.expected !== undefined &&
+					JSON.stringify(item.value) !== JSON.stringify(a.expected.quantity)
+				) {
+					return 'stale';
+				}
+				item.value = structuredClone(a.quantity);
+				return 'applied';
+			}
+			case 'archiveListItem': {
+				if (!EDIT_ROLES.includes(role)) return 'auth';
+				const item = e.elements.get(a.id);
+				if (item) item.archived = true;
+				return 'applied';
+			}
+			default:
+				return 'auth';
+		}
+	}
+
+	/**
+	 * @param {string} accountId
+	 * @returns {import('./gateway.js').DjibbGateway}
+	 */
+	function gateway(accountId) {
+		/** @type {import('./gateway.js').DjibbGateway} */
+		const gw = {
+			accountId,
+
+			async readEntity(id) {
+				const e = entities.get(id);
+				if (!e || !READ_ROLES.includes(roleOf(e, accountId))) return null;
+				const live = [...e.elements.values()].filter((el) => !el.archived);
+				return structuredClone({
+					id,
+					name: e.name,
+					description: e.description,
+					rules: e.rules,
+					childIds: e.childIds,
+					groups: live
+						.filter((el) => el.type === 'group')
+						.map(({ id, name, description, parentId, childIds }) => ({
+							id,
+							name,
+							description,
+							parentId,
+							childIds
+						})),
+					items: live
+						.filter((el) => el.type === 'item')
+						.map(
+							({
+								id,
+								name,
+								description,
+								parentId,
+								referencesEntityId,
+								value
+							}) => ({
+								id,
+								name,
+								description,
+								parentId,
+								referencesEntityId,
+								value
+							})
+						)
+				});
+			},
+
+			async readAudit(id) {
+				const e = entities.get(id);
+				if (!e)
+					throw new GatewayError('notFound', `audit ${id}: 404`, {
+						status: 404
+					});
+				if (!OWNER_ROLES.includes(roleOf(e, accountId))) {
+					throw new GatewayError('forbidden', `audit ${id}: 403`, {
+						status: 403
+					});
+				}
+				return structuredClone(e.audit);
+			},
+
+			async apply(id, mutations) {
+				if (mutations.length === 0) return;
+				mutations.forEach(assertAllowedMutation);
+				interleaved.shift()?.();
+				if (!entities.has(id) && mutations[0].name !== 'initList') {
+					throw new GatewayError('notFound', `push ${id}: 404`, {
+						status: 404
+					});
+				}
+				pushes.push({ accountId, id, names: mutations.map((m) => m.name) });
+				/** @type {import('@djibb/client/oneshot').PushRefusal[]} */
+				const refusals = [];
+				mutations.forEach((m, i) => {
+					const outcome = run(accountId, id, m);
+					outcomes.push({ accountId, id, name: m.name, outcome });
+					entities.get(id)?.audit.push({
+						seq: ++seq,
+						accountId,
+						credentialId: null,
+						name: m.name,
+						// As djibb logs it: a CAS miss is still a "succeeded" mutator.
+						status:
+							outcome === 'auth' || outcome === 'invalid'
+								? 'skipped'
+								: 'succeeded',
+						args: structuredClone(m.args),
+						timeServer: Date.now()
+					});
+					// Only a role denial reaches the opt-in refusal report;
+					// djibb drops `stale`, `gone` and invalid writes silently.
+					if (outcome === 'auth')
+						refusals.push({ mutationId: i + 1, status: 'auth' });
+				});
+				if (refusals.length) throw new PushRefusedError(refusals);
+			},
+
+			async whoIs(token) {
+				return tokens[token] ?? null;
+			},
+
+			createOwned: (id, init, opts) => createOwnedVia(gw, id, init, opts)
+		};
+		return gw;
+	}
+
+	return {
+		gateway,
+		/** Raw world state, for assertions. */
+		entities,
+		pushes,
+		outcomes,
+		/**
+		 * Run `fn` just before the next push lands, as if another writer (a
+		 * human editing the same rules) got there first. Queued calls run
+		 * one per push.
+		 *
+		 * @param {() => void} fn
+		 */
+		interleave(fn) {
+			interleaved.push(fn);
+		},
+		/**
+		 * Create an entity as `accountId`, the way a human or a squatter
+		 * would, outside the service.
+		 *
+		 * @param {string} accountId
+		 * @param {string} id
+		 * @param {string} [name]
+		 */
+		plant(accountId, id, name = 'Planted') {
+			return gateway(accountId).apply(id, [initListMutation(id, { name })]);
+		}
+	};
+}
+
+/** @typedef {ReturnType<typeof createMemoryDjibb>} MemoryDjibb */

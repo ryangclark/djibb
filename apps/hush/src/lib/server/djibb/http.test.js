@@ -1,0 +1,215 @@
+// @ts-check
+import { describe, expect, it } from 'vitest';
+import { createHttpGateway } from './http.js';
+import {
+	GatewayError,
+	PushRefusedError,
+	SERVICE_ACCOUNT_ID
+} from './gateway.js';
+
+const ID = 'l/AAAAAAAAAAAAAAAAAAAAA';
+
+/**
+ * A stub `fetch` that records each call and answers from `respond`.
+ *
+ * @param {(url: URL, init: RequestInit, n: number) => Response | Promise<Response>} respond
+ */
+function stubFetch(respond) {
+	/** @type {{ url: URL, init: RequestInit, headers: Record<string, string>, body: any }[]} */
+	const calls = [];
+	/** @type {typeof globalThis.fetch} */
+	const fetchImpl = async (
+		/** @type {RequestInfo | URL} */ input,
+		/** @type {RequestInit} */ init = {}
+	) => {
+		const url = new URL(String(input));
+		const headers = /** @type {Record<string, string>} */ (init.headers ?? {});
+		calls.push({
+			url,
+			init,
+			headers,
+			body: init.body ? JSON.parse(String(init.body)) : undefined
+		});
+		return respond(url, init, calls.length);
+	};
+	return { fetch: fetchImpl, calls };
+}
+
+/** @param {unknown} body @param {number} [status] */
+const json = (body, status = 200) =>
+	new Response(JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json' }
+	});
+
+/** @param {typeof fetch} fetch */
+const gatewayWith = (fetch) =>
+	createHttpGateway({
+		baseUrl: 'http://djibb.test',
+		token: 'service-token',
+		origin: 'https://hush.gifts',
+		accountId: SERVICE_ACCOUNT_ID,
+		fetch
+	});
+
+describe('http gateway', () => {
+	it('sends the Bearer token with an Origin header on every write', async () => {
+		const { fetch, calls } = stubFetch(() => json({ refusals: [] }));
+		await gatewayWith(fetch).apply(ID, [
+			{ name: 'archiveListItem', args: { id: 'i/x' } }
+		]);
+		expect(calls[0].headers.Authorization).toBe('Bearer service-token');
+		expect(calls[0].headers.Origin).toBe('https://hush.gifts');
+		expect(calls[0].headers['X-Djibb-Push-Outcomes']).toBe('1');
+		expect(calls[0].init.credentials).toBe('omit');
+	});
+
+	it('applies n mutations as one push from one client, mutationIDs 1..n', async () => {
+		const { fetch, calls } = stubFetch(() => json({ refusals: [] }));
+		await gatewayWith(fetch).apply(ID, [
+			{ name: 'archiveListItem', args: { id: 'i/a' } },
+			{ name: 'archiveListItem', args: { id: 'i/b' } },
+			{ name: 'archiveListItem', args: { id: 'i/c' } }
+		]);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].url.pathname).toBe('/list/push');
+		expect(calls[0].url.searchParams.get('id')).toBe(ID);
+		const { mutations, clientGroupID } = calls[0].body;
+		expect(clientGroupID).toBeTruthy();
+		expect(mutations.map((/** @type {any} */ m) => m.id)).toEqual([1, 2, 3]);
+		expect(
+			new Set(mutations.map((/** @type {any} */ m) => m.clientID)).size
+		).toBe(1);
+		expect(
+			mutations.every(
+				(/** @type {any} */ m) => m.args.accountId === SERVICE_ACCOUNT_ID
+			)
+		).toBe(true);
+	});
+
+	it('retries a failed push once with the same client', async () => {
+		const { fetch, calls } = stubFetch((_u, _i, n) =>
+			n === 1 ? new Response('boom', { status: 502 }) : json({ refusals: [] })
+		);
+		await gatewayWith(fetch).apply(ID, [
+			{ name: 'archiveListItem', args: { id: 'i/a' } }
+		]);
+		expect(calls).toHaveLength(2);
+		expect(calls[1].body.mutations[0].clientID).toBe(
+			calls[0].body.mutations[0].clientID
+		);
+		expect(calls[1].body.clientGroupID).toBe(calls[0].body.clientGroupID);
+	});
+
+	it('throws PushRefusedError for a skip-and-ack refusal', async () => {
+		const { fetch } = stubFetch(() =>
+			json({ refusals: [{ mutationId: 1, status: 'stale' }] })
+		);
+		const err = await gatewayWith(fetch)
+			.apply(ID, [{ name: 'archiveListItem', args: { id: 'i/a' } }])
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(PushRefusedError);
+		expect(err.refusals[0].status).toBe('stale');
+	});
+
+	it('refuses a never-do mutator without sending anything', async () => {
+		const { fetch, calls } = stubFetch(() => json({}));
+		await expect(
+			gatewayWith(fetch).apply(ID, [
+				{ name: /** @type {any} */ ('transferOwnership'), args: {} }
+			])
+		).rejects.toBeInstanceOf(GatewayError);
+		expect(calls).toHaveLength(0);
+	});
+
+	it('reads an entity from a pull, and a 404 or an empty patch as null', async () => {
+		const row = {
+			id: ID,
+			type: 'list',
+			name: 'Claims',
+			description: 'Hush claims for: l/w',
+			child_element_refs: ['g/x'],
+			authorization_rules: {
+				authorized_accounts: { 'a/hush': { role: 'owner' } },
+				default_role: 'restricted',
+				set_by: 'user'
+			}
+		};
+		const group = {
+			id: 'g/x',
+			type: 'group',
+			name: 'Claims',
+			parent_element_ref: ID,
+			child_element_refs: []
+		};
+		const { fetch } = stubFetch((url) => {
+			const id = url.searchParams.get('id');
+			if (id === ID)
+				return json({
+					patch: [
+						{ op: 'clear' },
+						{ op: 'put', key: ID, value: row },
+						{ op: 'put', key: 'g/x', value: group }
+					]
+				});
+			if (id === 'l/empty') return json({ patch: [] });
+			return json({ error: 'NotFoundError' }, 404);
+		});
+		const gw = gatewayWith(fetch);
+		const e = await gw.readEntity(ID);
+		expect(e?.rules).toEqual(row.authorization_rules);
+		expect(e?.groups.map((g) => g.id)).toEqual(['g/x']);
+		expect(await gw.readEntity('l/empty')).toBeNull();
+		expect(await gw.readEntity('l/missing')).toBeNull();
+	});
+
+	it('reads the whole audit log across pages, oldest first', async () => {
+		const page = (
+			/** @type {number[]} */ seqs,
+			/** @type {number | null} */ nextBefore
+		) =>
+			json({
+				entries: seqs.map((seq) => ({
+					seq,
+					account_id: 'a/x',
+					credential_id: null,
+					name: 'createListItem',
+					status: 'applied',
+					args: JSON.stringify({ seq })
+				})),
+				nextBefore
+			});
+		const { fetch, calls } = stubFetch((url) =>
+			url.searchParams.get('before') === null
+				? page([5, 4, 3], 3)
+				: page([2, 1], null)
+		);
+		const log = await gatewayWith(fetch).readAudit(ID);
+		expect(log.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+		expect(log[0].args).toEqual({ seq: 1 });
+		expect(calls[0].url.searchParams.get('limit')).toBe('200');
+		expect(calls[1].url.searchParams.get('before')).toBe('3');
+	});
+
+	it('maps a 403 on the audit log to a forbidden GatewayError', async () => {
+		const { fetch } = stubFetch(() => json({}, 403));
+		await expect(gatewayWith(fetch).readAudit(ID)).rejects.toMatchObject({
+			code: 'forbidden'
+		});
+	});
+
+	it("asks /auth/session with the caller's own token, not the service's", async () => {
+		const { fetch, calls } = stubFetch((_url, init) => {
+			const auth = /** @type {Record<string, string>} */ (init.headers)
+				.Authorization;
+			return auth === 'Bearer caller-token'
+				? json({ accounts: [{ id: 'a/grandma' }] })
+				: json({ error: 'unauthenticated' }, 401);
+		});
+		const gw = gatewayWith(fetch);
+		expect(await gw.whoIs('caller-token')).toBe('a/grandma');
+		expect(calls[0].url.pathname).toBe('/auth/session');
+		expect(calls[0].headers.Authorization).toBe('Bearer caller-token');
+		expect(await gw.whoIs('stale-token')).toBeNull();
+	});
+});

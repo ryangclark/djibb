@@ -1,0 +1,304 @@
+// @ts-check
+import { describe, expect, it } from 'vitest';
+import { createMemoryDjibb } from './memory.js';
+import {
+	GatewayError,
+	OwnerCheckError,
+	PushRefusedError,
+	SERVICE_ACCOUNT_ID,
+	ownerOf
+} from './gateway.js';
+
+const ID = 'l/AAAAAAAAAAAAAAAAAAAAA';
+const OLD_ID = 'l/BAAAAAAAAAAAAAAAAAAAA';
+const SECTION = 'g/AAAAAAAAAAAAAAAAAAAAA';
+
+/** @param {Promise<unknown>} p */
+async function refusal(p) {
+	const err = await p.then(
+		() => null,
+		(e) => e
+	);
+	expect(err).toBeInstanceOf(PushRefusedError);
+	return /** @type {PushRefusedError} */ (err).refusals.map((r) => r.status);
+}
+
+describe('memory djibb: the behaviour the executor relies on', () => {
+	it('makes the first creator the owner, and a repeat initList a no-op', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await world.plant(SERVICE_ACCOUNT_ID, ID, 'first');
+		await world.plant(SERVICE_ACCOUNT_ID, ID, 'second');
+		const e = await hush.readEntity(ID);
+		expect(e?.name).toBe('first');
+		expect(ownerOf(/** @type {any} */ (e).rules)).toBe(SERVICE_ACCOUNT_ID);
+	});
+
+	it("refuses another account's initList on an existing id", async () => {
+		const world = createMemoryDjibb();
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		expect(await refusal(world.plant('a/mallory', ID))).toEqual(['auth']);
+	});
+
+	it('404s a push to a missing id that does not start with initList', async () => {
+		const hush = createMemoryDjibb().gateway(SERVICE_ACCOUNT_ID);
+		await expect(
+			hush.apply(ID, [{ name: 'archiveListItem', args: { id: 'i/x' } }])
+		).rejects.toMatchObject({ code: 'notFound' });
+	});
+
+	it('reads below the view floor as absent', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/mallory', ID);
+		expect(await world.gateway(SERVICE_ACCOUNT_ID).readEntity(ID)).toBeNull();
+		expect(
+			await world.gateway(SERVICE_ACCOUNT_ID).readEntity('l/missing')
+		).toBeNull();
+	});
+
+	it('makes setListAuthRules with a stale expected write nothing, acked like djibb', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		const before = /** @type {any} */ (await hush.readEntity(ID)).rules;
+		const next = {
+			...before,
+			authorized_accounts: {
+				...before.authorized_accounts,
+				'a/x': { role: 'viewer' }
+			}
+		};
+		await hush.apply(ID, [
+			{
+				name: 'setListAuthRules',
+				args: { listId: ID, authorization_rules: next }
+			}
+		]);
+		// djibb acks a CAS miss as a success over HTTP; the fake does too.
+		await hush.apply(ID, [
+			{
+				name: 'setListAuthRules',
+				args: {
+					listId: ID,
+					authorization_rules: before,
+					expected: { authorization_rules: before }
+				}
+			}
+		]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+		expect((await hush.readEntity(ID))?.rules).toEqual(next);
+	});
+
+	it('refuses a second owner without writing', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		const rules = /** @type {any} */ (await hush.readEntity(ID)).rules;
+		const two = {
+			...rules,
+			authorized_accounts: {
+				...rules.authorized_accounts,
+				'a/x': { role: 'owner' }
+			}
+		};
+		await hush.apply(ID, [
+			{
+				name: 'setListAuthRules',
+				args: { listId: ID, authorization_rules: two }
+			}
+		]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('invalid');
+		expect((await hush.readEntity(ID))?.rules).toEqual(rules);
+	});
+
+	it('makes item inserts idempotent on the item id', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ID, {
+			name: 'Inbox',
+			sections: [{ id: SECTION, name: 'Notes' }]
+		});
+		const item = (/** @type {string} */ name) => ({
+			name: /** @type {const} */ ('createListItem'),
+			args: {
+				item: {
+					type: 'item',
+					id: 'i/AAAAAAAAAAAAAAAAAAAAA',
+					name,
+					description: '',
+					parent_element_ref: SECTION,
+					references_entity_id: null,
+					value: { value: 0, target_value: 1, unit: '' },
+					time_created: '2026-12-06T00:00:00.000Z',
+					time_updated: '2026-12-06T00:00:00.000Z',
+					time_deleted: null,
+					version: 0
+				}
+			}
+		});
+		await hush.apply(ID, [item('first')]);
+		await hush.apply(ID, [item('second')]);
+		const e = await hush.readEntity(ID);
+		expect(e?.items.map((i) => i.name)).toEqual(['first']);
+		expect(e?.groups[0].childIds).toEqual(['i/AAAAAAAAAAAAAAAAAAAAA']);
+	});
+
+	it('reports only role denials, and still runs the rest of the push', async () => {
+		const world = createMemoryDjibb();
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		const rules = /** @type {any} */ (await hush.readEntity(ID)).rules;
+		await hush.apply(ID, [
+			{
+				name: 'setListAuthRules',
+				args: {
+					listId: ID,
+					authorization_rules: {
+						...rules,
+						authorized_accounts: {
+							...rules.authorized_accounts,
+							'a/v': { role: 'viewer' }
+						}
+					}
+				}
+			}
+		]);
+		const viewer = world.gateway('a/v');
+		const err = await viewer
+			.apply(ID, [
+				{
+					name: 'setItemFields',
+					args: { id: 'i/missing', fields: { name: 'x' } }
+				},
+				{ name: 'archiveListItem', args: { id: 'i/missing' } }
+			])
+			.catch((e) => e);
+		expect(err.refusals).toEqual([
+			{ mutationId: 1, status: 'auth' },
+			{ mutationId: 2, status: 'auth' }
+		]);
+		// A missing item, by contrast, is acked silently.
+		await hush.apply(ID, [
+			{
+				name: 'setItemFields',
+				args: { id: 'i/missing', fields: { name: 'x' } }
+			}
+		]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('gone');
+	});
+
+	it('gates the audit log to owner and admin, oldest first, with the author', async () => {
+		const world = createMemoryDjibb();
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		const log = await world.gateway(SERVICE_ACCOUNT_ID).readAudit(ID);
+		expect(log.map((e) => [e.name, e.accountId, e.status])).toEqual([
+			['initList', SERVICE_ACCOUNT_ID, 'succeeded']
+		]);
+		await expect(
+			world.gateway('a/mallory').readAudit(ID)
+		).rejects.toBeInstanceOf(GatewayError);
+	});
+
+	it('refuses mutators off the never-do allowlist before they are sent', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await expect(
+			hush.apply(ID, [
+				{ name: /** @type {any} */ ('inviteByIdentity'), args: {} }
+			])
+		).rejects.toMatchObject({ code: 'refusedLocally' });
+		await expect(
+			hush.apply(ID, [
+				{ name: 'initList', args: { listId: ID, workspaceId: 'w/x' } }
+			])
+		).rejects.toMatchObject({ code: 'refusedLocally' });
+		expect(world.entities.size).toBe(0);
+	});
+
+	it('answers whoIs from its token table', async () => {
+		const hush = createMemoryDjibb({ tokens: { t1: 'a/grandma' } }).gateway(
+			SERVICE_ACCOUNT_ID
+		);
+		expect(await hush.whoIs('t1')).toBe('a/grandma');
+		expect(await hush.whoIs('nope')).toBeNull();
+	});
+});
+
+describe('createOwned', () => {
+	it('creates at the id twice and ends with one entity owned by the service', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		const init = {
+			name: 'Claims',
+			sections: [{ id: SECTION, name: 'Claims' }]
+		};
+		const first = await hush.createOwned(ID, init);
+		const second = await hush.createOwned(ID, init);
+		expect(world.entities.size).toBe(1);
+		expect(ownerOf(first.rules)).toBe(SERVICE_ACCOUNT_ID);
+		expect(second).toEqual(first);
+		expect(second.groups.map((g) => g.id)).toEqual([SECTION]);
+		expect(second.rules.default_role).toBe('restricted');
+	});
+
+	it('raises the owner check on an entity planted by another account', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/mallory', ID);
+		const err = await world
+			.gateway(SERVICE_ACCOUNT_ID)
+			.createOwned(ID, { name: 'Claims' })
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(OwnerCheckError);
+		expect(err.entityId).toBe(ID);
+	});
+
+	it('raises the owner check on a planted entity the service can read but does not own', async () => {
+		const world = createMemoryDjibb();
+		const mallory = world.gateway('a/mallory');
+		await world.plant('a/mallory', ID);
+		const rules = /** @type {any} */ (await mallory.readEntity(ID)).rules;
+		await mallory.apply(ID, [
+			{
+				name: 'setListAuthRules',
+				args: {
+					listId: ID,
+					authorization_rules: {
+						...rules,
+						authorized_accounts: {
+							...rules.authorized_accounts,
+							[SERVICE_ACCOUNT_ID]: { role: 'editor' }
+						}
+					}
+				}
+			}
+		]);
+		const err = await world
+			.gateway(SERVICE_ACCOUNT_ID)
+			.createOwned(ID, { name: 'Claims' })
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(OwnerCheckError);
+		expect(err.owner).toBe('a/mallory');
+	});
+
+	it('finds an entity it owns under an older key version instead of creating', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(OLD_ID, { name: 'Old claims' });
+		const found = await hush.createOwned(
+			ID,
+			{ name: 'Claims' },
+			{ olderIds: [OLD_ID] }
+		);
+		expect(found.id).toBe(OLD_ID);
+		expect(world.entities.has(ID)).toBe(false);
+	});
+
+	it('ignores an older-version id held by someone else and creates at the current one', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/mallory', OLD_ID);
+		const found = await world
+			.gateway(SERVICE_ACCOUNT_ID)
+			.createOwned(ID, { name: 'Claims' }, { olderIds: [OLD_ID] });
+		expect(found.id).toBe(ID);
+	});
+});
