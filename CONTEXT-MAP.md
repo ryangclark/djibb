@@ -29,7 +29,7 @@ Each client may set a different auth floor and a different interaction model —
 | djibb.com webapp | `apps/djibb-com/` | active | Restricts verbatim template copy — forces re-typing/dictation so retention is a from-scratch act. |
 | djibb CLI | `packages/server-cf/` (bin) | active | Operator/terminal surface; product recipes like `promote`/`contribute`. |
 | Email | _planned_ | planned | Inherently different auth and interaction model from a webapp. |
-| Secret Santa webapp | _planned_ | planned | Standalone experience over the same protocol. |
+| Hush (hush.gifts) | [`apps/hush/`](./apps/hush/CONTEXT.md) | planned | Secrecy by construction: the people a list is for can never see what's being got for them. Off-domain; white-label sign-in. |
 | Voice-only client | _planned_ | planned | No text input; speech-to-text / voice mode / accessibility-first. |
 
 ## Per-context CONTEXT.md and ADRs
