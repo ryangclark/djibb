@@ -23,6 +23,10 @@ function fakeClient({ pending = 0 } = {}) {
 		experimentalPendingMutations() {
 			return Promise.resolve(Array.from({ length: client.pending }, () => ({})));
 		},
+		// Replicache's `query` cannot resolve until the store is open.
+		query() {
+			return Promise.resolve();
+		},
 		/** @param {() => void} cb */
 		experimentalWatch(cb) {
 			watchers.push(cb);
@@ -95,6 +99,63 @@ describe('pending count', () => {
 		await settle();
 
 		expect(tracker.status).toMatchObject({ pending: 0, syncing: false });
+	});
+
+	it('waits for the client to open before reading the queue', async () => {
+		// Real Replicache rejects `experimentalPendingMutations()` with
+		// "Missing head main" until the store is open; `attach()` runs right
+		// after construction, so reading straight away logged an uncaught
+		// rejection on every page (GH #172).
+		const client = fakeClient({ pending: 2 });
+		let open = false;
+		/** @type {() => void} */
+		let finishOpen = () => {};
+		client.query = () =>
+			new Promise((resolve) => {
+				finishOpen = () => {
+					open = true;
+					resolve();
+				};
+			});
+		const reads = vi.fn();
+		const real = client.experimentalPendingMutations;
+		client.experimentalPendingMutations = () => {
+			reads(open);
+			if (!open) return Promise.reject(new Error('Missing head main'));
+			return real();
+		};
+		const tracker = createSyncTracker({
+			onChange: () => {},
+			markVersion: () => 0,
+			inFlight: () => 0
+		});
+		tracker.attach(/** @type {any} */ (client));
+		client.emitLocalChange();
+		await settle();
+		expect(reads).not.toHaveBeenCalled();
+
+		finishOpen();
+		await settle();
+		expect(reads).toHaveBeenCalled();
+		expect(reads.mock.calls.every(([wasOpen]) => wasOpen)).toBe(true);
+		expect(tracker.status.pending).toBe(2);
+	});
+
+	it('swallows a read that fails because the client closed', async () => {
+		const client = fakeClient({ pending: 1 });
+		client.experimentalPendingMutations = () =>
+			Promise.reject(new Error('Replicache instance is closed'));
+		const tracker = createSyncTracker({
+			onChange: () => {},
+			markVersion: () => 0,
+			inFlight: () => 0
+		});
+		tracker.attach(/** @type {any} */ (client));
+		client.emitLocalChange();
+		await settle();
+		await settle();
+		// Unknown is not zero: the count is left alone, not reset.
+		expect(tracker.status.pending).toBe(0);
 	});
 });
 

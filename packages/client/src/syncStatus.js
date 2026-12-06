@@ -214,6 +214,12 @@ export function createSyncTracker({
 	let client = null;
 	/** @type {(() => void) | null} */
 	let unwatch = null;
+	// Resolves once the client's store is open. Replicache rejects
+	// `experimentalPendingMutations()` with "Missing head main" until then,
+	// and `attach()` runs straight after construction (GH #172). A `query()`
+	// is the wait: it cannot resolve until the store is open.
+	/** @type {Promise<void> | null} */
+	let opened = null;
 
 	// `experimentalPendingMutations()` is a promise, and we fire it
 	// from several events that can overlap (a push completing while a
@@ -249,12 +255,25 @@ export function createSyncTracker({
 	async function refreshPending() {
 		if (!client || closed) return;
 		const seq = ++readSeq;
+		const rc = client;
 
-		// Sampled either side of the await — see the trustworthiness check
+		/** @type {readonly unknown[]} */
+		let mutations;
+		// Sampled either side of the read — see the trustworthiness check
 		// below, which is where these actually earn their keep.
-		const marksBefore = markVersion?.();
-		const inFlightBefore = inFlight?.() ?? 0;
-		const mutations = await client.experimentalPendingMutations();
+		let marksBefore;
+		let inFlightBefore;
+		try {
+			await opened;
+			if (seq !== readSeq || closed) return;
+			marksBefore = markVersion?.();
+			inFlightBefore = inFlight?.() ?? 0;
+			mutations = await rc.experimentalPendingMutations();
+		} catch {
+			// Closed before or during the read. Unknown is not zero: leave
+			// the last count alone rather than publish a guess.
+			return;
+		}
 
 		// A later read already landed (or we've been closed) — drop this one.
 		if (seq !== readSeq || closed) return;
@@ -342,6 +361,7 @@ export function createSyncTracker({
 		 */
 		attach(rc) {
 			client = rc;
+			opened = rc.query(() => undefined).then(() => undefined);
 
 			// Fires on push/pull start and end. The end of a sync is when
 			// the pending count can have dropped, so re-read it there.
