@@ -5,6 +5,7 @@
 	import { tokenStore } from '$lib/auth/browser.js';
 	import { isExpired, CREDENTIAL_KEY } from '$lib/auth/tokenStore.js';
 	import { safeReturnTo } from '$lib/auth/ceremony.js';
+	import { onSignedInElsewhere } from '$lib/auth/lifecycle.js';
 	import SignInOptions from '$lib/components/SignInOptions.svelte';
 
 	const returnTo = safeReturnTo(page.url.searchParams.get('returnTo') ?? '/');
@@ -21,13 +22,21 @@
 			return;
 		}
 		// A magic link opened in another tab of this browser finishes
-		// sign-in there; follow it here too.
+		// sign-in there; follow it here too. The tab announces it (which
+		// also hands over a shared-device token, since sessionStorage
+		// raises no `storage` event); the `storage` event is a fallback for
+		// browsers without BroadcastChannel.
+		const follow = () => goto(returnTo, { replaceState: true });
 		/** @param {StorageEvent} event */
 		const onStorage = (event) => {
-			if (event.key === CREDENTIAL_KEY && event.newValue) goto(returnTo, { replaceState: true });
+			if (event.key === CREDENTIAL_KEY && event.newValue) follow();
 		};
 		window.addEventListener('storage', onStorage);
-		return () => window.removeEventListener('storage', onStorage);
+		const unsubscribe = onSignedInElsewhere(follow);
+		return () => {
+			window.removeEventListener('storage', onStorage);
+			unsubscribe();
+		};
 	});
 </script>
 

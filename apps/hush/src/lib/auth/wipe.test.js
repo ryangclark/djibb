@@ -49,6 +49,17 @@ describe('sign-out wipe', () => {
 		expect(store.read()).toBeNull();
 	});
 
+	it('keeps the listed localStorage keys (an in-flight sign-in) and nothing else', async () => {
+		local.setItem('hush.connect.pending', '{"verifier":"v"}');
+		local.setItem('hush.credential', '{}');
+		session.setItem('hush.credential', '{}');
+		await wipeLocalData({ local, session, idb, keep: ['hush.connect.pending', 'absent.key'] });
+		expect(local.getItem('hush.connect.pending')).toBe('{"verifier":"v"}');
+		expect(local.getItem('absent.key')).toBeNull();
+		expect(local.length).toBe(1);
+		expect(session.length).toBe(0);
+	});
+
 	it('closes open clients before deleting, so nothing blocks', async () => {
 		const db = /** @type {IDBDatabase} */ (await openDb(idb, 'held-open'));
 		let closed = false;
