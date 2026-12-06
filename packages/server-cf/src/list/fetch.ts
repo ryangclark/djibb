@@ -36,7 +36,8 @@ import { GetMembership } from '../workspace/service';
 import {
     requireManager,
     requireReadable,
-    resolveRequestRole,
+    resolveRequestActor,
+    resolvePreInitAuthor,
     resolvePreInitRole,
     type RoleResolutionDeps,
 } from '../auth/resolver';
@@ -203,15 +204,14 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             return;
         }
 
-        c.set(
-            'authorized_role',
-            await resolveRequestRole(roleDeps(c.env.DJIBB_AUTH), {
-                principal: c.get('principal'),
-                activeAccountId: c.req.header(ACTIVE_ACCOUNT_HEADER) || null,
-                rules: entity.authorization_rules,
-                workspaceId: entity.workspace_id,
-            }),
-        );
+        const actor = await resolveRequestActor(roleDeps(c.env.DJIBB_AUTH), {
+            principal: c.get('principal'),
+            activeAccountId: c.req.header(ACTIVE_ACCOUNT_HEADER) || null,
+            rules: entity.authorization_rules,
+            workspaceId: entity.workspace_id,
+        });
+        c.set('authorized_role', actor.role);
+        c.set('resolved_account_id', actor.accountId);
 
         await next();
     });
@@ -444,6 +444,20 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             throw new ValidationError();
         })) as PushRequestV1;
 
+        // Replicache always sends an array; anything else is a malformed
+        // request (400), not a server fault.
+        if (!Array.isArray(pushRequest?.mutations)) {
+            throw new ValidationError('push `mutations` must be an array');
+        }
+
+        // Audit-log author for mutations that make no `accountId` claim
+        // (GH #111): the account the request resolved to, or null when
+        // that is ambiguous. This feeds the `mutations.account_id` column
+        // ONLY; who a mutation runs as (`ctx.accountId`), its role, the
+        // owner of a create and the operator gate all still come from the
+        // envelope's own claim, exactly as before.
+        let resolvedAccountId: string | null = null;
+
         // Pre-init authorization: per ADR 0003 the DO is the single
         // writer for entity metadata, so the worker no longer touches
         // D1 here. It still validates session ownership of the claimed
@@ -494,6 +508,12 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
                     claimedWorkspaceId: initArgs.workspaceId ?? null,
                 }),
             );
+            resolvedAccountId = resolvePreInitAuthor({
+                principal: c.get('principal'),
+                activeAccountId: c.req.header(ACTIVE_ACCOUNT_HEADER) || null,
+            });
+        } else {
+            resolvedAccountId = c.get('resolved_account_id');
         }
 
         // ADR 0009 Slice 3 redo: there is intentionally no HTTP-layer
@@ -542,6 +562,7 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             // Acting credential (ADR 0022 §5) — server-resolved at the
             // request→Account seam; null for cookie sessions / anonymous.
             actingCredentialId: actingCredentialId(c.get('principal')),
+            resolvedAccountId,
         });
         if (error) {
             return new Response(

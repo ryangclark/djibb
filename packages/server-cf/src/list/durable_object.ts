@@ -207,6 +207,40 @@ function acceptReasonToOutcomeStatus(
     }
 }
 
+/**
+ * Request-scoped facts the mutation log records alongside each envelope.
+ * Server-authoritative: clients can't send either.
+ */
+type PushAudit = {
+    /** Acting issued-credential id (ADR 0022 §5); null for cookie/anonymous. */
+    credentialId: string | null;
+    /**
+     * Audit-log author for a mutation that makes no `accountId` claim
+     * (GH #111): the account the request resolved to, or null when that
+     * is ambiguous or anonymous. Never read by the mutator.
+     */
+    resolvedAccountId: string | null;
+};
+
+const NO_PUSH_AUDIT: PushAudit = { credentialId: null, resolvedAccountId: null };
+
+/**
+ * The `mutations.account_id` author (GH #111). The envelope `accountId`
+ * is a client claim: when it names an account the session holds, it is
+ * the author (it is also who the mutator runs as). Otherwise (no claim,
+ * or an unheld one on a path that logs before the cross-account check
+ * refuses it) the server-resolved account is recorded, never the claim.
+ */
+function auditAuthor(
+    envelope: MutationEnvelope,
+    authorizedAccounts: Readonly<Account[]>,
+    audit: PushAudit
+): string | null {
+    const claim = envelope.accountId;
+    if (claim && authorizedAccounts.some(a => a.id === claim)) return claim;
+    return audit.resolvedAccountId;
+}
+
 // `AlarmEventName` moved to `./alarm-events` (ADR 0026 series 1) so the
 // workspace cascade module (`workspace/cascade.ts`) and the DO import it
 // with no cycle. It's imported at the top of this file.
@@ -969,13 +1003,21 @@ export class DjibbList extends DurableObject {
         envelope: MutationEnvelope,
         bodyArgs: unknown,
         status: MutationStatus,
-        actingCredentialId: string | null
+        authorizedAccounts: Readonly<Account[]>,
+        audit: PushAudit
     ) {
         if (!this.mutationsCredentialColumnEnsured) {
             ensureMutationsCredentialColumn(this.sql);
             this.mutationsCredentialColumnEnsured = true;
         }
-        setMutation(this.sql, envelope, bodyArgs, status, actingCredentialId);
+        setMutation(
+            this.sql,
+            envelope,
+            bodyArgs,
+            status,
+            audit.credentialId,
+            auditAuthor(envelope, authorizedAccounts, audit)
+        );
     }
 
     public handlePush(args: {
@@ -990,6 +1032,14 @@ export class DjibbList extends DurableObject {
          * NULL for interactive sessions / anonymous requests.
          */
         actingCredentialId?: string | null;
+        /**
+         * Audit-log author for mutations with no `accountId` claim (GH
+         * #111): the account the request resolved to, or null when that is
+         * ambiguous or anonymous. Recorded in `mutations.account_id` only;
+         * it never changes who a mutation runs as. Direct-RPC callers omit
+         * it (null), which records the envelope's own claim as before.
+         */
+        resolvedAccountId?: string | null;
     }) {
         return tryCatchAsync(this._handlePush(args));
     }
@@ -1000,13 +1050,19 @@ export class DjibbList extends DurableObject {
         listId,
         pushRequest,
         actingCredentialId = null,
+        resolvedAccountId = null,
     }: {
         authorizedAccounts: Readonly<Account[]>;
         authorizedRole: AuthorizationRole;
         listId: string;
         pushRequest: PushRequestV1;
         actingCredentialId?: string | null;
+        resolvedAccountId?: string | null;
     }) {
+        const audit: PushAudit = {
+            credentialId: actingCredentialId,
+            resolvedAccountId,
+        };
         // console.log('args:', arguments);
 
         // let list: List;
@@ -1199,7 +1255,8 @@ export class DjibbList extends DurableObject {
                                 envelope,
                                 rawBody,
                                 'skipped',
-                                actingCredentialId
+                                authorizedAccounts,
+                                audit
                             );
                         } catch (error) {
                             console.log(
@@ -1235,7 +1292,7 @@ export class DjibbList extends DurableObject {
                 expectedMutationId,
                 mutation,
                 nextVersion,
-                actingCredentialId
+                audit
             );
 
             if (didMutate) {
@@ -1383,7 +1440,7 @@ export class DjibbList extends DurableObject {
         expectedMutationId: number,
         mutation: MutationV1,
         nextVersion: number,
-        actingCredentialId: string | null = null
+        audit: PushAudit = NO_PUSH_AUDIT
     ): {
         ackedMutationId: number | null;
         didMutate: boolean;
@@ -1423,7 +1480,9 @@ export class DjibbList extends DurableObject {
         // Cross-account check: a mutation may claim an `accountId`
         // (for offline / multi-account flows). If it does, that account
         // must be one the session is signed in as. Envelope-level
-        // concern, handled before execute.
+        // concern, handled before execute. The claim is also the audit
+        // author; an unclaimed mutation is logged under the request's
+        // resolved account instead (`auditAuthor`, GH #111).
         if (
             envelope.accountId &&
             !authorizedAccounts.some(a => a.id === envelope.accountId)
@@ -1442,14 +1501,15 @@ export class DjibbList extends DurableObject {
         // web app is unaffected. Permanent denial: emit `auth` and
         // skip-and-ack (ADR 0020) rather than throw, so a retrying client
         // can't wedge its push.
-        if (actingCredentialId !== null && isTerminal(envelope.name)) {
+        if (audit.credentialId !== null && isTerminal(envelope.name)) {
             this.emitMutationOutcome(envelope.clientID, envelope.id, 'auth');
             try {
                 this.logMutationOutcome(
                     envelope,
                     rawBody,
                     'skipped',
-                    actingCredentialId
+                    authorizedAccounts,
+                    audit
                 );
             } catch (error) {
                 console.log(
@@ -1482,11 +1542,17 @@ export class DjibbList extends DurableObject {
                 store: createSqlStorageEntityStore(this.sql),
                 role: authorizedRole,
                 nextVersion,
-                // Privileged-write gate. Safe to trust here: the
-                // cross-account check above has already verified
-                // `envelope.accountId` belongs to the session, so only the
-                // operator's own session can match the constant.
-                isOperator: envelope.accountId === OPERATOR_ACCOUNT_ID,
+                // Privileged-write gate: only an EXPLICIT operator claim
+                // from a session that holds the operator account. Never
+                // inferred from the request's resolved account (GH #111),
+                // so a null claim is never the operator. (The cross-account
+                // check above already refused an unheld claim; the `some`
+                // keeps the gate self-evidently safe on its own.)
+                isOperator:
+                    envelope.accountId === OPERATOR_ACCOUNT_ID &&
+                    authorizedAccounts.some(
+                        a => a.id === OPERATOR_ACCOUNT_ID
+                    ),
             });
 
             if (result.ok) {
@@ -1627,7 +1693,8 @@ export class DjibbList extends DurableObject {
                     envelope,
                     rawBody,
                     mutationStatus,
-                    actingCredentialId
+                    authorizedAccounts,
+                    audit
                 );
             } catch (error) {
                 console.log(

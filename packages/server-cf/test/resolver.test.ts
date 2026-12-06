@@ -4,7 +4,9 @@ import {
     canRead,
     requireManager,
     requireReadable,
+    resolvePreInitAuthor,
     resolvePreInitRole,
+    resolveRequestActor,
     resolveRequestRole,
     type RoleResolutionDeps,
 } from '../src/auth/resolver';
@@ -338,6 +340,146 @@ describe('resolveRequestRole', () => {
                 }),
             ).resolves.toBe('editor');
         });
+    });
+});
+
+// GH #111: the audit log's author is the account the role came from, so
+// resolution has to say which account that was, not just the role.
+describe('resolveRequestActor', () => {
+    function actor(input: Parameters<typeof resolve>[0]) {
+        return resolveRequestActor(deps(input.memberships), {
+            principal: input.principal ?? sessionPrincipal(ACCOUNT_ID),
+            activeAccountId: input.activeAccountId ?? null,
+            rules: input.rules ?? rules(),
+            workspaceId: input.workspaceId ?? null,
+        });
+    }
+
+    it('anonymous acts as no account', async () => {
+        await expect(
+            actor({
+                principal: ANONYMOUS,
+                rules: rules({ default_role: 'viewer' }),
+            }),
+        ).resolves.toEqual({ role: 'viewer', accountId: null });
+    });
+
+    it('a valid active account is the acting account', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                activeAccountId: OTHER_ACCOUNT_ID,
+                rules: rules({
+                    authorized_accounts: { [ACCOUNT_ID]: { role: 'admin' } },
+                }),
+            }),
+        ).resolves.toEqual({ role: 'restricted', accountId: OTHER_ACCOUNT_ID });
+    });
+
+    it('without a header, the explicit-grant account acts (not the first)', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                rules: rules({
+                    authorized_accounts: {
+                        [OTHER_ACCOUNT_ID]: { role: 'editor' },
+                    },
+                }),
+            }),
+        ).resolves.toEqual({ role: 'editor', accountId: OTHER_ACCOUNT_ID });
+    });
+
+    it('without a header, the workspace-member account acts', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                workspaceId: WORKSPACE_ID,
+                memberships: {
+                    [`${OTHER_ACCOUNT_ID}:${WORKSPACE_ID}`]: 'editor',
+                },
+            }),
+        ).resolves.toEqual({ role: 'editor', accountId: OTHER_ACCOUNT_ID });
+    });
+
+    it('at the default floor, a single account acts', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID),
+                rules: rules({ default_role: 'ownerless' }),
+            }),
+        ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+    });
+
+    it('at the default floor with several accounts, no account (ambiguous)', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                rules: rules({ default_role: 'ownerless' }),
+            }),
+        ).resolves.toEqual({ role: 'ownerless', accountId: null });
+    });
+
+    it('several accounts tied at the winning level: role as before, no account (ambiguous)', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                rules: rules({
+                    authorized_accounts: {
+                        [ACCOUNT_ID]: { role: 'admin' },
+                        [OTHER_ACCOUNT_ID]: { role: 'editor' },
+                    },
+                }),
+            }),
+        ).resolves.toEqual({ role: 'admin', accountId: null });
+    });
+
+    it('a credential acts as its one account', async () => {
+        await expect(
+            actor({
+                principal: {
+                    kind: 'credential',
+                    accounts: [account(ACCOUNT_ID)],
+                    credentialId: 'cred/1',
+                    boundEntityId: null,
+                },
+                rules: rules({ default_role: 'ownerless' }),
+            }),
+        ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+    });
+});
+
+describe('resolvePreInitAuthor', () => {
+    it('a held active account', () => {
+        expect(
+            resolvePreInitAuthor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                activeAccountId: OTHER_ACCOUNT_ID,
+            }),
+        ).toBe(OTHER_ACCOUNT_ID);
+    });
+
+    it('an unheld active account is ignored', () => {
+        expect(
+            resolvePreInitAuthor({
+                principal: sessionPrincipal(ACCOUNT_ID),
+                activeAccountId: 'a/not-held',
+            }),
+        ).toBe(ACCOUNT_ID);
+    });
+
+    it('several accounts and no header: null (ambiguous)', () => {
+        expect(
+            resolvePreInitAuthor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                activeAccountId: null,
+            }),
+        ).toBeNull();
+    });
+
+    it('anonymous: null', () => {
+        expect(
+            resolvePreInitAuthor({ principal: ANONYMOUS, activeAccountId: null }),
+        ).toBeNull();
     });
 });
 

@@ -101,6 +101,33 @@ export async function resolveRequestRole(
         workspaceId: string | null;
     },
 ): Promise<AuthorizationRole> {
+    return (await resolveRequestActor(deps, input)).role;
+}
+
+/**
+ * The request's role *and* the account it was resolved for (GH #111).
+ * The account is used for exactly one thing: the audit-log author of a
+ * mutation whose envelope makes no `accountId` claim. It never changes
+ * who a mutation runs as or what it may do. Same ladder and selection as
+ * {@link resolveRequestRole}; the account is:
+ *
+ * - a valid `activeAccountId` → that account;
+ * - a principal holding one account → that account;
+ * - else the one account whose grant was selected (explicit, then
+ *   workspace);
+ * - `null` when that is ambiguous: several accounts tie at the winning
+ *   level, or every account sits at the default floor (the role then
+ *   doesn't depend on any account). Also `null` for anonymous.
+ */
+export async function resolveRequestActor(
+    deps: RoleResolutionDeps,
+    input: {
+        principal: RequestPrincipal;
+        activeAccountId: string | null;
+        rules: AuthorizationRules;
+        workspaceId: string | null;
+    },
+): Promise<{ role: AuthorizationRole; accountId: string | null }> {
     const { rules, workspaceId } = input;
     const accounts = principalAccounts(input.principal);
 
@@ -116,9 +143,15 @@ export async function resolveRequestRole(
     const activeAccount = input.activeAccountId
         ? accounts.find(a => a.id === input.activeAccountId) ?? null
         : null;
-    if (activeAccount) return ladder(activeAccount.id);
+    if (activeAccount) {
+        return {
+            role: await ladder(activeAccount.id),
+            accountId: activeAccount.id,
+        };
+    }
 
     type Candidate = {
+        accountId: string;
         role: AuthorizationRole;
         source: 'explicit' | 'workspace' | 'default';
     };
@@ -134,6 +167,7 @@ export async function resolveRequestRole(
             );
         }
         candidates.push({
+            accountId: account.id,
             role: resolveRole({ account_id: account.id }, rules, workspaceRole),
             source: hasExplicit
                 ? 'explicit'
@@ -143,11 +177,40 @@ export async function resolveRequestRole(
         });
     }
 
-    const explicit = candidates.find(c => c.source === 'explicit');
-    if (explicit) return explicit.role;
-    const workspace = candidates.find(c => c.source === 'workspace');
-    if (workspace) return workspace.role;
-    return resolveRole(null, rules, null);
+    const sole = accounts.length === 1 ? accounts[0]!.id : null;
+    for (const source of ['explicit', 'workspace'] as const) {
+        const level = candidates.filter(c => c.source === source);
+        const [first] = level;
+        if (first) {
+            return {
+                role: first.role,
+                accountId: level.length === 1 ? first.accountId : null,
+            };
+        }
+    }
+    return { role: resolveRole(null, rules, null), accountId: sole };
+}
+
+/**
+ * The pre-init counterpart of {@link resolveRequestActor}'s account, for
+ * an entity-creating push where there are no rules to resolve against:
+ * the audit-log author of its unclaimed mutations (GH #111). A held
+ * `activeAccountId`, else the principal's one account, else `null`
+ * (anonymous, or ambiguous across several accounts). Never the owner:
+ * ownership comes only from the creator's explicit claim.
+ */
+export function resolvePreInitAuthor(input: {
+    principal: RequestPrincipal;
+    activeAccountId: string | null;
+}): string | null {
+    const accounts = principalAccounts(input.principal);
+    if (
+        input.activeAccountId &&
+        accounts.some(a => a.id === input.activeAccountId)
+    ) {
+        return input.activeAccountId;
+    }
+    return accounts.length === 1 ? accounts[0]!.id : null;
 }
 
 /**
