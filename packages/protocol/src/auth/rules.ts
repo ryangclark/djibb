@@ -57,6 +57,43 @@ export const AccountRoleEnum = AuthorizationRoleEnum.extract([
 export type AccountRole = z.infer<typeof AccountRoleEnum>;
 
 /**
+ * Order of the account roles, weakest to strongest:
+ * viewer < checker < editor < admin < owner. Higher means more powers.
+ *
+ * Use it for caller-side intent such as "at least editor" (see
+ * {@link roleAtLeast}). Mutators never take intent: they set the exact
+ * role sent, guarded by an optional `expectedRole` precondition, and the
+ * caller recomputes against fresh state on `stale`.
+ *
+ * Only `AccountRole`s are ranked. The other `AuthorizationRole`s are left
+ * out on purpose:
+ *   - `submitter` and `restricted` are entity-level floors (a list's
+ *     `default_role`), never granted to an account. `submitter` can append
+ *     without reading and `viewer` can read without writing, so neither is
+ *     "above" the other; they don't sit on one line.
+ *   - `ownerless` is an entity state, and `system` is the in-cluster DO
+ *     identity; neither is a member's role.
+ */
+export const ROLE_RANK: Readonly<Record<AccountRole, number>> = {
+    viewer: 0,
+    checker: 1,
+    editor: 2,
+    admin: 3,
+    owner: 4,
+};
+
+/**
+ * True when `have` is at or above `want` in {@link ROLE_RANK}. A `null`
+ * `have` (not a member) is below every role.
+ */
+export function roleAtLeast(
+    have: AccountRole | null,
+    want: AccountRole
+): boolean {
+    return have !== null && ROLE_RANK[have] >= ROLE_RANK[want];
+}
+
+/**
  * Roles that may be granted through an invitation (ADR 0009).
  * `AccountRoleEnum` minus `owner`: ownership is *transferred* via the
  * `transferOwnership` mutator, never *invited*. Excluding `owner` here

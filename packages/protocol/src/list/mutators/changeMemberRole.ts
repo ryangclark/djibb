@@ -6,6 +6,7 @@ import { ListSchema } from '@djibb/protocol/list';
 import {
     assertSingleOwner,
     countOwners,
+    expectedRoleHolds,
     OWNER_ROLES,
     parseStoredAuthorizationRules,
     toStoredValue,
@@ -38,11 +39,19 @@ import type {
  *     target is being promoted to owner (mirrors `transferOwnership`).
  *   - admins cannot touch an existing owner (no demote-the-owner via
  *     this surface; that goes through `transferOwnership`).
+ *   - optional `expectedRole` (compare-and-set): when present, the
+ *     target's current role must equal it, with `null` meaning "not a
+ *     member yet". A mismatch returns `stale` and writes nothing. Absent
+ *     means no check. The mutator always sets exactly `role`; intent like
+ *     "at least editor" stays in the caller (read, compare with
+ *     `roleAtLeast`, write the exact role with `expectedRole`, re-read on
+ *     `stale`).
  */
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,
     targetAccountId: z.string().min(1),
     role: AccountRoleEnum,
+    expectedRole: AccountRoleEnum.nullable().optional(),
 });
 
 export type Args = z.infer<typeof argsSchema>;
@@ -51,7 +60,7 @@ export const name = 'changeMemberRole' as const;
 export const requiredRole = OWNER_ROLES;
 
 export const server: ServerMutator<Args> = (
-    { listId, targetAccountId, role: newRole },
+    { listId, targetAccountId, role: newRole, expectedRole },
     { store, role: actorRole, accountId, nextVersion }
 ) => {
     const row = store.getLiveEntityCasRow(listId);
@@ -61,6 +70,10 @@ export const server: ServerMutator<Args> = (
     if (!current) return { status: 'gone' };
 
     const target = current.authorized_accounts[targetAccountId];
+
+    if (!expectedRoleHolds(target?.role ?? null, expectedRole)) {
+        return { status: 'stale' };
+    }
 
     // Admins cannot touch an owner or mint a new one.
     if (
@@ -118,7 +131,7 @@ export const server: ServerMutator<Args> = (
 
 export const client: ClientMutator<Args> = async (
     tx,
-    { listId, targetAccountId, role: newRole },
+    { listId, targetAccountId, role: newRole, expectedRole },
     { accountId, timestamp_client }
 ) => {
     const raw = await tx.get(listId);
@@ -129,6 +142,14 @@ export const client: ClientMutator<Args> = async (
     };
     const current = entity.authorization_rules;
     if (!current) return;
+    if (
+        !expectedRoleHolds(
+            current.authorized_accounts[targetAccountId]?.role ?? null,
+            expectedRole
+        )
+    ) {
+        return;
+    }
 
     let nextAccounts: AuthorizationRules['authorized_accounts'];
     if (newRole === 'owner') {

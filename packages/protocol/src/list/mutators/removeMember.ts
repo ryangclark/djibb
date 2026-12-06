@@ -1,10 +1,14 @@
 import { z } from 'zod';
 
 import { NotFoundError } from '@djibb/protocol/errors';
-import type { AuthorizationRules } from '@djibb/protocol/auth/rules';
+import {
+    AccountRoleEnum,
+    type AuthorizationRules,
+} from '@djibb/protocol/auth/rules';
 import { ListSchema } from '@djibb/protocol/list';
 import {
     countOwners,
+    expectedRoleHolds,
     OWNER_ROLES,
     parseStoredAuthorizationRules,
     toStoredValue,
@@ -32,6 +36,10 @@ import type {
  *     `transferOwnership` first).
  *   - admins cannot remove owners — the principal-vs-non-principal
  *     distinction lives at this gate, not at the DO sql layer.
+ *   - optional `expectedRole` (compare-and-set): when present, the
+ *     target's current role must equal it (`null` = "not a member").
+ *     A mismatch returns `stale` and writes nothing. Absent means no
+ *     check. Same contract as `changeMemberRole`'s `expectedRole`.
  *
  * Constructive shape — no pre-state needed; the prior role is recovered
  * via `capturePreState` so the inverse can restore the exact grant.
@@ -41,6 +49,7 @@ import type {
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,
     targetAccountId: z.string().min(1),
+    expectedRole: AccountRoleEnum.nullable().optional(),
 });
 
 export type Args = z.infer<typeof argsSchema>;
@@ -49,7 +58,7 @@ export const name = 'removeMember' as const;
 export const requiredRole = OWNER_ROLES;
 
 export const server: ServerMutator<Args> = (
-    { listId, targetAccountId },
+    { listId, targetAccountId, expectedRole },
     { store, role, nextVersion }
 ) => {
     const row = store.getLiveEntityCasRow(listId);
@@ -59,6 +68,9 @@ export const server: ServerMutator<Args> = (
     if (!current) return { status: 'gone' };
 
     const target = current.authorized_accounts[targetAccountId];
+    if (!expectedRoleHolds(target?.role ?? null, expectedRole)) {
+        return { status: 'stale' };
+    }
     if (!target) {
         // Idempotent: removing a non-member is a no-op, not an error.
         return { status: 'stale' };
@@ -94,7 +106,7 @@ export const server: ServerMutator<Args> = (
 
 export const client: ClientMutator<Args> = async (
     tx,
-    { listId, targetAccountId },
+    { listId, targetAccountId, expectedRole },
     { timestamp_client }
 ) => {
     const raw = await tx.get(listId);
@@ -105,7 +117,9 @@ export const client: ClientMutator<Args> = async (
     };
     const current = entity.authorization_rules;
     if (!current) return;
-    if (!current.authorized_accounts[targetAccountId]) return;
+    const targetRole = current.authorized_accounts[targetAccountId]?.role;
+    if (!expectedRoleHolds(targetRole ?? null, expectedRole)) return;
+    if (!targetRole) return;
 
     const nextAccounts = { ...current.authorized_accounts };
     delete nextAccounts[targetAccountId];
