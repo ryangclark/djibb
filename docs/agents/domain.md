@@ -4,15 +4,19 @@ How the engineering skills should consume this repo's domain documentation when 
 
 This is a **multi-context** repo. The djibb protocol is a shared spine that governs every backend⇄client interaction, so protocol-level context and decisions ripple out to all clients. Each client (and the backend) then carries context that is specific to it — different auth floors (email auth is not webapp auth), different experiences (djibb.com forbids verbatim template copy; a voice-only client has no text input at all). The map below routes you to the right context for the area you're touching.
 
+## Glossary file names in this repo
+
+The engineering skills refer to the glossary as `GLOSSARY.md` and the context map as `GLOSSARY-MAP.md`. This repo names them **`CONTEXT.md`** and **`CONTEXT-MAP.md`**. Wherever a skill says `GLOSSARY.md` or `GLOSSARY-MAP.md`, read and write the `CONTEXT` file instead. Never create a `GLOSSARY.md` or `GLOSSARY-MAP.md` here — that would split the glossary in two.
+
 ## Before exploring, read these
 
 - **`CONTEXT-MAP.md`** at the repo root — the entry point. It names each context and points at its `CONTEXT.md`.
 - **`CONTEXT.md`** at the repo root — the **shared** domain glossary (List, Template, Quantity, Workspace, etc.). These terms are canonical across every context.
 - The **per-context `CONTEXT.md`** for the area you're working in (see the map). Read each one relevant to the topic.
 - **`docs/adr/`** at the root — system-wide / protocol-level decisions. Read ADRs that touch the area you're about to work in.
-- Context-scoped ADRs, if a context has its own `docs/adr/` (e.g. `packages/server-cf/docs/adr/`).
+- Context-scoped ADRs, if a context has its own `docs/adr/` (e.g. `packages/server-cf/docs/adr/`). None exist yet.
 
-If a per-context `CONTEXT.md` doesn't exist yet, **proceed silently**. Don't flag its absence; don't suggest creating it upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved. The root `CONTEXT.md` and `docs/adr/` already exist and should always be read.
+If a per-context `CONTEXT.md` doesn't exist yet, **proceed silently**. Don't flag its absence; don't suggest creating it upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved. The root `CONTEXT.md`, `packages/server-cf/CONTEXT.md` and `docs/adr/` already exist and should always be read when relevant.
 
 ## File structure
 
@@ -23,7 +27,7 @@ If a per-context `CONTEXT.md` doesn't exist yet, **proceed silently**. Don't fla
 ├── docs/adr/                            ← system-wide / protocol-level decisions
 ├── packages/
 │   ├── protocol/    (CONTEXT.md?)       ← the shared spine; changes ripple to all
-│   ├── server-cf/   (CONTEXT.md?)       ← the Cloudflare backend (+ djibb CLI bin)
+│   ├── server-cf/   CONTEXT.md          ← the Cloudflare backend (+ djibb CLI bin)
 │   └── client/      (CONTEXT.md?)       ← shared client substrate
 └── apps/
     ├── djibb-com/   (CONTEXT.md?)       ← the webapp client

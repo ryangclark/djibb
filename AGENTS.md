@@ -2,6 +2,19 @@
 
 Guidance for agents working in this repo.
 
+## The work
+
+```
+What if we took the Checklist seriously?
+    it's a surprisingly useful primitive
+So what if we get that right
+Then build specific, useful, weird clients
+What then? idk probably nothing
+    but i keep working on it, on them
+    i see worlds in the lists.
+let us do this small thing well
+```
+
 ## Agent skills
 
 ### Issue tracker
@@ -14,4 +27,4 @@ Default vocabulary — `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 
 ### Domain docs
 
-Multi-context: shared glossary in `CONTEXT.md`, routed by `CONTEXT-MAP.md`, with per-context `CONTEXT.md` files created lazily. See `docs/agents/domain.md`.
+Multi-context: shared glossary in `CONTEXT.md`, routed by `CONTEXT-MAP.md`, with per-context `CONTEXT.md` files created lazily. Skills that say `GLOSSARY.md` / `GLOSSARY-MAP.md` mean these `CONTEXT` files; never create a `GLOSSARY` file here. See `docs/agents/domain.md`.
