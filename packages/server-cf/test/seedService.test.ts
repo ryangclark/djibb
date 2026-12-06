@@ -17,6 +17,7 @@ import {
     OPERATOR_ACCOUNT_ID as BIN_OPERATOR_ACCOUNT_ID,
     buildOperatorSeedSql,
     buildServiceSeedSql,
+    checkNewServiceAccountId,
     ignoredNameWarning,
     mintBearerCredential,
     parseSeedServiceArgs,
@@ -118,17 +119,30 @@ describe('seed-service account', () => {
         expect(parseServiceAccountId('a/hush')).toBe('a/hush');
     });
 
-    it("refuses a 21-char id suffix, signup's format, so the two can never collide", () => {
+    it("refuses to create a service account with a 21-char id suffix, signup's format", () => {
         // Signup ids are `a/` + 21 random url-safe chars (`newId('account')`).
-        expect(() => parseServiceAccountId(`a/${'h'.repeat(21)}`)).toThrow(
+        expect(() => checkNewServiceAccountId(`a/${'h'.repeat(21)}`)).toThrow(
             /21/,
         );
-        expect(parseServiceAccountId(`a/${'h'.repeat(20)}`)).toBe(
-            `a/${'h'.repeat(20)}`,
-        );
-        expect(parseServiceAccountId(`a/${'h'.repeat(22)}`)).toBe(
-            `a/${'h'.repeat(22)}`,
-        );
+        expect(() => checkNewServiceAccountId(`a/${'h'.repeat(20)}`)).not.toThrow();
+        expect(() => checkNewServiceAccountId(`a/${'h'.repeat(22)}`)).not.toThrow();
+    });
+
+    it('still rotates and revokes an existing service account with a 21-char id', async () => {
+        // Created before the guard existed. Only *creating* such an id is
+        // refused; the account it already is must stay manageable.
+        const legacy = `a/${'h'.repeat(21)}`;
+        expect(parseServiceAccountId(legacy)).toBe(legacy);
+
+        const first = await seedService(legacy);
+        const second = await seedService(legacy);
+        expect(await VerifyBearerCredential(env.DJIBB_AUTH, first.token)).toBeNull();
+        expect(
+            (await VerifyBearerCredential(env.DJIBB_AUTH, second.token))?.account.id,
+        ).toBe(legacy);
+
+        await seedService(legacy, 'revoke');
+        expect(await VerifyBearerCredential(env.DJIBB_AUTH, second.token)).toBeNull();
     });
 
     it('mirrors the protocol operator id', () => {
@@ -221,6 +235,31 @@ describe('seed-service account', () => {
                 expect(nextWorks).toBe(true);
             }
         }
+    });
+
+    it('dry-run SQL uses placeholders, is marked, and cannot lock the service out if run', async () => {
+        const live = await seedService('a/hush');
+        const dryRun = buildServiceSeedSql({
+            accountId: 'a/hush',
+            displayName: 'Hush',
+            label: 'hush service',
+            credential: 'placeholder',
+        });
+
+        expect(dryRun[0]).toMatch(/^-- DRY RUN.*do not run this SQL/);
+        const sql = dryRun.join('\n');
+        expect(sql).toContain('<secret_hash>');
+        expect(sql).not.toMatch(/[0-9a-f]{64}/);
+
+        // Someone runs it anyway: every credential statement fails, so the
+        // live token is neither replaced nor revoked.
+        for (const stmt of dryRun) {
+            await env.DJIBB_AUTH.prepare(stmt).run().catch(() => undefined);
+        }
+        expect(
+            (await VerifyBearerCredential(env.DJIBB_AUTH, live.token))?.account.id,
+        ).toBe('a/hush');
+        expect(await credentialRows('a/hush')).toHaveLength(1);
     });
 
     it('--revoke revokes every live token and mints none', async () => {

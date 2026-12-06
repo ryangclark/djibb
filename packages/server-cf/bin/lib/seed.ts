@@ -85,20 +85,13 @@ export function sqlString(value: string): string {
  * alone (`envelope.accountId === OPERATOR_ACCOUNT_ID`), so a "service"
  * seeded at that id would be the operator.
  *
- * The name part may not be exactly {@link ID_SUFFIX_LEN} chars: that is
- * the shape of a signup id (`newId('account')`), so refusing it keeps the
- * two id spaces disjoint and a service can never take, or be taken by, a
- * person's id.
+ * Accepts a 21-char name so an existing service account with one stays
+ * manageable; creating one is refused by {@link checkNewServiceAccountId}.
  */
 export function parseServiceAccountId(raw: string): string {
     if (!/^a\/[A-Za-z0-9_-]{2,64}$/.test(raw)) {
         throw new Error(
             `invalid account id "${raw}": expected a/<name> (2–64 of A–Z a–z 0–9 _ -)`
-        );
-    }
-    if (raw.length - 2 === ID_SUFFIX_LEN) {
-        throw new Error(
-            `invalid account id "${raw}": a ${ID_SUFFIX_LEN}-char name is the signup id format; pick a shorter or longer name`
         );
     }
     if (raw === OPERATOR_ACCOUNT_ID) {
@@ -107,6 +100,21 @@ export function parseServiceAccountId(raw: string): string {
         );
     }
     return raw;
+}
+
+/**
+ * Before *creating* a service account: its name part may not be exactly
+ * {@link ID_SUFFIX_LEN} chars, the shape of a signup id
+ * (`newId('account')`). That keeps the two id spaces disjoint, so a
+ * service can never take, or be taken by, a person's id. Only creation is
+ * checked: rotating or revoking an existing account must keep working.
+ */
+export function checkNewServiceAccountId(accountId: string): void {
+    if (accountId.length - 2 === ID_SUFFIX_LEN) {
+        throw new Error(
+            `refusing to create "${accountId}": a ${ID_SUFFIX_LEN}-char name is the signup id format; pick a shorter or longer name`
+        );
+    }
 }
 
 /**
@@ -141,13 +149,14 @@ function isServiceAccountSql(accountId: string): string {
  */
 function revokeSql(
     accountId: string,
-    opts: { guard?: string; keepCredentialId?: string } = {}
+    /** `keepCredentialSql` is an already-rendered SQL value (literal or placeholder). */
+    opts: { guard?: string; keepCredentialSql?: string } = {}
 ): string {
     return (
         `UPDATE issued_credentials SET time_revoked = unixepoch() ` +
         `WHERE account_id = ${sqlString(accountId)} AND time_revoked IS NULL` +
-        (opts.keepCredentialId
-            ? ` AND credential_id <> ${sqlString(opts.keepCredentialId)}`
+        (opts.keepCredentialSql
+            ? ` AND credential_id <> ${opts.keepCredentialSql}`
             : '') +
         (opts.guard ? ` AND ${opts.guard}` : '') +
         `;`
@@ -171,16 +180,37 @@ function revokeSql(
  *   (`bound_entity_id` NULL).
  *
  * Both credential writes are gated on {@link isServiceAccountSql}.
+ *
+ * `credential: 'placeholder'` is the dry-run form: it renders
+ * `<credential_id>`/`<secret_hash>` *unquoted* under a "do not run" marker,
+ * so the printed SQL holds no real hash and, if run anyway, its credential
+ * statements are syntax errors and nothing is minted or revoked.
  */
 export function buildServiceSeedSql(args: {
     accountId: string;
     displayName: string;
     label: string;
-    credential: SeedCredential | null;
+    credential: SeedCredential | 'placeholder' | null;
 }): string[] {
     const accountId = parseServiceAccountId(args.accountId);
     const guard = isServiceAccountSql(accountId);
     const statements: string[] = [];
+    const placeholder = args.credential === 'placeholder';
+    const cred =
+        args.credential === null
+            ? null
+            : placeholder
+              ? { idSql: '<credential_id>', hashSql: '<secret_hash>' }
+              : {
+                    idSql: sqlString((args.credential as SeedCredential).credentialId),
+                    hashSql: sqlString((args.credential as SeedCredential).secretHash),
+                };
+
+    if (placeholder) {
+        statements.push(
+            `-- DRY RUN: <credential_id>/<secret_hash> are placeholders; do not run this SQL.`
+        );
+    }
 
     if (args.credential) {
         statements.push(
@@ -191,12 +221,11 @@ export function buildServiceSeedSql(args: {
         );
     }
 
-    if (args.credential) {
-        const { credentialId, secretHash } = args.credential;
+    if (cred) {
         statements.push(
             `INSERT INTO issued_credentials ` +
                 `(credential_id, secret_hash, account_id, label, bound_entity_id, time_created, time_expires) ` +
-                `SELECT ${sqlString(credentialId)}, ${sqlString(secretHash)}, ${sqlString(accountId)}, ` +
+                `SELECT ${cred.idSql}, ${cred.hashSql}, ${sqlString(accountId)}, ` +
                 `${sqlString(args.label)}, NULL, unixepoch(), NULL ` +
                 `WHERE ${guard};`
         );
@@ -205,7 +234,7 @@ export function buildServiceSeedSql(args: {
     statements.push(
         revokeSql(accountId, {
             guard,
-            keepCredentialId: args.credential?.credentialId,
+            keepCredentialSql: cred?.idSql,
         })
     );
 
@@ -234,7 +263,7 @@ export function buildOperatorSeedSql(args: {
     if (args.rotate) {
         statements.push(
             revokeSql(OPERATOR_ACCOUNT_ID, {
-                keepCredentialId: args.credential.credentialId,
+                keepCredentialSql: sqlString(args.credential.credentialId),
             })
         );
     }

@@ -15,15 +15,16 @@
  * nothing. The previous token stops working as soon as the SQL runs, so
  * update the service's secret right after rotating.
  *
- *   node bin/seed-service.ts --account a/hush                       # dry run: print SQL only
+ *   node bin/seed-service.ts --account a/hush                       # dry run: print placeholder SQL, no token
  *   node bin/seed-service.ts --account a/hush --execute --local     # local D1
  *   node bin/seed-service.ts --account a/hush --execute --remote    # prod D1 (mint or rotate)
  *   node bin/seed-service.ts --account a/hush --revoke --execute --remote
  *
  * Options: `--name <display name>` (default: the id's name part, used only
  * when the account is first created; warns if given for an existing one),
- * `--label <credential label>` (default `<name> service`). The id's name
- * part may not be 21 chars, the signup id format.
+ * `--label <credential label>` (default `<name> service`). A *new*
+ * account's name part may not be 21 chars, the signup id format; an
+ * existing one can still be rotated or revoked.
  *
  * Unlike signup (`CreateAccount`), this does not mint a personal
  * workspace: that lives in a Durable Object, which `wrangler d1 execute`
@@ -33,6 +34,7 @@
 
 import {
     buildServiceSeedSql,
+    checkNewServiceAccountId,
     classifyExistingAccount,
     ignoredNameWarning,
     mintBearerCredential,
@@ -119,6 +121,14 @@ async function main(): Promise<number> {
             console.error(c.red(`\n${accountId} does not exist; nothing to revoke.`));
             return 1;
         }
+        if (state === 'absent') {
+            try {
+                checkNewServiceAccountId(accountId);
+            } catch (err) {
+                console.error(c.red(`\n${(err as Error).message}; nothing written.`));
+                return 1;
+            }
+        }
         console.log(
             c.dim(state === 'absent' ? '  new account' : revokeOnly ? '  existing service account' : '  existing service account: rotating')
         );
@@ -126,8 +136,25 @@ async function main(): Promise<number> {
         if (warning) console.log(c.yellow(`  ${warning}`));
     }
 
-    const credential = revokeOnly ? null : await mintBearerCredential();
-    const statements = buildServiceSeedSql({ accountId, displayName, label, credential });
+    if (!target.execute && !revokeOnly) {
+        // A dry run doesn't look the account up, so it can't tell creation
+        // from rotation; say what --execute would do with this id.
+        try {
+            checkNewServiceAccountId(accountId);
+        } catch (err) {
+            console.log(c.yellow(`  note: ${(err as Error).message} (allowed only if it already exists)`));
+        }
+    }
+
+    // A dry run mints nothing: its SQL carries placeholders, never a real
+    // hash, so running it by hand can't replace or revoke a live token.
+    const credential = revokeOnly || !target.execute ? null : await mintBearerCredential();
+    const statements = buildServiceSeedSql({
+        accountId,
+        displayName,
+        label,
+        credential: !target.execute && !revokeOnly ? 'placeholder' : credential,
+    });
 
     console.log(c.dim('\n── SQL ──'));
     console.log(statements.join('\n').replace(/^/gm, '  '));
@@ -150,16 +177,13 @@ async function main(): Promise<number> {
         );
     }
 
-    if (!credential) return 0;
-
-    // A dry run stored nothing, so its token would never authenticate.
-    // Don't print something that looks like a working secret.
-    if (!target.execute) {
+    if (!target.execute && !revokeOnly) {
         console.log(
-            c.dim('\n  No token printed: a dry run mints nothing usable. The credential in the SQL above is throwaway.')
+            c.dim('\n  No token printed: a dry run mints nothing. The SQL above holds placeholders; do not run it.')
         );
         return 0;
     }
+    if (!credential) return 0;
 
     // The token is the secret: printed once, last.
     console.log(c.bold(`\n── ${accountId} token (store this secret now; it is not shown again) ──`));

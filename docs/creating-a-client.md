@@ -116,15 +116,18 @@ you only choose how the credential *arrives*.
   npm run seed-service -- --account a/hush --revoke --execute --remote   # revoke only
   ```
 
-  Without `--execute` it is a dry run: it prints the SQL and no token.
+  Without `--execute` it is a dry run: it prints the SQL with
+  `<credential_id>`/`<secret_hash>` placeholders (marked "do not run") and no
+  token.
   `--local` targets the local D1. The account has no email and no sign-in
   method, so nobody can sign in as it, delete it, or get it purged. It is
   never the operator (`a/djibb` is refused) and has no flags. The token has
   no expiry and no entity binding. Every run inserts the new token and then
   revokes the account's other live tokens, so update the service's secret
   right after rotating. It refuses an id that already belongs to a
-  non-service account, and a 21-char name (`a/` + 21 chars is the signup
-  id format). `--name` only names a new account; it warns and is ignored
+  non-service account, and creating one with a 21-char name (`a/` + 21
+  chars is the signup id format); an existing one can still be rotated or
+  revoked. `--name` only names a new account; it warns and is ignored
   for an existing one. Unlike signup, it mints
   no personal workspace (that lives in a Durable Object the D1 CLI can't
   reach, and a service files nothing under a workspace).
