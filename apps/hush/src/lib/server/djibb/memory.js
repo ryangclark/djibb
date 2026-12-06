@@ -37,6 +37,7 @@ import {
 	EDIT_ROLES,
 	OWNER_ROLES
 } from '@djibb/protocol/list/mutators/_shared';
+import { TEXT_LIMITS } from '@djibb/protocol/list';
 import {
 	GatewayError,
 	PushRefusedError,
@@ -67,14 +68,61 @@ const READ_ROLES = [
  * a mutator that threw (a missing parent). A `Refusal` is a permanent
  * refusal with djibb's reason code (`owner_protected`, `last_owner`,
  * `single_owner`, `corrupt_rules`), which djibb *does* report in the
- * `/push` refusals. Only `applied` is logged as `succeeded` (#163).
+ * `/push` refusals. A write whose text is over `TEXT_LIMITS` fails djibb's
+ * args parsing and is refused as `skipped`, also reported. Only `applied` is logged as `succeeded` (#163).
  *
- * @typedef {{ status: 'auth' | 'precondition', reason: string }} Refusal
+ * @typedef {{ status: 'auth' | 'precondition' | 'skipped', reason: string }} Refusal
  * @typedef {'applied' | 'auth' | 'stale' | 'gone' | 'invalid' | Refusal} MutationOutcome
  */
 
 /**
- * @param {'auth' | 'precondition'} status
+ * The first written `name`/`description` over djibb's `TEXT_LIMITS`, as an
+ * arg path, or `null`. Only the written values are capped: `expected`
+ * stays uncapped, as in djibb.
+ *
+ * @param {import('./gateway.js').Mutation} m
+ * @returns {string | null}
+ */
+function overTextLimit(m) {
+	const a = /** @type {Record<string, any>} */ (m.args);
+	/** @type {[string, unknown, number][]} */
+	const checks = [];
+	if (m.name === 'initList') {
+		checks.push(['name', a.name, TEXT_LIMITS.list.name]);
+		checks.push(['description', a.description, TEXT_LIMITS.list.description]);
+		(a.groups ?? []).forEach(
+			(/** @type {any} */ g, /** @type {number} */ i) => {
+				checks.push([`groups.${i}.name`, g.name, TEXT_LIMITS.group.name]);
+				checks.push([
+					`groups.${i}.description`,
+					g.description,
+					TEXT_LIMITS.group.description
+				]);
+			}
+		);
+	} else if (m.name === 'createListItem') {
+		checks.push(['item.name', a.item?.name, TEXT_LIMITS.item.name]);
+		checks.push([
+			'item.description',
+			a.item?.description,
+			TEXT_LIMITS.item.description
+		]);
+	} else if (m.name === 'setItemFields') {
+		checks.push(['fields.name', a.fields?.name, TEXT_LIMITS.item.name]);
+		checks.push([
+			'fields.description',
+			a.fields?.description,
+			TEXT_LIMITS.item.description
+		]);
+	}
+	for (const [path, value, limit] of checks) {
+		if (typeof value === 'string' && value.length > limit) return path;
+	}
+	return null;
+}
+
+/**
+ * @param {'auth' | 'precondition' | 'skipped'} status
  * @param {string} reason
  * @returns {Refusal}
  */
@@ -142,6 +190,12 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 	 */
 	function run(accountId, id, m) {
 		const a = /** @type {Record<string, any>} */ (m.args);
+		const tooLong = overTextLimit(m);
+		if (tooLong)
+			return refuse(
+				'skipped',
+				`args parse for "${m.name}": ${tooLong} is too long`
+			);
 		const e = entities.get(id);
 
 		if (m.name === 'initList') {

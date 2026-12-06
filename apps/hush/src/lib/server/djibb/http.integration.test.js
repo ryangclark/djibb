@@ -455,6 +455,32 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 		});
 	});
 
+	it("pins djibb's text cap: an over-long item is refused as a reported skip", async () => {
+		const entityId = await i.inbox(`a/${randomString(8)}`);
+		const section = await i.section(entityId, 'inbox');
+		await hush().createOwned(entityId, {
+			name: 'Inbox',
+			sections: [{ id: section, name: 'Inbox' }]
+		});
+		const err = await execute(hush(), [
+			{
+				type: 'ensureItem',
+				entityId,
+				item: {
+					id: await i.inboxCopy(`i/${randomString(21)}`),
+					parentId: section,
+					name: 'n'.repeat(1_001),
+					description: '',
+					referencesEntityId: null,
+					value: { target_value: 1, unit: '', value: 0 }
+				}
+			}
+		]).catch((e) => e);
+		expect(err.failure?.code).toBe('refused');
+		expect(err.failure?.cause?.refusals?.[0]?.status).toBe('skipped');
+		expect((await hush().readEntity(entityId))?.items).toEqual([]);
+	});
+
 	it('reports audit times in epoch milliseconds', async () => {
 		const id = await i.roster(`l/${randomString(21)}`);
 		const before = Date.now();

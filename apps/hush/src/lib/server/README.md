@@ -104,3 +104,9 @@ And from ADR 0006 and the 2026-12-05 design review:
       carries an account, a kind and a dedupe key, nothing else.
 - [ ] **Never read the keyring or the token from `$env` outside
       `service.js`.**
+- [ ] **Never log cookies or whole request headers** in a server route,
+      hook or error handler (from S1, #156). The app's `hush_token` cookie
+      holds the user's djibb token and is `Path=/`, so the browser sends it
+      with every request to the service's routes too, even though the
+      service reads only `Authorization`. Log named, non-secret fields; never
+      `request.headers`, `cookies.getAll()` or the raw `Cookie` header.

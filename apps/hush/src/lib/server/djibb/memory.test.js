@@ -135,6 +135,45 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		expect(members(world)?.['a/owner']).toEqual({ role: 'owner' });
 	});
 
+	it("refuses text over djibb's TEXT_LIMITS as a reported skip, writing nothing", async () => {
+		const { world, hush } = await withItem(
+			{ target_value: 1, unit: '', value: 0 },
+			'a'
+		);
+		const err = await hush
+			.apply(ID, [
+				{
+					name: 'setItemFields',
+					args: {
+						id: ITEM_ID,
+						fields: { description: 'x'.repeat(20_001) },
+						// expected stays uncapped, as in djibb.
+						expected: { description: 'a' }
+					}
+				}
+			])
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(PushRefusedError);
+		expect(err.refusals[0].status).toBe('skipped');
+		expect(err.refusals[0].reason).toMatch(/fields\.description is too long/);
+		expect((await hush.readEntity(ID))?.items[0].description).toBe('a');
+		// At the limit is fine.
+		await hush.apply(ID, [
+			{
+				name: 'setItemFields',
+				args: {
+					id: ITEM_ID,
+					fields: { description: 'x'.repeat(20_000) },
+					expected: { description: 'a' }
+				}
+			}
+		]);
+		expect((await hush.readEntity(ID))?.items[0].description).toHaveLength(
+			20_000
+		);
+		expect(world.outcomes.at(-1)?.outcome).toBe('applied');
+	});
+
 	it("reports djibb's permanent member refusals with their reason codes", async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
