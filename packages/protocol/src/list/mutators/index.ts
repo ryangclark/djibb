@@ -248,15 +248,31 @@ export function parseMutationEnvelope(
  *  - `gone`        — target row missing.
  *  - `unauthorized`— role gate denied.
  *  - `skipped`     — args parse failed or unknown mutator.
+ *  - `refused`     — the mutator returned a permanent refusal
+ *                    (`auth` | `precondition`) with a stable `reason`
+ *                    code. Unlike `stale`, retrying can't help.
  *
  * Successes (`applied`) don't flow over the outcome channel — only
- * failures (stale | gone | unauthorized). `skipped` is server-side
- * envelope-level diagnostic, not a per-mutation outcome.
+ * failures (stale | gone | unauthorized | refused). `skipped` is
+ * server-side envelope-level diagnostic, not a per-mutation outcome.
  */
 export type ExecuteResult =
-    | { ok: true; status: 'succeeded'; outcome: 'applied' | 'stale' | 'gone' }
+    | {
+          ok: true;
+          status: 'succeeded';
+          outcome: 'applied' | 'stale' | 'gone';
+      }
+    | {
+          ok: false;
+          status: 'refused';
+          outcome: 'auth' | 'precondition';
+          reason: string;
+      }
     | { ok: false; status: 'skipped'; reason: string }
     | { ok: false; status: 'unauthorized'; reason: string };
+
+/** Log tag for a mutator that wrote and then returned a no-op. */
+export const MUTATOR_CONTRACT_LOG_TAG = '[mutator-contract]';
 
 export function executeServerMutation(
     mutation: Mutation,
@@ -313,12 +329,20 @@ export function executeServerMutation(
     // Mutators that return undefined / void are implicitly 'applied'.
     // CAS-aware mutators return `{status: 'stale' | 'gone'}` to surface
     // a no-op result to the runtime's outcome channel.
-    const status =
-        outcome && typeof outcome === 'object' && 'status' in outcome
-            ? outcome.status
-            : 'applied';
+    if (!outcome || typeof outcome !== 'object' || !('status' in outcome)) {
+        return { ok: true, status: 'succeeded', outcome: 'applied' };
+    }
 
-    return { ok: true, status: 'succeeded', outcome: status };
+    // Permanent refusals carry a reason code; the DO skip-and-acks them.
+    if (outcome.status === 'auth' || outcome.status === 'precondition') {
+        return {
+            ok: false,
+            status: 'refused',
+            outcome: outcome.status,
+            reason: outcome.reason,
+        };
+    }
+    return { ok: true, status: 'succeeded', outcome: outcome.status };
 }
 
 /**

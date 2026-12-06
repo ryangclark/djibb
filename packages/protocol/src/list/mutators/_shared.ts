@@ -7,8 +7,17 @@ import type {
 } from 'replicache';
 
 import { AuthorizationRoleEnum } from '@djibb/protocol/auth/rules';
-import type { AuthorizationRole, AuthorizationRules } from '@djibb/protocol/auth/rules';
-import { UnexpectedError } from '@djibb/protocol/errors';
+import type {
+    AccountRole,
+    AuthorizationRole,
+    AuthorizationRules,
+} from '@djibb/protocol/auth/rules';
+import {
+    CoreErrorCode,
+    DjibbError,
+    FailedPreconditionError,
+    UnexpectedError,
+} from '@djibb/protocol/errors';
 import { DatelikeToDateSchema } from '@djibb/protocol/schema';
 import type { MutatorStore } from '@djibb/protocol/list/store';
 
@@ -164,11 +173,18 @@ export type ClientMutatorCtx = {
  *
  * The runtime's outcome channel (B.1, ADR 0006) maps these onto
  * `MutationOutcomeStatus` for the client's outcome listener (B.2).
+ *
+ * `stale` is the only retryable status: a caller re-reads and recomputes.
+ * A refusal that a re-read can never fix (role or state the caller can't
+ * change by retrying) returns `auth` or `precondition` with a stable
+ * `reason` code instead (#161). The DO skip-and-acks those and reports
+ * them as refusals; apps map the code to their own wording.
  */
 export type ServerMutatorOutcome =
     | undefined
     | void
-    | { status: 'stale' | 'gone' };
+    | { status: 'stale' | 'gone' }
+    | { status: 'auth' | 'precondition'; reason: string };
 
 export type ServerMutator<A> = (
     args: A,
@@ -379,9 +395,10 @@ export function countOwners(rules: AuthorizationRules): number {
 
 /**
  * Return the account ID currently holding `'owner'` in `rules`, or
- * `null` if the entity is ownerless. Throws when the invariant is
- * already violated — that state should be impossible because every
- * rules-writing path runs through `assertSingleOwner`.
+ * `null` if the entity is ownerless. Throws `CorruptRulesError` when
+ * the stored rules already violate the invariant — that state should be
+ * impossible because every rules-writing path runs through
+ * `assertSingleOwner`.
  */
 export function findOwnerAccountId(
     rules: AuthorizationRules
@@ -390,7 +407,7 @@ export function findOwnerAccountId(
     for (const [accountId, a] of Object.entries(rules.authorized_accounts)) {
         if (a.role !== 'owner') continue;
         if (owner !== null) {
-            throw new SingleOwnerInvariantError(
+            throw new CorruptRulesError(
                 `multiple owners on entity rules (at least "${owner}" and "${accountId}")`
             );
         }
@@ -502,6 +519,14 @@ export function relinquishOwnership(
     // Removing a non-owner member is the whole change.
     if (departing.role !== 'owner') return next;
 
+    // Another owner remains (rules that already had two owners): no
+    // succession. Promoting a successor would produce two owners again
+    // and the purge would be refused on every retry.
+    if (countOwners(next) >= 1) {
+        assertSingleOwner(next);
+        return next;
+    }
+
     const successor = pickSuccessorAccountId(next);
     if (successor) {
         next.authorized_accounts = {
@@ -522,15 +547,42 @@ export function relinquishOwnership(
 }
 
 /**
- * Thrown when a mutation would violate the single-owner invariant.
- * Inherits from `Error` rather than `DjibbError` (one of the catalog
- * codes in `workers/src/errors.ts`) so existing dispatch surfaces it
- * as an unhandled failure — the UI never offers a way to construct
- * invalid rules, so this firing is always a bug to fix in the caller.
+ * Thrown when a mutation's post-image would violate the single-owner
+ * invariant (`assertSingleOwner`).
+ *
+ * A `FailedPreconditionError` (412) subclass so the DO dispatch
+ * skip-and-acks it with a `precondition` refusal (reason code
+ * `single_owner`) instead of a 500. It used to extend plain `Error`,
+ * which `handleMutation` turned into an `UnexpectedError` 500 that
+ * Replicache retries forever, wedging every mutation queued behind it on
+ * that client (GH #162). The UI never offers a way to build invalid
+ * rules, so this firing still means a caller bug; it just no longer
+ * blocks the queue.
  */
-export class SingleOwnerInvariantError extends Error {
+export class SingleOwnerInvariantError extends FailedPreconditionError {}
+
+/**
+ * Thrown when the *stored* rules already break the single-owner
+ * invariant (`findOwnerAccountId` found two owners). That is server-side
+ * corruption, not something the client asked for, so it is kept apart
+ * from `SingleOwnerInvariantError`. The DO still skip-and-acks it (a 500
+ * would wedge the push queue) with reason `corrupt_rules`, and logs it
+ * with `console.error` naming the entity so it surfaces in logs.
+ */
+export class CorruptRulesError extends DjibbError {
     constructor(message: string) {
-        super(message);
-        this.name = 'SingleOwnerInvariantError';
+        super(message, CoreErrorCode.UnexpectedError, 500);
     }
+}
+
+/**
+ * The `expectedRole` precondition shared by `changeMemberRole` and
+ * `removeMember`. `undefined` means no check. Otherwise the target's
+ * current role must equal it exactly, with `null` meaning "not a member".
+ */
+export function expectedRoleHolds(
+    current: AccountRole | null,
+    expected: AccountRole | null | undefined
+): boolean {
+    return expected === undefined || current === expected;
 }
