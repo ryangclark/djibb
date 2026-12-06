@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ListGroupSchema } from '@djibb/protocol/list';
+import { ListGroupSchema, cappedText } from '@djibb/protocol/list';
 import { NotFoundError } from '@djibb/protocol/errors';
 import { EDIT_ROLES, toStoredValue } from './_shared';
 import type {
@@ -24,9 +24,19 @@ const FieldsSchema = z
     .partial()
     .strict();
 
+/**
+ * The values being *written* are length-capped (`TEXT_LIMITS`).
+ * `expected` stays uncapped so a CAS pre-check can still name text stored
+ * before the cap; an undo that would write such text back is refused.
+ */
+const WriteFieldsSchema = FieldsSchema.extend({
+    description: cappedText('group', 'description').optional(),
+    name: cappedText('group', 'name').optional(),
+});
+
 export const argsSchema = z.object({
     id: ListGroupSchema.shape.id,
-    fields: FieldsSchema,
+    fields: WriteFieldsSchema,
     /** CAS pre-check; see setItemFields for full notes. */
     expected: FieldsSchema.optional(),
 });

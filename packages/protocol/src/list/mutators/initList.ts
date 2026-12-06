@@ -10,6 +10,7 @@ import {
     ItemDescriptionSchema,
     ItemNameSchema,
     ListItemSchema,
+    cappedText,
     ListSchema,
     SlotEnum,
     TemplateSchema,
@@ -50,8 +51,12 @@ import type { ClientMutator, Inverse, ServerMutator } from './_shared';
  * unchanged, so ordinary callers (who send neither field) are unaffected.
  */
 
-const ChildGroupSchema = ListGroupSchema.extend({ version: z.number() });
-// Text is length-capped on write (`ITEM_TEXT_LIMITS`).
+// Text is length-capped on write (`TEXT_LIMITS`).
+const ChildGroupSchema = ListGroupSchema.extend({
+    name: cappedText('group', 'name'),
+    description: cappedText('group', 'description').optional(),
+    version: z.number(),
+});
 const ChildItemSchema = ListItemSchema.extend({
     name: ItemNameSchema,
     description: ItemDescriptionSchema.optional(),
@@ -63,8 +68,8 @@ export const argsSchema = z.object({
     workspaceId: ListSchema.shape.workspace_id,
 
     // --- optional content (Phase 2); absent => empty shell as before ---
-    name: z.string().max(200).optional(),
-    description: z.string().max(10_000).optional(),
+    name: cappedText('list', 'name').optional(),
+    description: cappedText('list', 'description').optional(),
     /** Top-level child order for the entity (group + loose-item ids). */
     childElementRefs: z.array(z.string()).optional(),
     /** Group rows to write in; each `parent_element_ref` is `listId`. */

@@ -35,9 +35,11 @@ const FieldsSchema = z
     .strict();
 
 /**
- * The values being *written* are length-capped (`ITEM_TEXT_LIMITS`);
- * `expected` stays uncapped so a CAS pre-check (e.g. an undo) can still
- * name a value stored before the cap existed.
+ * The values being *written* are length-capped (`TEXT_LIMITS`).
+ * `expected` stays uncapped so a CAS pre-check can still name text stored
+ * before the cap (e.g. a forward edit trimming it). Undo can't restore such
+ * text: the inverse writes it through `fields`, which is capped, so the
+ * client refuses it with `TextTooLongError` and the server would too.
  */
 const WriteFieldsSchema = FieldsSchema.extend({
     description: ItemDescriptionSchema.optional(),

@@ -49,6 +49,17 @@ import { asLocalList } from './durable_object';
 import { initListArgsSchema, mintFromBlankArgsSchema } from '@djibb/protocol/list/mutators/client';
 
 
+/**
+ * The only fields of an entity-creating first mutation that the worker's
+ * pre-init check reads. Content is left to the DO, which skip-and-acks bad
+ * content instead of answering a 400 that Replicache would retry forever.
+ */
+const ENVELOPE_PICK = { listId: true, accountId: true, workspaceId: true } as const;
+const INIT_ENVELOPE_SCHEMAS = {
+    initList: initListArgsSchema.pick(ENVELOPE_PICK),
+    mintFromBlank: mintFromBlankArgsSchema.pick(ENVELOPE_PICK),
+};
+
 type EntityType = 'list' | 'template' | 'workspace';
 
 /**
@@ -472,28 +483,27 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             // arrive for an id that doesn't exist yet. `initList` writes a
             // shell (optionally with content); `mintFromBlank` forks a
             // Blank Template into a brand-new List (homepage mint-on-engage,
-            // Phase 4a). Both carry the same envelope fields the ownership
-            // checks below read (`listId`/`accountId`/`workspaceId`), so the
-            // only per-mutator difference is which schema validates the args.
-            // mintFromBlank's content fidelity is verified separately by the
-            // DO preflight (`_handlePush`, ADR fork verify) — not here.
+            // Phase 4a). Both carry the envelope fields the ownership checks
+            // below read (`listId`/`accountId`/`workspaceId`), and only
+            // those are parsed here. Content (text limits, shapes) is the
+            // DO's to validate: it skip-and-acks bad content, where a 400
+            // from here would never be acked and Replicache would retry the
+            // push forever. mintFromBlank's content fidelity is verified by
+            // the DO preflight (`_handlePush`, ADR fork verify).
             const first = pushRequest.mutations[0];
             const initArgs = (() => {
-                if (first?.name === 'initList') {
-                    const p = initListArgsSchema.safeParse(first.args);
-                    if (!p.success) {
-                        throw new ValidationError('invalid initList args');
-                    }
-                    return p.data;
+                const schema =
+                    first?.name === 'initList'
+                        ? INIT_ENVELOPE_SCHEMAS.initList
+                        : first?.name === 'mintFromBlank'
+                          ? INIT_ENVELOPE_SCHEMAS.mintFromBlank
+                          : null;
+                if (!schema) throw new NotFoundError();
+                const p = schema.safeParse(first!.args);
+                if (!p.success) {
+                    throw new ValidationError(`invalid ${first!.name} args`);
                 }
-                if (first?.name === 'mintFromBlank') {
-                    const p = mintFromBlankArgsSchema.safeParse(first.args);
-                    if (!p.success) {
-                        throw new ValidationError('invalid mintFromBlank args');
-                    }
-                    return p.data;
-                }
-                throw new NotFoundError();
+                return p.data;
             })();
 
             if (initArgs.listId !== c.get('entity_id')) {
