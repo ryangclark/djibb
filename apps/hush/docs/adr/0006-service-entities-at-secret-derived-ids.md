@@ -18,7 +18,7 @@ The Hush service keeps no store of its own, yet must map each Wishlist to its Cl
 
 ## Reconcile is a planner plus an executor
 
-`reconcile(exchange)` only reads: from the Exchange List, roster and Claims entities it returns a list of steps (create at this id, set this role, write this pointer). A separate executor applies them, and every step is safe to repeat. Two concurrent reconciles produce the same plan, so the race needs no lock, and the planner is testable without djibb.
+`loadSnapshot(exchange)` does all the reading: the Exchange List, roster and Claims entities and their audit logs. The planner is pure over that snapshot and returns a list of steps (create at this id, add or remove this role, write this pointer or notice). A separate executor applies them, and every step is safe to repeat. Two reconciles over the same snapshot produce the same plan, so the planner is testable without djibb; the race needs no lock because the steps are deltas (see Amendment).
 
 ## Audit logs: no cursor in v1
 
@@ -40,3 +40,10 @@ The service does not remember how far it has read each audit log. Claims logs ar
 
 - The HMAC key is as long-lived as the service account's token (ADR 0002) and is stored beside it.
 - A djibb gap found here, a different account's `initList` landing in the window before the catalog knows an entity exists, is filed as GH #116, not a Hush blocker: derived ids keep Hush out of it.
+
+## Amendment (2026-12-05, design review)
+
+- **Role steps are deltas.** `ensureRole(entity, account, role)` and `ensureAbsent(entity, account)`, never a whole rule set. The executor reads the rules, applies the delta and calls `setListAuthRules` with `expected`; on a stale refusal it rereads and retries. `setListAuthRules` replaces the rule set whole and humans edit the same lists, so a whole-set write would clobber their changes.
+- **Same plan needs the same snapshot.** Two concurrent reconciles agree only if they read the same state. What makes a race safe is the delta steps plus the `expected` retry, not identical plans.
+- **The planner is pure; `loadSnapshot` reads.** The original "`reconcile(exchange)` only reads" meant the planner writes nothing; the reads all happen in `loadSnapshot`, which is also the only place that knows about re-reading audit logs.
+- **Notices are plan steps.** `ensureNotice(account, kind, dedupeKey)` writes at a derived item id, so a re-run never notifies twice. Notices carry no names, items or assignments.
