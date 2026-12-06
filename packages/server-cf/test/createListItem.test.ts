@@ -656,3 +656,215 @@ describe('createListItem structural append cap (submitter, GH #66)', () => {
         expect(await countLiveItems(stub)).toBe(1);
     });
 });
+
+/**
+ * The cap follows the default-role floor, not just the `submitter` role
+ * (GH #98 follow-up). A `checker`-default list lets any stranger append, so
+ * a floor checker is the same unbounded vector a submitter is. A NAMED
+ * checker (an explicit grant, e.g. a Hush giver on a Claims entity) is a
+ * member the owner chose, and stays uncapped like every other member.
+ */
+describe('createListItem append cap follows the default-role floor (GH #98)', () => {
+    async function atCeiling(name: string) {
+        const { listId, stub } = getListStub(name);
+        await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeInitListPush({
+                clientGroupID: `cg_${name}`,
+                clientID: `c_${name}`,
+                listId,
+            }),
+        });
+        await seedItemsToCeiling(stub, SUBMITTER_APPEND_CEILING);
+        return { listId, stub };
+    }
+
+    it('refuses an anonymous checker append on a checker-default list at the ceiling', async () => {
+        const { listId, stub } = await atCeiling('capfloorchk1');
+
+        const result = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'checker',
+            listId,
+            pushRequest: makeCreateListItemPush({
+                clientGroupID: 'cg_capfloorchk1_anon',
+                clientID: 'c_capfloorchk1_anon',
+                item: makeItem(listId, 'stranger flood'),
+                mutationId: 1,
+            }),
+        });
+
+        expect(result.error).toBeNull();
+        expect(result.data?.refusals).toEqual([
+            expect.objectContaining({
+                status: 'precondition',
+                reason: 'append_limit',
+            }),
+        ]);
+        expect(await countLiveItems(stub)).toBe(SUBMITTER_APPEND_CEILING);
+    });
+
+    it('refuses a signed-in stranger who only holds the checker floor', async () => {
+        const { listId, stub } = await atCeiling('capfloorchk2');
+        const strangerId = `${IdTypes.account}/stranger_capfloor_aa`;
+
+        const result = await stub.handlePush({
+            authorizedAccounts: [{ id: strangerId } as any],
+            authorizedRole: 'checker',
+            roleFromDefaultFloor: true,
+            listId,
+            pushRequest: makeCreateListItemPush({
+                clientGroupID: 'cg_capfloorchk2_s',
+                clientID: 'c_capfloorchk2_s',
+                item: makeItem(listId, 'stranger flood'),
+                mutationId: 1,
+            }),
+        });
+
+        expect(result.error).toBeNull();
+        expect(result.data?.refusals).toEqual([
+            expect.objectContaining({ reason: 'append_limit' }),
+        ]);
+        expect(await countLiveItems(stub)).toBe(SUBMITTER_APPEND_CEILING);
+    });
+
+    it('still admits a named (explicitly granted) checker at the ceiling', async () => {
+        const { listId, stub } = await atCeiling('capfloorchk3');
+        const giverId = `${IdTypes.account}/giver_capfloor_aaaaa`;
+
+        const result = await stub.handlePush({
+            authorizedAccounts: [{ id: giverId } as any],
+            authorizedRole: 'checker',
+            roleFromDefaultFloor: false,
+            listId,
+            pushRequest: makeCreateListItemPush({
+                clientGroupID: 'cg_capfloorchk3_g',
+                clientID: 'c_capfloorchk3_g',
+                item: makeItem(listId, 'a claim'),
+                mutationId: 1,
+            }),
+        });
+
+        expect(result.error).toBeNull();
+        expect(result.data?.refusals).toEqual([]);
+        expect(await countLiveItems(stub)).toBe(SUBMITTER_APPEND_CEILING + 1);
+    });
+});
+
+/**
+ * `createListItem` on an id that already exists (GH #98 follow-up). The
+ * insert is `INSERT OR IGNORE`, so the row is untouched, but the child-ref
+ * append used to run anyway: a different `parent_element_ref` listed the
+ * existing item under a second parent (a reparent / duplicate in the tree).
+ * A repeated create must be a quiet no-op instead: Hush's idempotent
+ * derived-id writes rely on a re-run creating nothing and reporting nothing.
+ */
+describe('createListItem on an existing id (GH #98 follow-up)', () => {
+    async function withGroup(name: string) {
+        const { listId, stub } = getListStub(name);
+        const cg = `cg_${name}`;
+        await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeInitListPush({
+                clientGroupID: cg,
+                clientID: `c_${name}`,
+                listId,
+            }),
+        });
+        const groupId = newId('group');
+        await runInDurableObject(stub, async (_i, state) => {
+            state.storage.sql.exec(
+                `INSERT INTO list_elements (id, name, type, version, parent_element_ref, child_element_refs)
+                 VALUES (?, 'a group', 'group', 1, ?, '[]');`,
+                groupId,
+                listId
+            );
+        });
+        const item = makeItem(listId, 'original');
+        const created = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeCreateListItemPush({
+                clientGroupID: cg,
+                clientID: `c_${name}`,
+                item,
+                mutationId: 2,
+            }),
+        });
+        expect(created.error).toBeNull();
+
+        const refsOf = (id: string) =>
+            runInDurableObject(stub, async (_i, state) => {
+                const row = state.storage.sql
+                    .exec(
+                        `SELECT child_element_refs FROM list_elements WHERE id = ?;`,
+                        id
+                    )
+                    .one() as { child_element_refs: string | null };
+                return JSON.parse(row.child_element_refs ?? '[]') as string[];
+            });
+        const itemRow = () =>
+            runInDurableObject(
+                stub,
+                async (_i, state) =>
+                    state.storage.sql
+                        .exec(
+                            `SELECT name, parent_element_ref FROM list_elements WHERE id = ?;`,
+                            item.id
+                        )
+                        .one() as { name: string; parent_element_ref: string }
+            );
+        return { listId, stub, cg, name, groupId, item, refsOf, itemRow };
+    }
+
+    it('does not reparent or duplicate the item when the create names a different parent', async () => {
+        const { listId, stub, cg, name, groupId, item, refsOf, itemRow } =
+            await withGroup('dupcreate1');
+
+        const result = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeCreateListItemPush({
+                clientGroupID: cg,
+                clientID: `c_${name}`,
+                item: { ...item, name: 'hijack', parent_element_ref: groupId },
+                mutationId: 3,
+            }),
+        });
+
+        expect(result.error).toBeNull();
+        expect(await refsOf(groupId)).toEqual([]);
+        expect(await refsOf(listId)).toEqual([item.id]);
+        expect(await itemRow()).toEqual({
+            name: 'original',
+            parent_element_ref: listId,
+        });
+    });
+
+    it('stays a quiet no-op for a same-parent repeat (no refusal, nothing appended)', async () => {
+        const { listId, stub, cg, name, item, refsOf } =
+            await withGroup('dupcreate2');
+
+        const result = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeCreateListItemPush({
+                clientGroupID: cg,
+                clientID: `c_${name}`,
+                item,
+                mutationId: 3,
+            }),
+        });
+
+        expect(result.error).toBeNull();
+        expect(result.data?.refusals).toEqual([]);
+        expect(await refsOf(listId)).toEqual([item.id]);
+    });
+});

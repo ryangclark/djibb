@@ -23,6 +23,10 @@
  * @property {(() => void) | null} action  null = informational only
  *                                          (cheatsheet shows it but
  *                                          palette skips it)
+ * @property {'canEdit' | 'canCheck' | 'canAppend'} [requires]
+ *   The capability the binding's verb needs (GH #98 follow-up). A binding
+ *   the session's role can't use is left out, so the palette and
+ *   cheatsheet never offer a command the server would refuse.
  *
  * @typedef {object} RegistryDeps
  * @property {() => void} openCheatsheet
@@ -32,6 +36,9 @@
  * @property {() => void} navigateToShare
  * @property {() => void} undo
  * @property {() => void} redo
+ * @property {import('@djibb/client/permissions').EntityCapabilities} [capabilities]
+ *   What the session's role may do. Omitted = everything (role unknown,
+ *   or a caller that doesn't gate).
  */
 
 /**
@@ -39,6 +46,15 @@
  * @returns {Binding[]}
  */
 export function buildKeymapRegistry(deps) {
+    const can = deps.capabilities;
+    return allBindings(deps).filter((b) => !b.requires || !can || can[b.requires]);
+}
+
+/**
+ * @param {RegistryDeps} deps
+ * @returns {Binding[]}
+ */
+function allBindings(deps) {
     return [
         // Navigation
         { keyDisplay: 'j / ↓', label: 'Cursor down', category: 'Navigation', action: null },
@@ -50,16 +66,16 @@ export function buildKeymapRegistry(deps) {
         { keyDisplay: 'Esc', label: 'Cascade: panel → selection → blur', category: 'Navigation', action: null },
 
         // Item verbs
-        { keyDisplay: 'Space', label: 'Toggle value (min ↔ target)', category: 'Item', action: null },
-        { keyDisplay: '+', label: 'Step value up', category: 'Item', action: null },
-        { keyDisplay: '−', label: 'Step value down', category: 'Item', action: null },
-        { keyDisplay: '⌘⌫', label: 'Archive (undo restores)', category: 'Item', action: null },
-        { keyDisplay: '⌘↑ / ⌘↓', label: 'Reorder within parent', category: 'Item', action: null },
-        { keyDisplay: 'Enter', label: 'Open edit panel', category: 'Item', action: null },
+        { keyDisplay: 'Space', label: 'Toggle value (min ↔ target)', category: 'Item', action: null, requires: 'canCheck' },
+        { keyDisplay: '+', label: 'Step value up', category: 'Item', action: null, requires: 'canCheck' },
+        { keyDisplay: '−', label: 'Step value down', category: 'Item', action: null, requires: 'canCheck' },
+        { keyDisplay: '⌘⌫', label: 'Archive (undo restores)', category: 'Item', action: null, requires: 'canEdit' },
+        { keyDisplay: '⌘↑ / ⌘↓', label: 'Reorder within parent', category: 'Item', action: null, requires: 'canEdit' },
+        { keyDisplay: 'Enter', label: 'Open edit panel', category: 'Item', action: null, requires: 'canEdit' },
 
         // Group verbs
         { keyDisplay: 'Space', label: 'Toggle collapse', category: 'Group', action: null },
-        { keyDisplay: '⇧Space', label: 'Check all items in group', category: 'Group', action: null },
+        { keyDisplay: '⇧Space', label: 'Check all items in group', category: 'Group', action: null, requires: 'canEdit' },
 
         // Selection
         { keyDisplay: 'x', label: 'Toggle selection', category: 'Selection', action: null },
@@ -67,7 +83,7 @@ export function buildKeymapRegistry(deps) {
         { keyDisplay: '⌘A', label: 'Select at depth (twice: all)', category: 'Selection', action: null },
 
         // Creation
-        { keyDisplay: 'n', label: 'New item (inline)', category: 'Creation', action: null },
+        { keyDisplay: 'n', label: 'New item (inline)', category: 'Creation', action: null, requires: 'canAppend' },
 
         // List-level (callable from palette)
         {
@@ -75,7 +91,8 @@ export function buildKeymapRegistry(deps) {
             label: 'Archive list',
             category: 'List',
             description: 'Soft-deletes the entire list. Undo restores.',
-            action: deps.archiveList
+            action: deps.archiveList,
+            requires: 'canEdit'
         },
         {
             keyDisplay: '⌘⇧S',

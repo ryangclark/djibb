@@ -276,7 +276,10 @@ export const MUTATOR_CONTRACT_LOG_TAG = '[mutator-contract]';
 
 export function executeServerMutation(
     mutation: Mutation,
-    ctxBase: Pick<ServerMutatorCtx, 'store' | 'role' | 'nextVersion' | 'isOperator'>
+    ctxBase: Pick<
+        ServerMutatorCtx,
+        'store' | 'role' | 'nextVersion' | 'isOperator' | 'roleFromDefaultFloor'
+    >
 ): ExecuteResult {
     const { envelope, rawBody } = mutation;
     const entry = (Mutations as Record<string, (typeof Mutations)[MutationName]>)[

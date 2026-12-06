@@ -30,6 +30,15 @@ class SessionState {
 	currentWorkspaceSlug = $state('');
 	/** @type {import('$lib/api/workspace').WorkspaceWithMembership[]} */
 	workspaces = $state([]);
+	/**
+	 * True once `workspaces` is a complete, successfully fetched answer
+	 * for every session account. False before the first load and after
+	 * any account's fetch fails (that account's memberships would
+	 * otherwise read as "none"). A revalidation in flight keeps the last
+	 * known answer. Role-aware UI treats false as "role unknown" and shows
+	 * every control (GH #98 follow-up).
+	 */
+	workspacesKnown = $state(false);
 	error = $state();
 	status = $state(STATUSES.idle);
 	/**
@@ -70,6 +79,7 @@ class SessionState {
 			if (err instanceof DjibbHttpError && err.status === 401) {
 				this.accounts = [];
 				this.workspaces = [];
+				this.workspacesKnown = true;
 				this.error = undefined;
 				this.status = STATUSES.idle;
 				this.hasLoaded = true;
@@ -78,6 +88,7 @@ class SessionState {
 			this.error = err;
 			this.accounts = [];
 			this.workspaces = [];
+			this.workspacesKnown = false;
 		}
 
 		this.status = STATUSES.idle;
@@ -87,12 +98,20 @@ class SessionState {
 	async refreshWorkspaces() {
 		if (!this.accounts.length) {
 			this.workspaces = [];
+			this.workspacesKnown = true;
 			return;
 		}
+		let failed = false;
 		const results = await Promise.all(
-			this.accounts.map((a) => fetchWorkspacesForAccount(a.id).catch(() => []))
+			this.accounts.map((a) =>
+				fetchWorkspacesForAccount(a.id).catch(() => {
+					failed = true;
+					return [];
+				})
+			)
 		);
 		this.workspaces = results.flat();
+		this.workspacesKnown = !failed;
 
 		// Restore previously selected workspace if still valid; otherwise
 		// default to the first workspace's slug.

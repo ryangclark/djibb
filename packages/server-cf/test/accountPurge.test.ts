@@ -55,7 +55,7 @@ function rules(
 }
 
 describe('pickSuccessorAccountId', () => {
-    it('prefers admin over editor over checker', () => {
+    it('prefers admin over editor', () => {
         expect(
             pickSuccessorAccountId(
                 rules({ ed: 'editor', ad: 'admin', ck: 'checker' }),
@@ -64,6 +64,12 @@ describe('pickSuccessorAccountId', () => {
         expect(
             pickSuccessorAccountId(rules({ ed: 'editor', ck: 'checker' })),
         ).toBe('ed');
+    });
+
+    it('never picks a checker: it can only check off and append (GH #98)', () => {
+        expect(
+            pickSuccessorAccountId(rules({ ck: 'checker', v: 'viewer' })),
+        ).toBeNull();
     });
 
     it('breaks a seniority tie on the lowest account id (deterministic)', () => {
@@ -91,6 +97,16 @@ describe('relinquishOwnership', () => {
         expect(out.authorized_accounts.owner).toBeUndefined();
         expect(out.authorized_accounts.ad?.role).toBe('owner');
         expect(out.authorized_accounts.ed?.role).toBe('editor');
+    });
+
+    it('orphans to ownerless when only checkers remain (Hush givers never become owner)', () => {
+        const out = relinquishOwnership(
+            rules({ owner: 'owner', giver1: 'checker', giver2: 'checker' }),
+            'owner',
+        );
+        expect(out.default_role).toBe('ownerless');
+        expect(out.authorized_accounts.giver1?.role).toBe('checker');
+        expect(out.authorized_accounts.giver2?.role).toBe('checker');
     });
 
     it('orphans to ownerless when no eligible member remains', () => {

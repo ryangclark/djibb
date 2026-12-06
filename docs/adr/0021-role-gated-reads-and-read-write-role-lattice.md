@@ -143,3 +143,9 @@ only change counts.
   audit log (Hush ADR 0003).
 - A created row's text is whatever the checker sends; there is no field-level
   restriction on `createListItem`.
+- Follow-ups: `checker` is not an ownership successor (an owner's account
+  purge orphans an entity whose survivors are checkers, as with viewers);
+  the append ceiling applies to any narrowed writer at the default-role
+  floor (`checker` or `submitter`), not to a named checker; and a push
+  that presented no credential and is denied by a `checker`/`submitter`
+  floor is acked, not thrown (ADR 0020 amendment).

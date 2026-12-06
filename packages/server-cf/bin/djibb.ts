@@ -541,8 +541,9 @@ function resolveBaseOrigin(
  *
  * **No operator token.** The Contributed List is `default_role:
  * 'submitter'` (append-only): an anonymous caller resolves to `submitter`
- * and so may `createListItem` (the one mutator widened to `APPEND_ROLES`)
- * but nothing else. So `contribute` only ever *appends* to an
+ * and so may `createListItem` (gated on `APPEND_ROLES`) but nothing else:
+ * no other mutator's gate admits `submitter` (`EDIT_ROLES` doesn't, and
+ * `CHECK_ROLES` adds only `checker`). So `contribute` only ever *appends* to an
  * already-bootstrapped List — the operator runs `djibb promote` once to
  * create it.
  *

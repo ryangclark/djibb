@@ -15,6 +15,7 @@
 	import { fetchOwnedEntities } from '$lib/entities.js';
 	import { getSessionState } from '$lib/session.svelte.js';
 	import { renderInlineMarkdown } from '@djibb/client/inlineMarkdown';
+	import { entityCapabilities, resolveEntityRole } from '@djibb/client/permissions';
 	import { createListViewVerbs } from '$lib/keymap/listViewVerbs.svelte.js';
 	import { buildKeymapRegistry } from '$lib/keymap/registry.js';
 	import { goto } from '$app/navigation';
@@ -79,6 +80,38 @@
 	});
 
 	const sessionState = getSessionState();
+
+	/**
+	 * What this session's role may do here (GH #98 follow-up). The same
+	 * ladder the server resolves (grant, then workspace membership, then
+	 * the entity's `default_role`), read against the protocol's role sets.
+	 * Gates the controls only; the server's role gate is still the
+	 * boundary. A checker sees check-off and Add Item, and no edit,
+	 * archive, reorder or link controls.
+	 */
+	//
+	// While the session is still loading (or its fetch failed), or the
+	// role hinges on workspace memberships that haven't loaded, the role
+	// is unknown and every control shows, as before roles were mirrored.
+	let can = $derived(
+		entityCapabilities(
+			resolveEntityRole({
+				rules: list.authorization_rules,
+				workspaceId: list.workspace_id ?? null,
+				accountIds:
+					sessionState.hasLoaded && !sessionState.error
+						? sessionState.accounts.map((a) => a.id)
+						: null,
+				memberships: sessionState.workspacesKnown
+					? sessionState.workspaces.map((w) => ({
+							accountId: w.membership.account_id,
+							workspaceId: w.workspace.id,
+							role: w.membership.role
+						}))
+					: null
+			})
+		)
+	);
 
 	let show_quick_add_item_form = $state(false);
 	let editing_name = $state(false);
@@ -197,6 +230,7 @@
 	let show_palette = $state(false);
 
 	async function archiveCurrentList() {
+		if (!can.canEdit) return;
 		await mutateWithUndo.archiveList({ listId: list.id });
 	}
 
@@ -224,7 +258,8 @@
 			archiveList: () => void archiveCurrentList(),
 			navigateToShare,
 			undo: () => void undoRuntime.undo(),
-			redo: () => void undoRuntime.redo()
+			redo: () => void undoRuntime.redo(),
+			capabilities: can
 		})
 	);
 
@@ -285,7 +320,8 @@
 		},
 		onOpenCheatsheet: () => {
 			show_cheatsheet = true;
-		}
+		},
+		getCapabilities: () => can
 	});
 
 	// Element under edit (null when panel is closed).
@@ -301,6 +337,7 @@
 	});
 
 	function startEditName() {
+		if (!can.canEdit) return;
 		name_draft = list.name ?? '';
 		editing_name = true;
 		tick().then(() => edit_name_input?.select());
@@ -369,6 +406,8 @@
 			console.error('`handleCheckboxInput()` mutators not ready');
 			return;
 		}
+
+		if (!can.canCheck) return;
 
 		mutators.setItemQuantity({
 			itemId: elem_id,
@@ -486,17 +525,17 @@
 				     built-in keyboard activation (Enter/Space) and correct
 				     semantics, so no a11y role override is needed. -->
 				<h2 class="text-2xl">
-					<button
-						type="button"
-						class="cursor-text border-0 bg-transparent p-0 text-left text-inherit"
-						onclick={startEditName}
-					>
-						{#if list.name}
-							{list.name}
-						{:else}
-							<span class="italic text-slate-500">Untitled List</span>
-						{/if}
-					</button>
+					{#if can.canEdit}
+						<button
+							type="button"
+							class="cursor-text border-0 bg-transparent p-0 text-left text-inherit"
+							onclick={startEditName}
+						>
+							{@render list_name()}
+						</button>
+					{:else}
+						{@render list_name()}
+					{/if}
 				</h2>
 			{/if}
 		</header>
@@ -525,7 +564,9 @@
 			{@render empty_list()}
 		{/each}
 
-		{#if show_quick_add_item_form}
+		{#if !can.canAppend}
+			<!-- Below the append floor (viewer): no Add Item. -->
+		{:else if show_quick_add_item_form}
 			{@render quick_add_list_item()}
 		{:else}
 			<button
@@ -543,7 +584,7 @@
 		{/if}
 	</article>
 
-	{#if editing_elem}
+	{#if editing_elem && can.canEdit}
 		<EditPanel
 			elem={editing_elem}
 			{mutateWithUndo}
@@ -596,6 +637,14 @@
 			}}
 		/>
 	</form>
+{/snippet}
+
+{#snippet list_name()}
+	{#if list.name}
+		{list.name}
+	{:else}
+		<span class="italic text-slate-500">Untitled List</span>
+	{/if}
 {/snippet}
 
 {#snippet empty_list()}
@@ -689,6 +738,7 @@
 				name={elem.name}
 				type="checkbox"
 				checked={elem.value.value === elem.value.target_value}
+				disabled={!can.canCheck}
 			/>
 			<!-- Display-only inline markdown (GH #4); stored name is unchanged. -->
 			<span>{@html renderInlineMarkdown(elem.name)}</span>
@@ -709,17 +759,19 @@
 			</a>
 		{/if}
 
-		<button
-			class="ml-auto cursor-pointer text-slate-500 hover:text-slate-800 p-1"
-			onclick={() => openPicker(elem.id)}
-			title="Link to another list or template"
-			aria-label="Link to another list or template"
-		>
-			<IconLink size={16} stroke={1.5} />
-		</button>
+		{#if can.canEdit}
+			<button
+				class="ml-auto cursor-pointer text-slate-500 hover:text-slate-800 p-1"
+				onclick={() => openPicker(elem.id)}
+				title="Link to another list or template"
+				aria-label="Link to another list or template"
+			>
+				<IconLink size={16} stroke={1.5} />
+			</button>
+		{/if}
 	</div>
 
-	{#if picker_open_for === elem.id}
+	{#if picker_open_for === elem.id && can.canEdit}
 		{@render reference_picker(elem)}
 	{/if}
 {/snippet}

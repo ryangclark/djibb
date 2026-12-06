@@ -118,6 +118,12 @@ export async function resolveRequestRole(
  * - `null` when that is ambiguous: several accounts tie at the winning
  *   level, or every account sits at the default floor (the role then
  *   doesn't depend on any account). Also `null` for anonymous.
+ *
+ * `fromDefaultFloor` says whether the role is the entity's `default_role`
+ * rather than a grant (explicit or workspace): true for anonymous, and for
+ * an acting account the entity doesn't name. A grant that happens to equal
+ * the floor is still a grant. The DO caps floor appenders on it (GH #98
+ * follow-up); like `accountId`, it never widens what a mutation may do.
  */
 export async function resolveRequestActor(
     deps: RoleResolutionDeps,
@@ -127,26 +133,32 @@ export async function resolveRequestActor(
         rules: AuthorizationRules;
         workspaceId: string | null;
     },
-): Promise<{ role: AuthorizationRole; accountId: string | null }> {
+): Promise<{
+    role: AuthorizationRole;
+    accountId: string | null;
+    fromDefaultFloor: boolean;
+}> {
     const { rules, workspaceId } = input;
     const accounts = principalAccounts(input.principal);
-
-    async function ladder(accountId: string): Promise<AuthorizationRole> {
-        const hasExplicit = rules.authorized_accounts[accountId] != null;
-        const workspaceRole =
-            !hasExplicit && workspaceId
-                ? await deps.getMembershipRole(accountId, workspaceId)
-                : null;
-        return resolveRole({ account_id: accountId }, rules, workspaceRole);
-    }
 
     const activeAccount = input.activeAccountId
         ? accounts.find(a => a.id === input.activeAccountId) ?? null
         : null;
     if (activeAccount) {
+        const hasExplicit =
+            rules.authorized_accounts[activeAccount.id] != null;
+        const workspaceRole =
+            !hasExplicit && workspaceId
+                ? await deps.getMembershipRole(activeAccount.id, workspaceId)
+                : null;
         return {
-            role: await ladder(activeAccount.id),
+            role: resolveRole(
+                { account_id: activeAccount.id },
+                rules,
+                workspaceRole,
+            ),
             accountId: activeAccount.id,
+            fromDefaultFloor: !hasExplicit && !workspaceRole,
         };
     }
 
@@ -185,10 +197,15 @@ export async function resolveRequestActor(
             return {
                 role: first.role,
                 accountId: level.length === 1 ? first.accountId : null,
+                fromDefaultFloor: false,
             };
         }
     }
-    return { role: resolveRole(null, rules, null), accountId: sole };
+    return {
+        role: resolveRole(null, rules, null),
+        accountId: sole,
+        fromDefaultFloor: true,
+    };
 }
 
 /**
