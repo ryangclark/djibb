@@ -159,10 +159,8 @@ export function toStepError(step, err) {
  *   executor's own guard should have stopped it first.
  * - `last_owner` (`precondition`): demoting or removing the only owner.
  * - `single_owner` (`precondition`): the write would make two owners.
- * - `corrupt_rules` (`precondition`): the stored rules already have two
- *   owners. Server-side corruption, an alert.
- * - `not_member` (`precondition`): removing a non-member. `ensureAbsent`
- *   treats it as done; anywhere else it is `refused`.
+ * - `corrupt_rules` (`precondition`): the stored rules have two owners and
+ *   the write would leave them so. Server-side corruption, an alert.
  *
  * @type {Record<string, StepErrorCode>}
  */
@@ -170,8 +168,7 @@ const REFUSAL_REASONS = {
 	owner_protected: 'guard',
 	last_owner: 'guard',
 	single_owner: 'guard',
-	corrupt_rules: 'corrupt',
-	not_member: 'refused'
+	corrupt_rules: 'corrupt'
 };
 
 /** @param {unknown} err */
@@ -533,29 +530,10 @@ async function applyMemberDelta(gateway, step, maxAttempts, resolve) {
 			await gateway.apply(step.entityId, [write.mutation]);
 		} catch (err) {
 			if (isStale(err)) continue;
-			// `not_member` means the member is already gone: what
-			// `ensureAbsent` wants. The executor reads first and sends
-			// `expectedRole: current` (never null for a remove), and djibb
-			// checks `expectedRole` before membership, so a concurrent
-			// removal comes back as a silent `stale` instead; this is only
-			// reachable if that order ever changes.
-			if (step.type === 'ensureAbsent' && refusalReason(err) === 'not_member') {
-				return 'unchanged';
-			}
-			// Every other refusal is permanent (djibb #164): never retried.
+			// Every refusal is permanent (djibb #164): never retried.
 			throw err;
 		}
 	}
-}
-
-/**
- * The reason code of a push refusal, if there is one.
- *
- * @param {unknown} err
- * @returns {string | undefined}
- */
-function refusalReason(err) {
-	return err instanceof PushRefusedError ? err.refusals[0]?.reason : undefined;
 }
 
 /**

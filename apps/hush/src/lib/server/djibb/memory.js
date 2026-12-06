@@ -66,8 +66,8 @@ const READ_ROLES = [
  * ran (the last two writing nothing); `auth` is the role gate; `invalid` is
  * a mutator that threw (a missing parent). A `Refusal` is a permanent
  * refusal with djibb's reason code (`owner_protected`, `last_owner`,
- * `not_member`, `single_owner`, `corrupt_rules`), which djibb *does*
- * report in the `/push` refusals.
+ * `single_owner`, `corrupt_rules`), which djibb *does* report in the
+ * `/push` refusals. Only `applied` is logged as `succeeded` (#163).
  *
  * @typedef {{ status: 'auth' | 'precondition', reason: string }} Refusal
  * @typedef {'applied' | 'auth' | 'stale' | 'gone' | 'invalid' | Refusal} MutationOutcome
@@ -190,8 +190,6 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 			case 'changeMemberRole': {
 				if (!OWNER_ROLES.includes(role)) return 'auth';
 				const rules = e.rules;
-				if (ownerCount(rules) > 1)
-					return refuse('precondition', 'corrupt_rules');
 				const target =
 					rules.authorized_accounts[a.targetAccountId]?.role ?? null;
 				if (a.expectedRole !== undefined && target !== a.expectedRole)
@@ -228,8 +226,16 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 							? /** @type {const} */ ('user')
 							: rules.set_by
 				};
-				if (ownerCount(updated) > 1)
+				// Stored rules with two owners are corruption: a change that
+				// repairs them is applied; one that leaves them corrupt is
+				// `corrupt_rules`, kept apart from a client-caused
+				// `single_owner`.
+				if (ownerCount(updated) > 1 && ownerCount(rules) > 1) {
+					return refuse('precondition', 'corrupt_rules');
+				}
+				if (ownerCount(updated) > 1) {
 					return refuse('precondition', 'single_owner');
+				}
 				e.rules = updated;
 				return 'applied';
 			}
@@ -240,7 +246,10 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 					rules.authorized_accounts[a.targetAccountId]?.role ?? null;
 				if (a.expectedRole !== undefined && target !== a.expectedRole)
 					return 'stale';
-				if (target === null) return refuse('precondition', 'not_member');
+				// Removing a non-member (no expectedRole, or null) is a quiet
+				// idempotent success; `expectedRole: <role>` on a non-member
+				// was already `stale` above.
+				if (target === null) return 'applied';
 				if (target === 'owner' && role !== 'owner')
 					return refuse('auth', 'owner_protected');
 				if (target === 'owner' && ownerCount(rules) <= 1) {
@@ -425,13 +434,10 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 						accountId,
 						credentialId: null,
 						name: m.name,
-						// As djibb logs it: a CAS miss is still a "succeeded" mutator.
-						status:
-							outcome === 'auth' ||
-							outcome === 'invalid' ||
-							typeof outcome === 'object'
-								? 'skipped'
-								: 'succeeded',
+						// As djibb logs it (#163): only an applied mutation
+						// (idempotent no-ops included) is `succeeded`; a stale
+						// or gone no-op, a refusal or a throw is `skipped`.
+						status: outcome === 'applied' ? 'succeeded' : 'skipped',
 						args: structuredClone(m.args),
 						timeServer: Date.now()
 					});

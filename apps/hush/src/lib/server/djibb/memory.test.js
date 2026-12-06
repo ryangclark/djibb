@@ -90,6 +90,8 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		await hush.apply(ID, [change('a/x', 'editor', null)]);
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
 		expect(members(world)?.['a/x']).toEqual({ role: 'viewer' });
+		// A stale no-op is logged as skipped, not succeeded (#163).
+		expect(world.entities.get(ID)?.audit.at(-1)?.status).toBe('skipped');
 		await hush.apply(ID, [change('a/x', 'editor', 'viewer')]);
 		expect(members(world)?.['a/x']).toEqual({ role: 'editor' });
 	});
@@ -103,17 +105,15 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
 		await hush.apply(ID, [remove('a/x', 'checker')]);
 		expect(members(world)?.['a/x']).toBeUndefined();
-		// A non-member with a matching expectedRole (null) is a permanent,
-		// reported refusal (#164), not stale.
-		const err = await hush.apply(ID, [remove('a/x', null)]).catch((e) => e);
-		expect(err).toBeInstanceOf(PushRefusedError);
-		expect(err.refusals).toEqual([
-			{ mutationId: 1, status: 'precondition', reason: 'not_member' }
-		]);
-		// Expecting a role the member no longer has is stale, and silent:
-		// djibb checks expectedRole before membership.
+		// Removing a non-member with expectedRole null is a quiet idempotent
+		// success (#164), logged as succeeded.
+		await hush.apply(ID, [remove('a/x', null)]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('applied');
+		expect(world.entities.get(ID)?.audit.at(-1)?.status).toBe('succeeded');
+		// Expecting a role from a non-member is stale, silent, and skipped.
 		await hush.apply(ID, [remove('a/x', 'checker')]);
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+		expect(world.entities.get(ID)?.audit.at(-1)?.status).toBe('skipped');
 	});
 
 	it("never lets an admin touch the owner's row", async () => {
@@ -160,7 +160,8 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 			status: 'precondition',
 			reason: 'last_owner'
 		});
-		// Stored rules with two owners are corruption, refused before anything else.
+		// Stored rules with two owners are corruption: a change that leaves
+		// them corrupt is refused...
 		/** @type {any} */ (world.entities.get(ID)).rules.authorized_accounts[
 			'a/twin'
 		] = {
@@ -170,6 +171,11 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 			status: 'precondition',
 			reason: 'corrupt_rules'
 		});
+		expect(members(world)?.['a/x']).toBeUndefined();
+		// ...but one that repairs them (demoting the second owner) is applied.
+		await hush.apply(ID, [change('a/twin', 'viewer', 'owner')]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('applied');
+		expect(members(world)?.['a/twin']).toEqual({ role: 'viewer' });
 	});
 
 	/**

@@ -831,61 +831,6 @@ describe('final refusals (djibb #164)', () => {
 			world.entities.get(ENTITY)?.rules.authorized_accounts['a/x']
 		).toBeUndefined();
 	});
-
-	it('not_member in a race counts as unchanged', async () => {
-		const world = createMemoryDjibb();
-		await world
-			.gateway(SERVICE_ACCOUNT_ID)
-			.createOwned(ENTITY, { name: 'Claims' });
-		/** @type {any} */ (world.entities.get(ENTITY)).rules.authorized_accounts[
-			'a/x'
-		] = {
-			role: 'checker'
-		};
-		let sends = 0;
-		// A djibb that checked membership before expectedRole: the member is
-		// removed by someone else, and the write is refused as not_member.
-		const gw = intercepting(world, async () => {
-			sends++;
-			delete (
-				/** @type {any} */ (world.entities.get(ENTITY)).rules
-					.authorized_accounts['a/x']
-			);
-			throw new PushRefusedError([
-				{ mutationId: 1, status: 'precondition', reason: 'not_member' }
-			]);
-		});
-		const done = await execute(gw, [
-			{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x' }
-		]);
-		expect(sends).toBe(1);
-		expect(done[0].outcome).toBe('unchanged');
-	});
-
-	it('not_member on ensureRole is not swallowed', async () => {
-		const world = createMemoryDjibb();
-		await world
-			.gateway(SERVICE_ACCOUNT_ID)
-			.createOwned(ENTITY, { name: 'Claims' });
-		const gw = intercepting(world, async () => {
-			throw new PushRefusedError([
-				{ mutationId: 1, status: 'precondition', reason: 'not_member' }
-			]);
-		});
-		const err = await execute(gw, [
-			{
-				type: 'ensureRole',
-				entityId: ENTITY,
-				accountId: 'a/x',
-				role: 'viewer',
-				mode: 'exact'
-			}
-		]).catch((e) => e);
-		expect(err.failure).toMatchObject({
-			code: 'refused',
-			reason: 'not_member'
-		});
-	});
 });
 
 describe('every write is confirmed by reading back', () => {
