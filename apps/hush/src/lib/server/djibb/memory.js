@@ -14,14 +14,15 @@
  * - `changeMemberRole` / `removeMember` change one member, with djibb
  *   #164's `expectedRole` precondition: on a mismatch they return `stale`
  *   and write nothing. An admin can't touch an owner, and the last owner
- *   can't be removed or demoted (also `stale`).
+ *   can't be removed or demoted: permanent refusals with reason codes.
  * - `createListItem` is idempotent on the item id (`INSERT OR IGNORE`).
  * - Role gates are djibb's own sets (`EDIT_ROLES`, `CHECK_ROLES`, …), and
  *   reads follow the view floor: below it, an entity reads as absent.
  * - Every mutation is skipped-or-applied and acked; the rest of the push
  *   still runs.
  * - **What a push reports** is what djibb's opt-in refusal report carries,
- *   checked against local djibb: a role denial (`auth`) only. A CAS miss
+ *   checked against local djibb: a role denial (`auth`), and the member
+ *   mutators' permanent refusals with reason codes (#164). A CAS miss
  *   (`stale`), a missing target (`gone`) and a mutator that throws (a
  *   missing parent) all come back as a plain success. The
  *   fake records them in `outcomes` so tests can still see them; the
@@ -63,10 +64,21 @@ const READ_ROLES = [
 /**
  * What one mutation did. `applied`, `stale` and `gone` are a mutator that
  * ran (the last two writing nothing); `auth` is the role gate; `invalid` is
- * a mutator that threw (a missing parent).
+ * a mutator that threw (a missing parent). A `Refusal` is a permanent
+ * refusal with djibb's reason code (`owner_protected`, `last_owner`,
+ * `not_member`, `single_owner`, `corrupt_rules`), which djibb *does*
+ * report in the `/push` refusals.
  *
- * @typedef {'applied' | 'auth' | 'stale' | 'gone' | 'invalid'} MutationOutcome
+ * @typedef {{ status: 'auth' | 'precondition', reason: string }} Refusal
+ * @typedef {'applied' | 'auth' | 'stale' | 'gone' | 'invalid' | Refusal} MutationOutcome
  */
+
+/**
+ * @param {'auth' | 'precondition'} status
+ * @param {string} reason
+ * @returns {Refusal}
+ */
+const refuse = (status, reason) => ({ status, reason });
 
 /**
  * @typedef {object} MemoryElement
@@ -172,18 +184,20 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 		const role = roleOf(e, accountId);
 
 		switch (m.name) {
-			// changeMemberRole / removeMember as djibb #164 runs them: the
-			// `expectedRole` check first (null = not a member), then the
-			// admin-can't-touch-an-owner and last-owner rules, all `stale`.
+			// changeMemberRole / removeMember as djibb #164 runs them. `stale`
+			// only for an `expectedRole` mismatch (null = not a member);
+			// permanent refusals carry djibb's reason codes and are reported.
 			case 'changeMemberRole': {
 				if (!OWNER_ROLES.includes(role)) return 'auth';
 				const rules = e.rules;
+				if (ownerCount(rules) > 1)
+					return refuse('precondition', 'corrupt_rules');
 				const target =
 					rules.authorized_accounts[a.targetAccountId]?.role ?? null;
 				if (a.expectedRole !== undefined && target !== a.expectedRole)
 					return 'stale';
 				if (role !== 'owner' && (target === 'owner' || a.role === 'owner')) {
-					return 'stale';
+					return refuse('auth', 'owner_protected');
 				}
 				/** @type {import('./gateway.js').AuthorizationRules['authorized_accounts']} */
 				let next;
@@ -197,18 +211,26 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 					}
 					next[a.targetAccountId] = { role: 'owner' };
 				} else {
-					if (target === 'owner' && ownerCount(rules) <= 1) return 'stale';
+					if (target === 'owner' && ownerCount(rules) <= 1) {
+						return refuse('precondition', 'last_owner');
+					}
 					if (target === a.role) return 'applied';
 					next = {
 						...rules.authorized_accounts,
 						[a.targetAccountId]: { role: a.role }
 					};
 				}
-				e.rules = {
+				const updated = {
 					...rules,
 					authorized_accounts: structuredClone(next),
-					set_by: rules.set_by === 'defaults' ? 'user' : rules.set_by
+					set_by:
+						rules.set_by === 'defaults'
+							? /** @type {const} */ ('user')
+							: rules.set_by
 				};
+				if (ownerCount(updated) > 1)
+					return refuse('precondition', 'single_owner');
+				e.rules = updated;
 				return 'applied';
 			}
 			case 'removeMember': {
@@ -218,9 +240,12 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 					rules.authorized_accounts[a.targetAccountId]?.role ?? null;
 				if (a.expectedRole !== undefined && target !== a.expectedRole)
 					return 'stale';
-				if (target === null) return 'stale';
-				if (target === 'owner' && role !== 'owner') return 'stale';
-				if (target === 'owner' && ownerCount(rules) <= 1) return 'stale';
+				if (target === null) return refuse('precondition', 'not_member');
+				if (target === 'owner' && role !== 'owner')
+					return refuse('auth', 'owner_protected');
+				if (target === 'owner' && ownerCount(rules) <= 1) {
+					return refuse('precondition', 'last_owner');
+				}
 				const { [a.targetAccountId]: _gone, ...rest } =
 					rules.authorized_accounts;
 				e.rules = { ...rules, authorized_accounts: rest };
@@ -402,16 +427,22 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 						name: m.name,
 						// As djibb logs it: a CAS miss is still a "succeeded" mutator.
 						status:
-							outcome === 'auth' || outcome === 'invalid'
+							outcome === 'auth' ||
+							outcome === 'invalid' ||
+							typeof outcome === 'object'
 								? 'skipped'
 								: 'succeeded',
 						args: structuredClone(m.args),
 						timeServer: Date.now()
 					});
-					// Only a role denial reaches the opt-in refusal report;
-					// djibb drops `stale`, `gone` and invalid writes silently.
-					if (outcome === 'auth')
+					// The opt-in refusal report carries role denials and the
+					// permanent refusals with their reason codes; djibb drops
+					// `stale`, `gone` and invalid writes silently.
+					if (outcome === 'auth') {
 						refusals.push({ mutationId: i + 1, status: 'auth' });
+					} else if (typeof outcome === 'object') {
+						refusals.push({ mutationId: i + 1, ...outcome });
+					}
 				});
 				if (refusals.length) throw new PushRefusedError(refusals);
 			},

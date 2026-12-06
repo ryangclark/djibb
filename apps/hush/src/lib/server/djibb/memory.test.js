@@ -103,8 +103,16 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
 		await hush.apply(ID, [remove('a/x', 'checker')]);
 		expect(members(world)?.['a/x']).toBeUndefined();
-		// Removing a non-member is a no-op, reported (silently) as stale.
-		await hush.apply(ID, [remove('a/x', null)]);
+		// A non-member with a matching expectedRole (null) is a permanent,
+		// reported refusal (#164), not stale.
+		const err = await hush.apply(ID, [remove('a/x', null)]).catch((e) => e);
+		expect(err).toBeInstanceOf(PushRefusedError);
+		expect(err.refusals).toEqual([
+			{ mutationId: 1, status: 'precondition', reason: 'not_member' }
+		]);
+		// Expecting a role the member no longer has is stale, and silent:
+		// djibb checks expectedRole before membership.
+		await hush.apply(ID, [remove('a/x', 'checker')]);
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
 	});
 
@@ -117,10 +125,51 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 			SERVICE_ACCOUNT_ID
 		] = { role: 'admin' };
 		const asAdmin = world.gateway(SERVICE_ACCOUNT_ID);
-		// The executor never sends this; djibb refuses it anyway.
-		await asAdmin.apply(ID, [remove('a/owner', 'owner')]);
-		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+		// The executor never sends this; djibb refuses it anyway, and says why.
+		const err = await asAdmin
+			.apply(ID, [remove('a/owner', 'owner')])
+			.catch((e) => e);
+		expect(err.refusals).toEqual([
+			{ mutationId: 1, status: 'auth', reason: 'owner_protected' }
+		]);
 		expect(members(world)?.['a/owner']).toEqual({ role: 'owner' });
+	});
+
+	it("reports djibb's permanent member refusals with their reason codes", async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		/** @param {import('./gateway.js').Mutation} m */
+		const refusalOf = async (m) => {
+			const err = await hush.apply(ID, [m]).catch((e) => e);
+			return (
+				err?.refusals?.[0] && {
+					status: err.refusals[0].status,
+					reason: err.refusals[0].reason
+				}
+			);
+		};
+		// The only owner can't be removed or demoted, even by the owner.
+		expect(await refusalOf(remove(SERVICE_ACCOUNT_ID, 'owner'))).toEqual({
+			status: 'precondition',
+			reason: 'last_owner'
+		});
+		expect(
+			await refusalOf(change(SERVICE_ACCOUNT_ID, 'viewer', 'owner'))
+		).toEqual({
+			status: 'precondition',
+			reason: 'last_owner'
+		});
+		// Stored rules with two owners are corruption, refused before anything else.
+		/** @type {any} */ (world.entities.get(ID)).rules.authorized_accounts[
+			'a/twin'
+		] = {
+			role: 'owner'
+		};
+		expect(await refusalOf(change('a/x', 'viewer', null))).toEqual({
+			status: 'precondition',
+			reason: 'corrupt_rules'
+		});
 	});
 
 	/**

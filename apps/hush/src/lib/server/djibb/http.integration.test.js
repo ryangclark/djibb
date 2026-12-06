@@ -21,7 +21,12 @@
 import { describe, expect, it } from 'vitest';
 import { randomString } from '@djibb/protocol/id';
 import { createHttpGateway } from './http.js';
-import { OwnerCheckError, SERVICE_ACCOUNT_ID, ownerOf } from './gateway.js';
+import {
+	OwnerCheckError,
+	PushRefusedError,
+	SERVICE_ACCOUNT_ID,
+	ownerOf
+} from './gateway.js';
 import { ids } from '../ids.js';
 import { execute } from '../reconcile/execute.js';
 
@@ -145,6 +150,34 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 		).toEqual({
 			role: 'viewer'
 		});
+	});
+
+	it('a permanent refusal comes back in the push refusals with its reason code (#164)', async () => {
+		const id = await i.roster(`l/${randomString(21)}`);
+		await hush().createOwned(id, { name: 'Roster' });
+		// Removing the only owner: refused as last_owner, and reported.
+		const err = await hush()
+			.apply(id, [
+				{
+					name: 'removeMember',
+					args: {
+						listId: id,
+						targetAccountId: SERVICE_ACCOUNT_ID,
+						expectedRole: 'owner'
+					}
+				}
+			])
+			.catch((e) => e);
+		expect(err).toBeInstanceOf(PushRefusedError);
+		expect(err.refusals[0]).toMatchObject({
+			status: 'precondition',
+			reason: 'last_owner'
+		});
+		expect(
+			(await hush().readEntity(id))?.rules.authorized_accounts[
+				SERVICE_ACCOUNT_ID
+			]
+		).toEqual({ role: 'owner' });
 	});
 
 	it('a concurrent change to a different member is never overwritten', async () => {

@@ -53,8 +53,12 @@ import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
  * - `refused`: djibb refused for another reason (`precondition`, `skipped`).
  * - `conflict`: still `stale` after every retry.
  * - `transport`: djibb couldn't be reached or answered an unexpected error.
+ * - `corrupt`: djibb found the entity's stored rules already broken
+ *   (`corrupt_rules`). An alert, like `ownerCheck`.
  *
- * @typedef {'ownerCheck' | 'guard' | 'forbidden' | 'missing' | 'refused' | 'conflict' | 'transport'} StepErrorCode
+ * Refusals carrying a djibb reason code keep it on `StepError.reason`.
+ *
+ * @typedef {'ownerCheck' | 'guard' | 'forbidden' | 'missing' | 'refused' | 'conflict' | 'transport' | 'corrupt'} StepErrorCode
  */
 
 export class StepError extends Error {
@@ -63,12 +67,14 @@ export class StepError extends Error {
 	 * @param {Step} step
 	 * @param {string} message
 	 * @param {unknown} [cause]
+	 * @param {string} [reason] djibb's refusal reason code, when it gave one.
 	 */
-	constructor(code, step, message, cause) {
+	constructor(code, step, message, cause, reason) {
 		super(`${step.type}: ${message}`, { cause });
 		this.name = 'StepError';
 		this.code = code;
 		this.step = step;
+		this.reason = reason;
 	}
 }
 
@@ -97,11 +103,13 @@ export class ExecuteError extends Error {
  */
 export function toStepError(step, err) {
 	if (err instanceof StepError) return err;
-	if (err instanceof OwnerCheckError)
+	if (err instanceof OwnerCheckError) {
 		return new StepError('ownerCheck', step, err.message, err);
+	}
 	if (err instanceof PushRefusedError) {
-		const status = err.refusals[0]?.status;
-		const code =
+		const { status, reason } = err.refusals[0] ?? {};
+		const code = reason ? REFUSAL_REASONS[reason] : undefined;
+		const fallback =
 			status === 'auth'
 				? 'forbidden'
 				: status === 'gone'
@@ -110,10 +118,11 @@ export function toStepError(step, err) {
 						? 'conflict'
 						: 'refused';
 		return new StepError(
-			code,
+			code ?? fallback,
 			step,
-			`refused (${status}): ${err.message}`,
-			err
+			`refused (${status}${reason ? `/${reason}` : ''}): ${err.message}`,
+			err,
+			reason
 		);
 	}
 	if (err instanceof GatewayError) {
@@ -134,6 +143,29 @@ export function toStepError(step, err) {
 		err
 	);
 }
+
+/**
+ * djibb's permanent refusal reasons (#164), in the executor's terms. All
+ * are final: the executor never retries them.
+ *
+ * - `owner_protected` (`auth`): a non-owner touched the owner. The
+ *   executor's own guard should have stopped it first.
+ * - `last_owner` (`precondition`): demoting or removing the only owner.
+ * - `single_owner` (`precondition`): the write would make two owners.
+ * - `corrupt_rules` (`precondition`): the stored rules already have two
+ *   owners. Server-side corruption, an alert.
+ * - `not_member` (`precondition`): removing a non-member. `ensureAbsent`
+ *   treats it as done; anywhere else it is `refused`.
+ *
+ * @type {Record<string, StepErrorCode>}
+ */
+const REFUSAL_REASONS = {
+	owner_protected: 'guard',
+	last_owner: 'guard',
+	single_owner: 'guard',
+	corrupt_rules: 'corrupt',
+	not_member: 'refused'
+};
 
 /** @param {unknown} err */
 const isStale = (err) =>
@@ -460,9 +492,30 @@ async function applyMemberDelta(gateway, step, maxAttempts, resolve) {
 		try {
 			await gateway.apply(step.entityId, [write.mutation]);
 		} catch (err) {
-			if (!isStale(err)) throw err;
+			if (isStale(err)) continue;
+			// `not_member` means the member is already gone: what
+			// `ensureAbsent` wants. The executor reads first and sends
+			// `expectedRole: current` (never null for a remove), and djibb
+			// checks `expectedRole` before membership, so a concurrent
+			// removal comes back as a silent `stale` instead; this is only
+			// reachable if that order ever changes.
+			if (step.type === 'ensureAbsent' && refusalReason(err) === 'not_member') {
+				return 'unchanged';
+			}
+			// Every other refusal is permanent (djibb #164): never retried.
+			throw err;
 		}
 	}
+}
+
+/**
+ * The reason code of a push refusal, if there is one.
+ *
+ * @param {unknown} err
+ * @returns {string | undefined}
+ */
+function refusalReason(err) {
+	return err instanceof PushRefusedError ? err.refusals[0]?.reason : undefined;
 }
 
 /**

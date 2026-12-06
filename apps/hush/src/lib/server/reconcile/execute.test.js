@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createMemoryDjibb } from '../djibb/memory.js';
 import { SERVICE_ACCOUNT_ID } from '../djibb/gateway.js';
 import { ExecuteError, execute } from './execute.js';
+import { PushRefusedError } from '../djibb/gateway.js';
 import { STEP_TYPES } from './steps.js';
 
 const ENTITY = 'l/AAAAAAAAAAAAAAAAAAAAA';
@@ -699,6 +700,188 @@ describe('item steps: compare-and-set against the planned value', () => {
 			]).catch((e) => e);
 			expect(err.failure.code).toBe('guard');
 			expect(itemWrites(world)).toEqual([]);
+		});
+	});
+});
+
+describe('final refusals (djibb #164)', () => {
+	/**
+	 * The service's gateway with `apply` replaced for role writes.
+	 *
+	 * @param {import('../djibb/memory.js').MemoryDjibb} world
+	 * @param {(entityId: string, mutations: import('../djibb/gateway.js').Mutation[]) => Promise<void>} onRoleWrite
+	 * @returns {import('../djibb/gateway.js').DjibbGateway}
+	 */
+	function intercepting(world, onRoleWrite) {
+		const inner = world.gateway(SERVICE_ACCOUNT_ID);
+		return {
+			...inner,
+			async apply(entityId, mutations) {
+				if (ROLE_MUTATORS.includes(mutations[0]?.name))
+					return onRoleWrite(entityId, mutations);
+				return inner.apply(entityId, mutations);
+			}
+		};
+	}
+
+	it('a permanent refusal is final: never retried, mapped with its reason', async () => {
+		const world = createMemoryDjibb();
+		await world
+			.gateway(SERVICE_ACCOUNT_ID)
+			.createOwned(ENTITY, { name: 'Claims' });
+		// Stored rules with two owners: djibb refuses every member write as
+		// corrupt_rules, and a re-read would see the same thing forever.
+		/** @type {any} */ (world.entities.get(ENTITY)).rules.authorized_accounts[
+			'a/twin'
+		] = {
+			role: 'owner'
+		};
+		const err = await execute(
+			world.gateway(SERVICE_ACCOUNT_ID),
+			[
+				{
+					type: 'ensureRole',
+					entityId: ENTITY,
+					accountId: 'a/x',
+					role: 'viewer',
+					mode: 'exact'
+				}
+			],
+			{ maxAttempts: 5 }
+		).catch((e) => e);
+		expect(err).toBeInstanceOf(ExecuteError);
+		expect(err.failure).toMatchObject({
+			code: 'corrupt',
+			reason: 'corrupt_rules'
+		});
+		expect(memberOutcomes(world)).toEqual([
+			{ status: 'precondition', reason: 'corrupt_rules' }
+		]);
+	});
+
+	it.each([
+		['auth', 'owner_protected', 'guard'],
+		['precondition', 'last_owner', 'guard'],
+		['precondition', 'single_owner', 'guard'],
+		['precondition', 'corrupt_rules', 'corrupt']
+	])(
+		'%s/%s is final, sent once, mapped to %s',
+		async (status, reason, code) => {
+			const world = createMemoryDjibb();
+			await world
+				.gateway(SERVICE_ACCOUNT_ID)
+				.createOwned(ENTITY, { name: 'Shared' });
+			let sends = 0;
+			const gw = intercepting(world, async () => {
+				sends++;
+				throw new PushRefusedError([
+					{ mutationId: 1, status: /** @type {any} */ (status), reason }
+				]);
+			});
+			const err = await execute(gw, [
+				{
+					type: 'ensureRole',
+					entityId: ENTITY,
+					accountId: 'a/x',
+					role: 'checker',
+					mode: 'atLeast'
+				}
+			]).catch((e) => e);
+			expect(sends).toBe(1);
+			expect(err.failure).toMatchObject({ code, reason });
+		}
+	);
+
+	it('ensureAbsent on a non-member is unchanged before anything is sent', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, { name: 'Claims' });
+		const done = await execute(hush, [
+			{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x' }
+		]);
+		expect(done[0].outcome).toBe('unchanged');
+		expect(memberOutcomes(world)).toEqual([]);
+	});
+
+	it('a concurrent removal comes back stale (djibb checks expectedRole first), and ends with the member gone', async () => {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, { name: 'Claims' });
+		/** @type {any} */ (world.entities.get(ENTITY)).rules.authorized_accounts[
+			'a/x'
+		] = {
+			role: 'checker'
+		};
+		world.interleave(() => {
+			delete (
+				/** @type {any} */ (world.entities.get(ENTITY)).rules
+					.authorized_accounts['a/x']
+			);
+		});
+		const done = await execute(hush, [
+			{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x' }
+		]);
+		expect(memberOutcomes(world)).toEqual(['stale']);
+		// Over HTTP the executor can't tell its remove from the concurrent one:
+		// the member is gone as it wanted, so it counts the step as done.
+		expect(done[0].outcome).toBe('changed');
+		expect(
+			world.entities.get(ENTITY)?.rules.authorized_accounts['a/x']
+		).toBeUndefined();
+	});
+
+	it('not_member in a race counts as unchanged', async () => {
+		const world = createMemoryDjibb();
+		await world
+			.gateway(SERVICE_ACCOUNT_ID)
+			.createOwned(ENTITY, { name: 'Claims' });
+		/** @type {any} */ (world.entities.get(ENTITY)).rules.authorized_accounts[
+			'a/x'
+		] = {
+			role: 'checker'
+		};
+		let sends = 0;
+		// A djibb that checked membership before expectedRole: the member is
+		// removed by someone else, and the write is refused as not_member.
+		const gw = intercepting(world, async () => {
+			sends++;
+			delete (
+				/** @type {any} */ (world.entities.get(ENTITY)).rules
+					.authorized_accounts['a/x']
+			);
+			throw new PushRefusedError([
+				{ mutationId: 1, status: 'precondition', reason: 'not_member' }
+			]);
+		});
+		const done = await execute(gw, [
+			{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x' }
+		]);
+		expect(sends).toBe(1);
+		expect(done[0].outcome).toBe('unchanged');
+	});
+
+	it('not_member on ensureRole is not swallowed', async () => {
+		const world = createMemoryDjibb();
+		await world
+			.gateway(SERVICE_ACCOUNT_ID)
+			.createOwned(ENTITY, { name: 'Claims' });
+		const gw = intercepting(world, async () => {
+			throw new PushRefusedError([
+				{ mutationId: 1, status: 'precondition', reason: 'not_member' }
+			]);
+		});
+		const err = await execute(gw, [
+			{
+				type: 'ensureRole',
+				entityId: ENTITY,
+				accountId: 'a/x',
+				role: 'viewer',
+				mode: 'exact'
+			}
+		]).catch((e) => e);
+		expect(err.failure).toMatchObject({
+			code: 'refused',
+			reason: 'not_member'
 		});
 	});
 });
