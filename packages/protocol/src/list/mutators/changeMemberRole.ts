@@ -58,8 +58,10 @@ import type {
  *     `transferOwnership` first. Permanent.
  *   - `precondition` / `single_owner`: the post-image would have two
  *     owners (thrown `SingleOwnerInvariantError`). Permanent.
- *   - `precondition` / `corrupt_rules`: the stored rules already break
- *     the single-owner invariant. Permanent; logged server-side.
+ *   - `precondition` / `corrupt_rules`: the stored rules already have
+ *     two owners AND this change would leave them that way. Permanent;
+ *     logged server-side. A change that fixes it (e.g. the owner demoting
+ *     the other owner) is applied.
  *   - Setting a role the target already has is a successful no-op.
  * The permanent refusals are skip-and-acked and reported as refusals
  * with the reason code.
@@ -85,13 +87,6 @@ export const server: ServerMutator<Args> = (
         ? parseStoredAuthorizationRules(row.authorization_rules)
         : null;
     if (!current) return { status: 'gone' };
-    // Stored rules that already have two owners are corruption, not a
-    // client mistake; keep it apart from the post-image `single_owner`.
-    if (countOwners(current) > 1) {
-        throw new CorruptRulesError(
-            'stored rules already have more than one owner'
-        );
-    }
 
     const target = current.authorized_accounts[targetAccountId];
 
@@ -145,6 +140,15 @@ export const server: ServerMutator<Args> = (
         set_by: current.set_by === 'defaults' ? 'user' : current.set_by,
     };
 
+    // Stored rules that already have two owners are corruption. Any call
+    // whose post-image is valid goes through (demoting one of the owners
+    // repairs it); one that would leave it corrupt is `corrupt_rules`,
+    // kept apart from a client-caused `single_owner`.
+    if (countOwners(updated) > 1 && countOwners(current) > 1) {
+        throw new CorruptRulesError(
+            'stored rules already have more than one owner'
+        );
+    }
     assertSingleOwner(updated);
     store.setEntityAuthorizationRules({
         entityId: listId,
@@ -234,8 +238,13 @@ export const capturePreState: CapturePreState<Args> = async (
  * Both carry `expectedRole: args.role` (the role the forward set), so an
  * undo after someone else changed the member comes back `stale` instead
  * of overwriting their change.
+ *
+ * Promote-to-owner is not undoable (returns `null`), like
+ * `transferOwnership`: the forward demotes the actor to admin, so the
+ * inverse would run as an admin and be refused as `owner_protected`.
  */
 export const inverse: Inverse<Args> = (args, preState) => {
+    if (args.role === 'owner') return null;
     const priorRole = (preState as { priorRole?: string | null } | undefined)
         ?.priorRole;
     if (!priorRole) {

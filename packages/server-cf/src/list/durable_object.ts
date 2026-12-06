@@ -1560,7 +1560,11 @@ export class DjibbList extends DurableObject {
             });
 
             if (result.ok) {
-                mutationStatus = 'succeeded';
+                // Only an `applied` outcome changed anything. A `stale` or
+                // `gone` no-op is `skipped`: no version bump, no
+                // post-commit fold, and the audit row says so (GH #163).
+                mutationStatus =
+                    result.outcome === 'applied' ? 'succeeded' : 'skipped';
                 // Surface failure outcomes (CAS-stale, target-gone)
                 // over the per-mutation outcome channel so the client's
                 // undo runtime (B.2) can update its toast / abort
@@ -1753,6 +1757,20 @@ export class DjibbList extends DurableObject {
                 mutationStatus = 'error';
                 throw new UnexpectedError();
             }
+        }
+
+        // Server-internal (`system`) pushes are not a Replicache queue:
+        // nothing wedges behind them, and their callers (the purge sweep,
+        // the workspace cascades) reuse a deterministic clientID + mutation
+        // id on retry. Skip-and-acking a refusal here would advance
+        // lastMutationID, so the retry is acked as already-processed and
+        // the caller counts a refused write as done (e.g. a purge scrubbing
+        // an account the DO still lists as owner). Fail the push instead;
+        // nothing is acked or logged and the caller retries.
+        if (refusal && authorizedRole === 'system') {
+            throw new UnexpectedError(
+                `system mutation "${envelope.name}" refused: ${refusal.status}/${refusal.reason ?? ''}`
+            );
         }
 
         // Best-effort log of skipped/succeeded mutations. Envelope
