@@ -161,7 +161,7 @@ complementary prevention layer.
   that entity and rebuilds the client as whoever the session actually
   says we are. Pinned by `e2e/stuck-claim.sh`.
 
-## Amendment: anonymous denials on a narrowed-writer floor are acked (GH #98 follow-up)
+## Amendment: credential-free denials on a narrowed-writer floor are acked (GH #98 follow-up)
 
 Narrowing `checker` (GH #98) made `default_role: 'checker'` a floor that
 can write a little: check off and append. An anonymous visitor on such a
@@ -173,22 +173,34 @@ forever with every later allowed check-off queued behind it.
 The unauthenticated branch now skip-and-acks (with the `auth` outcome)
 when all of these hold:
 
-- `authorizedAccounts` is empty;
-- the envelope makes no `accountId` claim;
+- the request presented **no credential at all**: no session cookie
+  (not even a blank one) and no `Authorization` header;
+- `authorizedAccounts` is empty and the envelope makes no `accountId`
+  claim;
 - the role is a narrowed writer (`NARROW_WRITE_ROLES`, i.e. `APPEND_ROLES`
   minus `EDIT_ROLES`: `checker`, `submitter`). With no accounts the role
   is always the entity's `default_role`.
 
-Why this can't swallow the expired-session case: the client stamps the
-acting account on every mutation it authors while signed in, so an
-expired owner's queued work carries an `accountId` the empty session
-can't back, and the cross-account guard throws it **before** the role gate
-(first bullet of *Consequences*). An unclaimed mutation was authored
-anonymously; on a floor the owner deliberately opened to strangers,
-signing in is not what would make it succeed. Floors that grant no write
-(`restricted`, `viewer`) keep the throw, because the entity may have been
-locked down after an anonymous edit was queued. Pinned in
-`pushAuthReconciliation.test.ts`.
+**Why "no credential presented" and not "no `accountId` claim".** An
+expired or revoked session cookie or bearer token resolves to the same
+anonymous principal as a request that sent nothing, and the envelope
+claim does not rule it out: oneshot, CLI and off-domain clients send
+`accountId: null`, and djibb.com does before its session has loaded. So
+the worker records, at the request→Account seam (`HandleSession`,
+`presentsCredential`), whether the raw request carried a session cookie
+or an `Authorization` header, valid or not, and passes it to the DO as
+`credentialPresented`. Anything presented keeps the throw above, so the
+client re-authenticates and the queued work lands. A **blank** session
+cookie counts as presented, because that is what the worker sets after
+rejecting an expired one: the retried push must not then look
+credential-free. The cost: a browser that has signed out on this origin
+keeps the blank cookie, so its anonymous edits above a narrowed floor
+still throw (the pre-amendment behaviour), and land if it signs back in.
+Direct DO-stub callers default to `credentialPresented: true`. Floors
+that grant no write (`restricted`, `viewer`) keep the throw regardless.
+Pinned in `pushAuthReconciliation.test.ts` (DO) and
+`floorAuthReconciliation.test.ts` (over HTTP: none, expired bearer,
+expired cookie, blank cookie, named checker).
 
 ## Relations
 

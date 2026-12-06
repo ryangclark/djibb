@@ -1051,6 +1051,13 @@ export class DjibbList extends DurableObject {
          * floor-appender cap and the narrowed-floor auth ack.
          */
         roleFromDefaultFloor?: boolean;
+        /**
+         * The request presented a session cookie or `Authorization` header,
+         * valid or not (`presentsCredential`). Defaults to TRUE, the safe
+         * side: only a caller that positively knows no credential was sent
+         * may unlock the narrowed-floor auth ack (ADR 0020 amendment).
+         */
+        credentialPresented?: boolean;
     }) {
         return tryCatchAsync(this._handlePush(args));
     }
@@ -1063,6 +1070,7 @@ export class DjibbList extends DurableObject {
         actingCredentialId = null,
         resolvedAccountId = null,
         roleFromDefaultFloor = false,
+        credentialPresented = true,
     }: {
         authorizedAccounts: Readonly<Account[]>;
         authorizedRole: AuthorizationRole;
@@ -1071,6 +1079,7 @@ export class DjibbList extends DurableObject {
         actingCredentialId?: string | null;
         resolvedAccountId?: string | null;
         roleFromDefaultFloor?: boolean;
+        credentialPresented?: boolean;
     }) {
         const audit: PushAudit = {
             credentialId: actingCredentialId,
@@ -1306,7 +1315,8 @@ export class DjibbList extends DurableObject {
                 mutation,
                 nextVersion,
                 audit,
-                roleFromDefaultFloor
+                roleFromDefaultFloor,
+                credentialPresented
             );
 
             if (didMutate) {
@@ -1455,7 +1465,8 @@ export class DjibbList extends DurableObject {
         mutation: MutationV1,
         nextVersion: number,
         audit: PushAudit = NO_PUSH_AUDIT,
-        roleFromDefaultFloor = false
+        roleFromDefaultFloor = false,
+        credentialPresented = true
     ): {
         ackedMutationId: number | null;
         didMutate: boolean;
@@ -1599,33 +1610,37 @@ export class DjibbList extends DurableObject {
                 // alternatives: ADR 0020.
                 //
                 // Permanent when the actor is authenticated (below), or
-                // when an anonymous, unclaimed mutation is denied by a
-                // narrowed-writer floor (`checker`/`submitter` as the
-                // entity's `default_role`, GH #98 follow-up). That floor
-                // is deliberate: the owner let strangers check off or
-                // append and nothing more, so a rename/edit/archive/
-                // reorder from an anonymous visitor will never succeed,
-                // and throwing would jam their queue with every later
-                // allowed check-off stuck behind it. It is not the
-                // expired-session case ADR 0020 throws for: a signed-in
-                // client stamps its account on every mutation, so an
-                // expired session's queued work carries an `accountId`
-                // the empty session can't vouch for and was already
-                // thrown by the cross-account guard above, before the
-                // role gate. What reaches here with `accountId: null`
-                // was authored anonymously. Floors that grant no write at
-                // all (`restricted`, `viewer`) keep the throw: there the
-                // entity may have been locked down after the edit was
-                // queued, and signing in may be what unlocks it.
+                // when a request that presented NO credential at all is
+                // denied by a narrowed-writer floor (`checker`/`submitter`
+                // as the entity's `default_role`, GH #98 follow-up). That
+                // floor is deliberate: the owner let strangers check off
+                // or append and nothing more, so a rename/edit/archive/
+                // reorder from a credential-free visitor will never
+                // succeed, and throwing would jam their queue with every
+                // later allowed check-off stuck behind it.
+                //
+                // It must not catch ADR 0020's case. An expired/revoked
+                // session cookie or bearer token resolves to the same
+                // empty `authorizedAccounts`, and an `accountId: null`
+                // envelope doesn't rule it out (oneshot/CLI/off-domain
+                // clients send null; djibb.com does before its session
+                // loads). So the discriminator is `credentialPresented`,
+                // set at the HTTP seam from the raw request: any session
+                // cookie (even blank, which is what the worker sets after
+                // rejecting one) or any `Authorization` header keeps the
+                // throw. Floors that grant no write at all (`restricted`,
+                // `viewer`) keep it too.
                 const deniedByNarrowedFloor =
+                    !credentialPresented &&
                     authorizedAccounts.length === 0 &&
                     envelope.accountId === null &&
                     NARROW_WRITE_ROLES.includes(authorizedRole);
                 if (authorizedAccounts.length > 0 || deniedByNarrowedFloor) {
                     // Authenticated actor whose role genuinely can't run
                     // this mutation (e.g. a signed-in viewer, or an editor
-                    // whose access was revoked while offline), or an
-                    // anonymous visitor above a narrowed floor. PERMANENT:
+                    // whose access was revoked while offline), or a
+                    // credential-free visitor above a narrowed floor.
+                    // PERMANENT:
                     // emit `auth` for the undo runtime's toast, then
                     // skip-and-ack — advance lastMutationID, write no rows.
                     // Replicache reconciles on the next pull (the optimistic
@@ -1658,8 +1673,8 @@ export class DjibbList extends DurableObject {
                     // anonymous doomed-init case (homepage example Blank) is
                     // prevented client-side (skipClientInit gated on
                     // `?new=1`), so it never reaches here to wedge the loop.
-                    // Anonymous denials by a narrowed floor are acked
-                    // above, not thrown.
+                    // Credential-free denials by a narrowed floor are
+                    // acked above, not thrown.
                     this.emitMutationOutcome(
                         envelope.clientID,
                         envelope.id,

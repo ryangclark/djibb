@@ -77,6 +77,49 @@ describe('resolveEntityRole (mirrors the server ladder, no active-account header
 	});
 });
 
+describe('resolveEntityRole while the session or workspaces are unknown', () => {
+	it('is unknown (null) before the session has loaded', () => {
+		expect(
+			resolveEntityRole({
+				rules: rules({ default_role: 'checker' }),
+				workspaceId: null,
+				accountIds: null,
+				memberships: []
+			})
+		).toBeNull();
+	});
+
+	it('is unknown when the role hinges on workspace memberships that have not loaded (or failed to)', () => {
+		expect(
+			resolveEntityRole({
+				rules: rules({ default_role: 'checker' }),
+				workspaceId: 'w/1',
+				accountIds: ['a/me'],
+				memberships: null
+			})
+		).toBeNull();
+	});
+
+	it('does not need memberships when an explicit grant decides it', () => {
+		expect(
+			resolveEntityRole({
+				rules: rules({ authorized_accounts: { 'a/me': { role: 'editor' } } }),
+				workspaceId: 'w/1',
+				accountIds: ['a/me'],
+				memberships: null
+			})
+		).toBe('editor');
+	});
+
+	it('does not need memberships for an entity outside any workspace, or for anonymous', () => {
+		const base = { rules: rules({ default_role: 'checker' }), memberships: null };
+		expect(resolveEntityRole({ ...base, workspaceId: null, accountIds: ['a/me'] })).toBe(
+			'checker'
+		);
+		expect(resolveEntityRole({ ...base, workspaceId: 'w/1', accountIds: [] })).toBe('checker');
+	});
+});
+
 describe('entityCapabilities (the protocol role sets, read in one place)', () => {
 	it('a checker can check off and append, but not edit', () => {
 		expect(entityCapabilities('checker')).toEqual({
@@ -112,11 +155,11 @@ describe('entityCapabilities (the protocol role sets, read in one place)', () =>
 		}
 	});
 
-	it('an unknown role (rules not loaded yet) grants nothing', () => {
+	it('an unknown role shows every control and lets the server decide', () => {
 		expect(entityCapabilities(null)).toEqual({
-			canEdit: false,
-			canCheck: false,
-			canAppend: false
+			canEdit: true,
+			canCheck: true,
+			canAppend: true
 		});
 	});
 });

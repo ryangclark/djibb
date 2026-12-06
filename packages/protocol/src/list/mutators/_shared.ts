@@ -65,9 +65,10 @@ export const APPEND_ROLES: readonly AuthorizationRole[] = [
  * owner chose to let anyone check off and/or append, and nothing more.
  * Two consequences key off that (GH #98 follow-up):
  *
- * - The DO's push-auth reconciliation (ADR 0020) skip-and-acks an
- *   anonymous mutation that a narrowed-writer floor denies, instead of
- *   throwing it into an infinite retry. See `handleMutation`.
+ * - The DO's push-auth reconciliation (ADR 0020) skip-and-acks a
+ *   mutation from a request with no credential at all that a
+ *   narrowed-writer floor denies, instead of throwing it into an infinite
+ *   retry. See `handleMutation`.
  * - `createListItem` applies `SUBMITTER_APPEND_CEILING` to any appender
  *   holding one of these roles *from the floor* (not to a named member).
  */

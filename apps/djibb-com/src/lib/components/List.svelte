@@ -89,17 +89,26 @@
 	 * boundary. A checker sees check-off and Add Item, and no edit,
 	 * archive, reorder or link controls.
 	 */
+	//
+	// While the session is still loading (or its fetch failed), or the
+	// role hinges on workspace memberships that haven't loaded, the role
+	// is unknown and every control shows, as before roles were mirrored.
 	let can = $derived(
 		entityCapabilities(
 			resolveEntityRole({
 				rules: list.authorization_rules,
 				workspaceId: list.workspace_id ?? null,
-				accountIds: sessionState.accounts.map((a) => a.id),
-				memberships: sessionState.workspaces.map((w) => ({
-					accountId: w.membership.account_id,
-					workspaceId: w.workspace.id,
-					role: w.membership.role
-				}))
+				accountIds:
+					sessionState.hasLoaded && !sessionState.error
+						? sessionState.accounts.map((a) => a.id)
+						: null,
+				memberships: sessionState.workspacesKnown
+					? sessionState.workspaces.map((w) => ({
+							accountId: w.membership.account_id,
+							workspaceId: w.workspace.id,
+							role: w.membership.role
+						}))
+					: null
 			})
 		)
 	);
@@ -249,7 +258,8 @@
 			archiveList: () => void archiveCurrentList(),
 			navigateToShare,
 			undo: () => void undoRuntime.undo(),
-			redo: () => void undoRuntime.redo()
+			redo: () => void undoRuntime.redo(),
+			capabilities: can
 		})
 	);
 

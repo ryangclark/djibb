@@ -299,13 +299,49 @@ describe('push auth reconciliation', () => {
         expect(await readName(stub, listId)).not.toBe('Offline Edit');
     });
 
+    it('UNVALIDATED credential (expired bearer/cookie) on a checker floor, unclaimed edit → still throws', async () => {
+        const { listId, stub } = getListStub('authrecon5');
+        await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeInitListPush({
+                clientGroupID: 'cg_authrecon_5',
+                clientID: 'c_authrecon_5',
+                listId,
+                accountId: null,
+            }),
+        });
+
+        // A Bearer editor whose token expired: the CLI/oneshot sends
+        // `accountId: null`, so the envelope guard can't catch it, and the
+        // worker resolves it to the anonymous `checker` floor. It presented
+        // a credential, though, so it may re-authenticate: throw.
+        const result = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'checker',
+            listId,
+            pushRequest: makeRenameListPush({
+                clientGroupID: 'cg_authrecon_5b',
+                clientID: 'c_authrecon_5b',
+                listId,
+                mutationId: 1,
+                name: 'Lapsed Token Edit',
+                accountId: null,
+            }),
+            credentialPresented: true,
+        });
+
+        expect(result.error?.name).toMatch(/Unauthorized/i);
+        expect(await readName(stub, listId)).not.toBe('Lapsed Token Edit');
+    });
+
     // A list whose `default_role` is `checker` or `submitter` deliberately
-    // lets anonymous visitors write, a little. When such a visitor sends a
-    // mutation above that floor (rename, edit, archive, reorder), the denial
-    // is permanent: signing in can't be what unlocks it, because the client
-    // stamps every signed-in mutation with its account and those never
-    // reach this branch. Throwing would jam the visitor's queue forever and
-    // hold every later allowed write (a check-off, an append) behind it.
+    // lets anonymous visitors write, a little. When a visitor who presented
+    // no credential at all sends a mutation above that floor (rename, edit,
+    // archive, reorder), the denial is permanent. Throwing would jam their
+    // queue forever and hold every later allowed write (a check-off, an
+    // append) behind it.
     for (const floor of ['checker', 'submitter'] as const) {
         it(`ANONYMOUS edit above a ${floor} floor → skip-and-ack with an auth refusal; the next allowed write lands`, async () => {
             const { listId, stub } = getListStub(`authrecon_${floor}`);
@@ -359,6 +395,8 @@ describe('push auth reconciliation', () => {
                 authorizedRole: floor,
                 listId,
                 pushRequest: rename,
+                // No session cookie and no Authorization header at all.
+                credentialPresented: false,
             });
 
             expect(result.error).toBeNull();

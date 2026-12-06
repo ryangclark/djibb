@@ -20,9 +20,11 @@ import { resolvePrincipal } from './principal';
  * 0021's single `(Account, entity) → role` model).
  */
 export async function HandleSession(c: Context<HonoEnv>, next: Next) {
+    const sessionCookie = getCookie(c, CookieNames.Session);
+    const authorization = c.req.header('Authorization');
     const { principal, cookie } = await resolvePrincipal(c.env.DJIBB_AUTH, {
         // A blank ("") cookie is treated as absent inside resolvePrincipal.
-        sessionId: getCookie(c, CookieNames.Session) ?? null,
+        sessionId: sessionCookie ?? null,
         bearerToken: readBearerToken(c),
         waitUntil: promise => c.executionCtx.waitUntil(promise),
     });
@@ -39,7 +41,30 @@ export async function HandleSession(c: Context<HonoEnv>, next: Next) {
     }
 
     c.set('principal', principal);
+    c.set(
+        'credential_presented',
+        presentsCredential({ sessionCookie, authorization }),
+    );
     await next();
+}
+
+/**
+ * Did the request present ANY credential, valid or not (ADR 0020
+ * amendment, GH #98 follow-up)? An expired/revoked session or bearer token
+ * resolves to the same anonymous principal as a request that sent none, so
+ * the principal alone can't tell "a stranger" from "an editor whose token
+ * lapsed". This can.
+ *
+ * A *blank* session cookie counts as presented: it is exactly what the
+ * worker sets after rejecting an expired one (and on sign-out), so a
+ * retried push after that rejection must not look credential-free. Any
+ * `Authorization` header counts, whatever its scheme.
+ */
+export function presentsCredential(input: {
+    sessionCookie: string | undefined;
+    authorization: string | undefined;
+}): boolean {
+    return input.sessionCookie !== undefined || input.authorization !== undefined;
 }
 
 /** Extracts the raw token from an `Authorization: Bearer <token>` header. */

@@ -56,6 +56,54 @@ describe('buildKeymapRegistry', () => {
     });
 });
 
+// GH #98 follow-up: a checker must not be offered edit-only commands in
+// the palette or cheatsheet. The verbs themselves no-op; this keeps them
+// off the menu too.
+describe('buildKeymapRegistry by capability', () => {
+    const labels = (capabilities: {
+        canEdit: boolean;
+        canCheck: boolean;
+        canAppend: boolean;
+    }) =>
+        buildKeymapRegistry({ ...noopDeps(), capabilities }).map(
+            b => `${b.category}:${b.label}`,
+        );
+
+    const EDIT_ONLY = [
+        'Item:Archive (undo restores)',
+        'Item:Reorder within parent',
+        'Item:Open edit panel',
+        'Group:Check all items in group',
+        'List:Archive list',
+    ];
+
+    it('leaves edit-only bindings out for a checker, keeping check-off and append', () => {
+        const r = labels({ canEdit: false, canCheck: true, canAppend: true });
+        for (const l of EDIT_ONLY) expect(r).not.toContain(l);
+        expect(r).toContain('Item:Toggle value (min ↔ target)');
+        expect(r).toContain('Item:Step value up');
+        expect(r).toContain('Creation:New item (inline)');
+        expect(r).toContain('List:Share');
+        expect(r).toContain('List:Undo last action');
+    });
+
+    it('leaves check-off and append bindings out for a viewer', () => {
+        const r = labels({ canEdit: false, canCheck: false, canAppend: false });
+        expect(r).not.toContain('Item:Toggle value (min ↔ target)');
+        expect(r).not.toContain('Item:Step value down');
+        expect(r).not.toContain('Creation:New item (inline)');
+        expect(r).toContain('Navigation:Cursor down');
+    });
+
+    it('offers everything to an editor, and when capabilities are omitted', () => {
+        const all = buildKeymapRegistry(noopDeps()).length;
+        expect(labels({ canEdit: true, canCheck: true, canAppend: true })).toHaveLength(all);
+        for (const l of EDIT_ONLY) {
+            expect(buildKeymapRegistry(noopDeps()).map(b => `${b.category}:${b.label}`)).toContain(l);
+        }
+    });
+});
+
 describe('filterPaletteBindings', () => {
     const reg = buildKeymapRegistry(noopDeps());
 

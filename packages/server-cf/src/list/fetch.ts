@@ -566,6 +566,7 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             resolvedAccountId,
             // Pre-init pushes never set it: the creator's role is not a floor.
             roleFromDefaultFloor: c.get('role_from_default_floor') ?? false,
+            credentialPresented: c.get('credential_presented') ?? true,
         });
         if (error) {
             return new Response(

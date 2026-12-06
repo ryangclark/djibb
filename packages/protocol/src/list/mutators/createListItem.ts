@@ -84,6 +84,11 @@ function isFloorAppender(
 }
 
 export const client: ClientMutator<Args> = async (tx, { item }) => {
+    // Mirror the server: an id that already exists (archived or not) is a
+    // quiet no-op. Touch neither the item nor any parent, so the optimistic
+    // state can't show a reparent the server will never apply.
+    if (await tx.get(item.id)) return;
+
     if (!item.parent_element_ref) {
         throw new BadMutationError('invalid `parent_element_ref`');
     }

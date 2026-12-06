@@ -34,26 +34,38 @@ import {
  */
 
 /**
- * The role the server resolves for this session on an entity. Mirrors the
- * server's no-header path (the Replicache pusher sends no active-account
- * header): an explicit grant on any session account wins, then a
- * workspace membership in the entity's own workspace, then the entity's
- * `default_role`. Anonymous (no accounts) is always the default role.
+ * The role the server resolves for this session on an entity, or `null`
+ * when it can't be known yet. Mirrors the server's no-header path (the
+ * Replicache pusher sends no active-account header): an explicit grant on
+ * any session account wins, then a workspace membership in the entity's
+ * own workspace, then the entity's `default_role`. Anonymous (no accounts)
+ * is always the default role.
+ *
+ * Unknown (`null`) is not "no access": `entityCapabilities(null)` shows
+ * every control and lets the server decide, as the app did before roles
+ * were mirrored. It is unknown while the session hasn't loaded
+ * (`accountIds: null`), and while the answer hinges on workspace
+ * memberships that haven't loaded or failed to (`memberships: null`) —
+ * treating a failed fetch as "member of nothing" would drop a workspace
+ * editor to the floor and hide every edit control.
  *
  * @param {object} input
  * @param {AuthorizationRules} input.rules The entity's rules.
  * @param {string | null} input.workspaceId The entity's workspace, if any.
- * @param {readonly string[]} input.accountIds Every account in the session.
- * @param {readonly Membership[]} input.memberships The session's
- *   workspace memberships.
- * @returns {AuthorizationRole}
+ * @param {readonly string[] | null} input.accountIds Every account in the
+ *   session; `null` until the session has loaded.
+ * @param {readonly Membership[] | null} input.memberships The session's
+ *   workspace memberships; `null` until they have loaded successfully.
+ * @returns {AuthorizationRole | null}
  */
 export function resolveEntityRole({ rules, workspaceId, accountIds, memberships }) {
+	if (accountIds === null) return null;
 	for (const accountId of accountIds) {
 		const grant = rules.authorized_accounts[accountId];
 		if (grant) return grant.role;
 	}
-	if (workspaceId) {
+	if (workspaceId && accountIds.length > 0) {
+		if (memberships === null) return null;
 		for (const accountId of accountIds) {
 			const membership = memberships.find(
 				(m) => m.accountId === accountId && m.workspaceId === workspaceId
@@ -65,14 +77,14 @@ export function resolveEntityRole({ rules, workspaceId, accountIds, memberships 
 }
 
 /**
- * What a role may do, read off the protocol's role sets. `null` (rules not
- * loaded yet) grants nothing.
+ * What a role may do, read off the protocol's role sets. `null` (role not
+ * known yet) shows everything: the server's role gate decides.
  *
  * @param {AuthorizationRole | null} role
  * @returns {EntityCapabilities}
  */
 export function entityCapabilities(role) {
-	if (!role) return { canEdit: false, canCheck: false, canAppend: false };
+	if (!role) return { canEdit: true, canCheck: true, canAppend: true };
 	return {
 		canEdit: EDIT_ROLES.includes(role),
 		canCheck: CHECK_ROLES.includes(role),
