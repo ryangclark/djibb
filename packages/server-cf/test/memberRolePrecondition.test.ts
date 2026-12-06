@@ -8,7 +8,7 @@
 // role with `expectedRole: <what it read>`. `null` means "not a member yet".
 
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, it, expect } from 'vitest';
+import { beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import type { PushRequestV1, WriteTransaction } from 'replicache';
 
 import { DjibbList } from '../src/list/durable_object';
@@ -21,6 +21,10 @@ import {
 } from '@djibb/protocol/auth/rules';
 import * as changeMemberRole from '@djibb/protocol/list/mutators/changeMemberRole';
 import * as removeMember from '@djibb/protocol/list/mutators/removeMember';
+import {
+    CorruptRulesError,
+    findOwnerAccountId,
+} from '@djibb/protocol/list/mutators/_shared';
 import { ensureD1Schema, resetWorkspaceData } from './helpers/d1';
 
 // ---------- Helpers ----------
@@ -126,10 +130,34 @@ async function setup(suffix: string) {
         targetAccountId: member,
         role: 'editor',
     });
+    const admin = newId('account');
+    await push('changeMemberRole', {
+        listId,
+        targetAccountId: admin,
+        role: 'admin',
+    });
     const seeded = await readRow(stub, listId);
     expect(seeded.rules.authorized_accounts[member]?.role).toBe('editor');
+    expect(seeded.rules.authorized_accounts[admin]?.role).toBe('admin');
 
-    return { listId, stub, owner, member, push };
+    // Same thing as the admin, on its own Replicache client.
+    let adminNextId = 1;
+    const pushAsAdmin = (name: string, body: Record<string, unknown>) =>
+        stub.handlePush({
+            authorizedAccounts: [{ id: admin } as any],
+            authorizedRole: 'admin',
+            listId,
+            pushRequest: makePush({
+                clientGroupID: `${clientGroupID}_admin`,
+                clientID: `${clientID}_admin`,
+                name,
+                mutationId: adminNextId++,
+                accountId: admin,
+                body,
+            }),
+        });
+
+    return { listId, stub, owner, member, admin, push, pushAsAdmin };
 }
 
 // ---------- Role order ----------
@@ -427,6 +455,9 @@ describe('single-owner invariant refusal (GH #162)', () => {
                 reason: 'single_owner',
             }),
         ]);
+        // `message` is developer-only (#161) and the raw invariant text
+        // can name another account, so the refusal carries none.
+        expect(result.data?.refusals?.[0]?.message).toBeUndefined();
         expect((await readRow(stub, listId)).rules).toEqual(before.rules);
 
         // Skip-and-ack: the queue moves on, so the next mutation lands.
@@ -440,5 +471,255 @@ describe('single-owner invariant refusal (GH #162)', () => {
         expect(
             (await readRow(stub, listId)).rules.authorized_accounts[member]?.role
         ).toBe('viewer');
+    });
+});
+
+// ---------- Permanent refusals are not `stale` ----------
+//
+// Callers retry only on `stale`. Refusals that a re-read can never fix
+// carry a non-retryable status and a stable reason code instead.
+
+describe('permanent member refusals carry a reason, not stale', () => {
+    beforeAll(async () => {
+        await ensureD1Schema();
+    });
+    beforeEach(async () => {
+        await resetWorkspaceData();
+    });
+
+    const refusal = (status: string, reason: string) => [
+        expect.objectContaining({ status, reason }),
+    ];
+
+    it('changeMemberRole: admin touching the owner is auth/owner_protected', async () => {
+        const { listId, stub, owner, pushAsAdmin } = await setup('perm_cmr_own');
+        const before = await readRow(stub, listId);
+        const result = await pushAsAdmin('changeMemberRole', {
+            listId,
+            targetAccountId: owner,
+            role: 'viewer',
+        });
+        expect(result.error).toBeNull();
+        expect(result.data?.refusals).toEqual(refusal('auth', 'owner_protected'));
+        expect((await readRow(stub, listId)).rules).toEqual(before.rules);
+    });
+
+    it('changeMemberRole: admin minting an owner is auth/owner_protected', async () => {
+        const { listId, member, pushAsAdmin } = await setup('perm_cmr_mint');
+        const result = await pushAsAdmin('changeMemberRole', {
+            listId,
+            targetAccountId: member,
+            role: 'owner',
+        });
+        expect(result.data?.refusals).toEqual(refusal('auth', 'owner_protected'));
+    });
+
+    it('changeMemberRole: demoting the last owner is precondition/last_owner', async () => {
+        const { listId, stub, owner, push } = await setup('perm_cmr_last');
+        const before = await readRow(stub, listId);
+        const result = await push('changeMemberRole', {
+            listId,
+            targetAccountId: owner,
+            role: 'admin',
+        });
+        expect(result.data?.refusals).toEqual(
+            refusal('precondition', 'last_owner')
+        );
+        expect((await readRow(stub, listId)).rules).toEqual(before.rules);
+    });
+
+    it('removeMember: a non-member is precondition/not_member', async () => {
+        const { listId, push } = await setup('perm_rm_none');
+        const result = await push('removeMember', {
+            listId,
+            targetAccountId: newId('account'),
+        });
+        expect(result.data?.refusals).toEqual(
+            refusal('precondition', 'not_member')
+        );
+    });
+
+    it('removeMember: admin removing the owner is auth/owner_protected', async () => {
+        const { listId, stub, owner, pushAsAdmin } = await setup('perm_rm_own');
+        const before = await readRow(stub, listId);
+        const result = await pushAsAdmin('removeMember', {
+            listId,
+            targetAccountId: owner,
+        });
+        expect(result.data?.refusals).toEqual(refusal('auth', 'owner_protected'));
+        expect((await readRow(stub, listId)).rules).toEqual(before.rules);
+    });
+
+    it('removeMember: removing the last owner is precondition/last_owner', async () => {
+        const { listId, owner, push } = await setup('perm_rm_last');
+        const result = await push('removeMember', {
+            listId,
+            targetAccountId: owner,
+        });
+        expect(result.data?.refusals).toEqual(
+            refusal('precondition', 'last_owner')
+        );
+    });
+
+    it('an expectedRole mismatch is the only stale: no permanent refusal', async () => {
+        const { listId, member, push } = await setup('perm_stale');
+        const result = await push('changeMemberRole', {
+            listId,
+            targetAccountId: member,
+            role: 'admin',
+            expectedRole: 'viewer',
+        });
+        expect(result.error).toBeNull();
+        expect(result.data?.refusals ?? []).toEqual([]);
+    });
+});
+
+// ---------- Inverses carry the precondition ----------
+
+describe('member inverses carry expectedRole', () => {
+    const listId = 'l/invxxxxxxxxxxxxxxxxxx';
+
+    it('changeMemberRole restores the prior role only if the forward role still holds', () => {
+        expect(
+            changeMemberRole.inverse(
+                { listId, targetAccountId: 'a/m', role: 'admin' },
+                { priorRole: 'editor' }
+            )
+        ).toEqual({
+            name: 'changeMemberRole',
+            args: {
+                listId,
+                targetAccountId: 'a/m',
+                role: 'editor',
+                expectedRole: 'admin',
+            },
+        });
+    });
+
+    it('changeMemberRole on a new member undoes via removeMember guarded by the forward role', () => {
+        expect(
+            changeMemberRole.inverse(
+                { listId, targetAccountId: 'a/m', role: 'viewer' },
+                { priorRole: null }
+            )
+        ).toEqual({
+            name: 'removeMember',
+            args: { listId, targetAccountId: 'a/m', expectedRole: 'viewer' },
+        });
+    });
+
+    it('removeMember re-adds only if the target is still not a member', () => {
+        expect(
+            removeMember.inverse(
+                { listId, targetAccountId: 'a/m' },
+                { priorRole: 'editor' }
+            )
+        ).toEqual({
+            name: 'changeMemberRole',
+            args: {
+                listId,
+                targetAccountId: 'a/m',
+                role: 'editor',
+                expectedRole: null,
+            },
+        });
+    });
+
+    it('an undo after someone else changed the role comes back stale, not an overwrite', async () => {
+        await ensureD1Schema();
+        await resetWorkspaceData();
+        const { listId, stub, member, push } = await setup('inv_stale');
+        // Forward: editor -> admin.
+        const forward = {
+            listId,
+            targetAccountId: member,
+            role: 'admin' as const,
+        };
+        await push('changeMemberRole', forward);
+        // Someone else moves the member on.
+        await push('changeMemberRole', {
+            listId,
+            targetAccountId: member,
+            role: 'checker',
+        });
+        // Undo of the forward must not clobber `checker`.
+        const undo = changeMemberRole.inverse(forward, {
+            priorRole: 'editor',
+        })!;
+        await push(undo.name, undo.args as Record<string, unknown>);
+        expect(
+            (await readRow(stub, listId)).rules.authorized_accounts[member]?.role
+        ).toBe('checker');
+    });
+});
+
+// ---------- Corrupt stored rules (already two owners) ----------
+
+describe('corrupt stored rules', () => {
+    beforeAll(async () => {
+        await ensureD1Schema();
+    });
+    beforeEach(async () => {
+        await resetWorkspaceData();
+    });
+
+    it('findOwnerAccountId throws CorruptRulesError, not the post-image invariant error', () => {
+        expect(() =>
+            findOwnerAccountId({
+                authorized_accounts: {
+                    'a/x': { role: 'owner' },
+                    'a/y': { role: 'owner' },
+                },
+                default_role: 'restricted',
+                set_by: 'user',
+            })
+        ).toThrow(CorruptRulesError);
+    });
+
+    it('a mutation over already-corrupt rules skip-and-acks as corrupt_rules and logs loudly', async () => {
+        const { listId, stub, owner, member, push } = await setup('corrupt');
+        // Corrupt the stored rules directly: two owners.
+        await runInDurableObject(stub, async (_i, state) => {
+            state.storage.sql.exec(
+                `UPDATE list_elements SET authorization_rules = ? WHERE id = ?;`,
+                JSON.stringify({
+                    authorized_accounts: {
+                        [owner]: { role: 'owner' },
+                        [member]: { role: 'owner' },
+                    },
+                    default_role: 'restricted',
+                    set_by: 'user',
+                }),
+                listId
+            );
+        });
+
+        const errorSpy = vi.spyOn(console, 'error');
+        try {
+            const result = await push('transferOwnership', {
+                listId,
+                toAccountId: member,
+            });
+            expect(result.error).toBeNull();
+            expect(result.data?.refusals).toEqual([
+                expect.objectContaining({
+                    status: 'precondition',
+                    reason: 'corrupt_rules',
+                }),
+            ]);
+            expect(result.data?.refusals?.[0]?.message).toBeUndefined();
+            expect(
+                errorSpy.mock.calls.some(args =>
+                    args.some(
+                        a =>
+                            typeof a === 'string' &&
+                            a.includes('corrupt') &&
+                            a.includes(listId)
+                    )
+                )
+            ).toBe(true);
+        } finally {
+            errorSpy.mockRestore();
+        }
     });
 });

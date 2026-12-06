@@ -5,6 +5,7 @@ import { AccountRoleEnum, type AuthorizationRules } from '@djibb/protocol/auth/r
 import { ListSchema } from '@djibb/protocol/list';
 import {
     assertSingleOwner,
+    CorruptRulesError,
     countOwners,
     expectedRoleHolds,
     OWNER_ROLES,
@@ -46,6 +47,22 @@ import type {
  *     "at least editor" stays in the caller (read, compare with
  *     `roleAtLeast`, write the exact role with `expectedRole`, re-read on
  *     `stale`).
+ *
+ * Outcomes. Retry (re-read, recompute, re-send) ONLY on `stale`:
+ *   - `stale`: `expectedRole` didn't match the target's current role.
+ *     The only retryable outcome.
+ *   - `gone`: the entity is missing.
+ *   - `auth` / `owner_protected`: a non-owner tried to change the owner
+ *     or grant `owner`. Permanent.
+ *   - `precondition` / `last_owner`: demoting the only owner. Use
+ *     `transferOwnership` first. Permanent.
+ *   - `precondition` / `single_owner`: the post-image would have two
+ *     owners (thrown `SingleOwnerInvariantError`). Permanent.
+ *   - `precondition` / `corrupt_rules`: the stored rules already break
+ *     the single-owner invariant. Permanent; logged server-side.
+ *   - Setting a role the target already has is a successful no-op.
+ * The permanent refusals are skip-and-acked and reported as refusals
+ * with the reason code.
  */
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,
@@ -68,6 +85,13 @@ export const server: ServerMutator<Args> = (
         ? parseStoredAuthorizationRules(row.authorization_rules)
         : null;
     if (!current) return { status: 'gone' };
+    // Stored rules that already have two owners are corruption, not a
+    // client mistake; keep it apart from the post-image `single_owner`.
+    if (countOwners(current) > 1) {
+        throw new CorruptRulesError(
+            'stored rules already have more than one owner'
+        );
+    }
 
     const target = current.authorized_accounts[targetAccountId];
 
@@ -80,7 +104,7 @@ export const server: ServerMutator<Args> = (
         actorRole !== 'owner' &&
         (target?.role === 'owner' || newRole === 'owner')
     ) {
-        return { status: 'stale' };
+        return { status: 'auth', reason: 'owner_protected' };
     }
 
     // Promoting to owner requires the actor to be the current owner —
@@ -104,7 +128,7 @@ export const server: ServerMutator<Args> = (
         // Demoting the last owner is forbidden — same posture as
         // `removeMember`. Use `transferOwnership` to hand off first.
         if (target?.role === 'owner' && countOwners(current) <= 1) {
-            return { status: 'stale' };
+            return { status: 'precondition', reason: 'last_owner' };
         }
         if (target?.role === newRole) return; // idempotent
         nextAccounts = {
@@ -206,6 +230,10 @@ export const capturePreState: CapturePreState<Args> = async (
  * Inverse: restore the prior role, or remove the target if they weren't
  * a member before. Routes through `changeMemberRole` (self) for the
  * first case and `removeMember` for the second.
+ *
+ * Both carry `expectedRole: args.role` (the role the forward set), so an
+ * undo after someone else changed the member comes back `stale` instead
+ * of overwriting their change.
  */
 export const inverse: Inverse<Args> = (args, preState) => {
     const priorRole = (preState as { priorRole?: string | null } | undefined)
@@ -216,6 +244,7 @@ export const inverse: Inverse<Args> = (args, preState) => {
             args: {
                 listId: args.listId,
                 targetAccountId: args.targetAccountId,
+                expectedRole: args.role,
             },
         };
     }
@@ -225,6 +254,7 @@ export const inverse: Inverse<Args> = (args, preState) => {
             listId: args.listId,
             targetAccountId: args.targetAccountId,
             role: priorRole,
+            expectedRole: args.role,
         },
     };
 };

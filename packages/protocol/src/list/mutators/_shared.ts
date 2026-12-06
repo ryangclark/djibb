@@ -13,6 +13,8 @@ import type {
     AuthorizationRules,
 } from '@djibb/protocol/auth/rules';
 import {
+    CoreErrorCode,
+    DjibbError,
     FailedPreconditionError,
     UnexpectedError,
 } from '@djibb/protocol/errors';
@@ -171,11 +173,18 @@ export type ClientMutatorCtx = {
  *
  * The runtime's outcome channel (B.1, ADR 0006) maps these onto
  * `MutationOutcomeStatus` for the client's outcome listener (B.2).
+ *
+ * `stale` is the only retryable status: a caller re-reads and recomputes.
+ * A refusal that a re-read can never fix (role or state the caller can't
+ * change by retrying) returns `auth` or `precondition` with a stable
+ * `reason` code instead (#161). The DO skip-and-acks those and reports
+ * them as refusals; apps map the code to their own wording.
  */
 export type ServerMutatorOutcome =
     | undefined
     | void
-    | { status: 'stale' | 'gone' };
+    | { status: 'stale' | 'gone' }
+    | { status: 'auth' | 'precondition'; reason: string };
 
 export type ServerMutator<A> = (
     args: A,
@@ -386,9 +395,10 @@ export function countOwners(rules: AuthorizationRules): number {
 
 /**
  * Return the account ID currently holding `'owner'` in `rules`, or
- * `null` if the entity is ownerless. Throws when the invariant is
- * already violated — that state should be impossible because every
- * rules-writing path runs through `assertSingleOwner`.
+ * `null` if the entity is ownerless. Throws `CorruptRulesError` when
+ * the stored rules already violate the invariant — that state should be
+ * impossible because every rules-writing path runs through
+ * `assertSingleOwner`.
  */
 export function findOwnerAccountId(
     rules: AuthorizationRules
@@ -397,7 +407,7 @@ export function findOwnerAccountId(
     for (const [accountId, a] of Object.entries(rules.authorized_accounts)) {
         if (a.role !== 'owner') continue;
         if (owner !== null) {
-            throw new SingleOwnerInvariantError(
+            throw new CorruptRulesError(
                 `multiple owners on entity rules (at least "${owner}" and "${accountId}")`
             );
         }
@@ -529,7 +539,8 @@ export function relinquishOwnership(
 }
 
 /**
- * Thrown when a mutation would violate the single-owner invariant.
+ * Thrown when a mutation's post-image would violate the single-owner
+ * invariant (`assertSingleOwner`).
  *
  * A `FailedPreconditionError` (412) subclass so the DO dispatch
  * skip-and-acks it with a `precondition` refusal (reason code
@@ -541,6 +552,20 @@ export function relinquishOwnership(
  * blocks the queue.
  */
 export class SingleOwnerInvariantError extends FailedPreconditionError {}
+
+/**
+ * Thrown when the *stored* rules already break the single-owner
+ * invariant (`findOwnerAccountId` found two owners). That is server-side
+ * corruption, not something the client asked for, so it is kept apart
+ * from `SingleOwnerInvariantError`. The DO still skip-and-acks it (a 500
+ * would wedge the push queue) with reason `corrupt_rules`, and logs it
+ * with `console.error` naming the entity so it surfaces in logs.
+ */
+export class CorruptRulesError extends DjibbError {
+    constructor(message: string) {
+        super(message, CoreErrorCode.UnexpectedError, 500);
+    }
+}
 
 /**
  * The `expectedRole` precondition shared by `changeMemberRole` and

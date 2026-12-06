@@ -41,6 +41,18 @@ import type {
  *     A mismatch returns `stale` and writes nothing. Absent means no
  *     check. Same contract as `changeMemberRole`'s `expectedRole`.
  *
+ * Outcomes. Retry (re-read, recompute, re-send) ONLY on `stale`:
+ *   - `stale`: `expectedRole` didn't match. The only retryable outcome.
+ *   - `gone`: the entity is missing.
+ *   - `precondition` / `not_member`: the target isn't a member.
+ *     Permanent.
+ *   - `auth` / `owner_protected`: a non-owner tried to remove the owner.
+ *     Permanent.
+ *   - `precondition` / `last_owner`: removing the only owner. Use
+ *     `transferOwnership` first. Permanent.
+ * The permanent refusals are skip-and-acked and reported as refusals
+ * with the reason code.
+ *
  * Constructive shape — no pre-state needed; the prior role is recovered
  * via `capturePreState` so the inverse can restore the exact grant.
  * Not in `FRICTION_TIER_MUTATORS` yet; revisit when the members UI
@@ -72,21 +84,22 @@ export const server: ServerMutator<Args> = (
         return { status: 'stale' };
     }
     if (!target) {
-        // Idempotent: removing a non-member is a no-op, not an error.
-        return { status: 'stale' };
+        // Nothing to remove. Permanent, not `stale`: re-reading won't
+        // turn a non-member into a member.
+        return { status: 'precondition', reason: 'not_member' };
     }
 
     // Admins cannot remove owners; only an owner can demote the
     // principal (and only via `transferOwnership`, not removal).
     if (target.role === 'owner' && role !== 'owner') {
-        return { status: 'stale' };
+        return { status: 'auth', reason: 'owner_protected' };
     }
 
     // Cannot remove the last owner — would leave the entity ownerless
     // with no recovery path through this mutator. Use `transferOwnership`
     // to hand the principal off first.
     if (target.role === 'owner' && countOwners(current) <= 1) {
-        return { status: 'stale' };
+        return { status: 'precondition', reason: 'last_owner' };
     }
 
     const nextAccounts = { ...current.authorized_accounts };
@@ -164,6 +177,10 @@ export const capturePreState: CapturePreState<Args> = async (
  * Returns `null` when the target wasn't a member at forward-fire time
  * (nothing to undo) or when the rules block has changed shape in a way
  * we can't safely reverse.
+ *
+ * Carries `expectedRole: null` (the target should still be absent), so an
+ * undo after someone else re-added them comes back `stale` instead of
+ * overwriting their grant.
  */
 export const inverse: Inverse<Args> = (args, preState) => {
     const priorRole = (preState as { priorRole?: string | null } | undefined)
@@ -172,6 +189,7 @@ export const inverse: Inverse<Args> = (args, preState) => {
     return {
         name: 'changeMemberRole',
         args: {
+            expectedRole: null,
             listId: args.listId,
             targetAccountId: args.targetAccountId,
             role: priorRole,
