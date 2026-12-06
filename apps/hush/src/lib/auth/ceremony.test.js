@@ -71,12 +71,33 @@ describe('ceremony requests', () => {
 });
 
 describe('returnTo', () => {
-	it('keeps same-origin paths', () => {
-		expect(safeReturnTo('/giving?x=1')).toBe('/giving?x=1');
+	const ORIGIN = 'https://hush.gifts';
+
+	it('keeps same-origin paths, with query and hash', () => {
+		expect(safeReturnTo('/giving?x=1', ORIGIN)).toBe('/giving?x=1');
+		expect(safeReturnTo('/inbox#top', ORIGIN)).toBe('/inbox#top');
 	});
+
 	it('refuses anything that could leave the site, or loop', () => {
-		for (const bad of ['https://evil.example', '//evil.example', '/\\evil.example', '', null, '/sign-in', '/accounts/verified?code=x']) {
-			expect(safeReturnTo(bad)).toBe('/');
+		for (const bad of [
+			'https://evil.example',
+			'//evil.example',
+			'/\\evil.example',
+			'/\t/evil.example',
+			'/\n/evil.example',
+			'/\u0000x',
+			'/x\u007f',
+			'javascript:alert(1)',
+			'',
+			null,
+			'/sign-in',
+			'/accounts/verified?code=x'
+		]) {
+			expect(safeReturnTo(bad, ORIGIN), JSON.stringify(bad)).toBe('/');
 		}
+	});
+
+	it('normalises dot segments instead of trusting them', () => {
+		expect(safeReturnTo('/giving/../inbox', ORIGIN)).toBe('/inbox');
 	});
 });

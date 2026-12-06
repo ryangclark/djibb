@@ -109,22 +109,33 @@ export function magicLinkRequestBody({ email, origin, challenge }) {
 	};
 }
 
+// Any C0 control character or DEL. Browsers strip tabs and newlines from
+// URLs, which turns `/\t/evil.example` into `//evil.example`.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
 /**
  * Only same-origin paths: never let a stored value send the person
- * off-site after sign-in.
+ * off-site after sign-in. The browser's own URL parser decides, so the
+ * check can't disagree with where navigation would actually go.
  *
  * @param {unknown} value
- * @returns {string}
+ * @param {string} [origin] This app's origin. Defaults to the page's.
+ * @returns {string} a path, query and hash on this origin, or `/`
  */
-export function safeReturnTo(value) {
-	if (
-		typeof value !== 'string' ||
-		!value.startsWith('/') ||
-		value.startsWith('//') ||
-		value.startsWith('/\\')
-	) {
+export function safeReturnTo(value, origin = globalThis.location?.origin ?? 'http://localhost') {
+	if (typeof value !== 'string' || !value.startsWith('/') || CONTROL_CHARS.test(value)) {
 		return '/';
 	}
-	if (value.startsWith('/sign-in') || value.startsWith('/accounts/verified')) return '/';
-	return value;
+	let url;
+	try {
+		url = new URL(value, origin);
+	} catch {
+		return '/';
+	}
+	if (url.origin !== origin) return '/';
+	if (url.pathname.startsWith('/sign-in') || url.pathname.startsWith('/accounts/verified')) {
+		return '/';
+	}
+	return url.pathname + url.search + url.hash;
 }
