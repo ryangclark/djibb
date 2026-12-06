@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hush — terms, entities and flow</title>
+<style>
+  :root {
+    --bg: #fbf8f3; --ink: #2a2522; --muted: #7a6f66; --line: #e4dcd1;
+    --card: #fff; --red: #b8322a; --green: #2f6b4f; --gold: #b07d1a; --blue: #2f5d8a;
+    --decided: #e7f1ea; --proposed: #fdf1dc; --clash: #fbe3e0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 40px 0 6px; border-bottom: 2px solid var(--line); padding-bottom: 6px; }
+  .sub { color: var(--muted); margin: 0 0 8px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .c-dec { background: var(--decided); color: var(--green); }
+  .c-pro { background: var(--proposed); color: var(--gold); }
+  .c-cla { background: var(--clash); color: var(--red); }
+  b.t { font-weight: 650; }
+  code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: #f1ebe2; padding: 0 4px; border-radius: 4px; }
+
+  /* flow */
+  .flow { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 14px; }
+  .stage { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; position: relative; }
+  .stage .n { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .stage h3 { margin: 2px 0 6px; font-size: 15px; }
+  .stage ul { margin: 0; padding-left: 16px; font-size: 13px; }
+  .stage li { margin: 2px 0; }
+  .stage.pro { background: var(--proposed); border-color: #ecd3a6; }
+  @media (max-width: 900px) { .flow { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 520px) { .flow { grid-template-columns: 1fr; } }
+
+  /* knowing table */
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: 12px; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f4eee5; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  tr.clash td { background: var(--clash); }
+  tr.pro td { background: var(--proposed); }
+  .who { white-space: nowrap; }
+  .arrow { font-weight: 700; color: var(--red); }
+  .wrap { overflow-x: auto; }
+
+  /* entities */
+  .ents { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 14px; }
+  @media (max-width: 800px) { .ents { grid-template-columns: 1fr; } }
+  .side { border-radius: 12px; padding: 12px; border: 2px dashed var(--line); }
+  .side.visible { background: #f3f7f4; border-color: #bcd5c5; }
+  .side.hidden { background: #f6f1f7; border-color: #d6c4dc; }
+  .side > h3 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: .06em; }
+  .ent { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  .ent h4 { margin: 0 0 3px; font-size: 14px; }
+  .ent .meta { font-size: 12.5px; color: var(--muted); }
+  .ent .roles { font-size: 13px; margin-top: 4px; }
+  .sec { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; font-size: 12px; margin-right: 4px; background: #faf7f2; }
+
+  /* people */
+  .people { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+  @media (max-width: 800px) { .people { grid-template-columns: 1fr 1fr; } }
+  .p { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; }
+  .p h4 { margin: 0 0 4px; font-size: 15px; }
+
+  .variants { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+  @media (max-width: 800px) { .variants { grid-template-columns: 1fr; } }
+  .v { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; }
+  .v h4 { margin: 0 0 4px; }
+  .note { font-size: 13px; color: var(--muted); margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hush, top down</h1>
+  <p class="sub">The terms, the entities that hold them, and where each one appears in an Exchange's season. Built from <code>apps/hush/CONTEXT.md</code> and Hush ADRs 0001–0005.</p>
+  <div class="legend">
+    <span><span class="chip c-dec">decided</span> settled on the map</span>
+    <span><span class="chip c-pro">proposed</span> my recommendation in this ticket (Q1–Q7), not settled</span>
+    <span><span class="chip c-cla">clash</span> the crossed wire</span>
+  </div>
+
+  <!-- ================= THE CROSSED WIRE ================= -->
+  <h2>1 · The crossed wire: four moments where someone learns something</h2>
+  <p class="sub">Each moment has <b>a different audience</b> and <b>a different secret</b>. Two of them were both being called "reveal".</p>
+  <div class="wrap">
+  <table>
+    <tr><th>Term</th><th>Who learns</th><th>What they learn</th><th>Where it shows up</th><th>When</th><th>Status</th></tr>
+    <tr>
+      <td><b class="t">Name opening</b></td>
+      <td class="who">a <b>giver</b></td>
+      <td>who their giftee is</td>
+      <td>their own inbox → full-screen "Open your name"</td>
+      <td>after a draw, redraw or patch</td>
+      <td><span class="chip c-dec">decided</span> #92, #94</td>
+    </tr>
+    <tr class="clash">
+      <td><b class="t">Signing</b><br><span class="note">today: "reveal", line <code>Revealed:</code></span></td>
+      <td class="who">the <b>other givers</b></td>
+      <td>who made an anonymous claim</td>
+      <td>Claims(W): the service adds <code>Signed:</code> to that one claim</td>
+      <td>whenever the giver asks</td>
+      <td><span class="chip c-dec">mechanism decided</span> #89<br><span class="chip c-pro">rename proposed</span> Q2</td>
+    </tr>
+    <tr class="clash">
+      <td><b class="t">Reveal</b></td>
+      <td class="who">the <b>giftee</b></td>
+      <td>who gave them what</td>
+      <td>the giftee's inbox (the service copies it there)</td>
+      <td>at a set time, on "reveal all", or the giver's "reveal now"</td>
+      <td><span class="chip c-pro">proposed</span> Q1, Q3, Q4</td>
+    </tr>
+    <tr class="pro">
+      <td><b class="t">"Who drew me"</b><br><span class="note">a reveal of an assignment</span></td>
+      <td class="who">the <b>giftee</b></td>
+      <td>who drew their name</td>
+      <td>the giftee's inbox</td>
+      <td>when the Organizer turns it on, or at a set time</td>
+      <td><span class="chip c-pro">proposed</span> Q5</td>
+    </tr>
+  </table>
+  </div>
+  <p class="note">Rule of thumb: <b>giver learns giftee</b> = name opening · <b>givers learn giver</b> = signing · <b>giftee learns giver</b> = reveal. The giftee never reads Claims(W). Everything they learn arrives in their inbox.</p>
+
+  <!-- ================= PEOPLE ================= -->
+  <h2>2 · People: a person holds different roles in different places</h2>
+  <div class="people">
+    <div class="p"><h4>Owner</h4>Keeps a <b class="t">Wishlist</b> all year. Can mark their own item <b class="t">taken</b>. Never sees claims or suggestions on their own list.</div>
+    <div class="p"><h4>Participant</h4>Takes part in one <b class="t">Exchange</b> under a display name used only there. Brings a <b class="t">shared list</b> (the Wishlist or a <b class="t">lens</b> of it). <span class="chip c-pro">Q6</span> or brings none (giver only).</div>
+    <div class="p"><h4>Giver / giftee</h4>Roles <i>within one Exchange</i>. In an assigned Exchange each giver has one <b class="t">assignment</b>; in an open one everyone is both.</div>
+    <div class="p"><h4>Organizer</h4>Runs the Exchange: mode, <b class="t">exclusions</b>, <b class="t">pins</b>, <b class="t">redraw</b>. Usually a giftee too, so <b>never</b> sees the assignments.</div>
+  </div>
+  <p class="note">The <b>Hush service</b> is a fifth actor: an account nobody can sign in to. It owns every hidden entity, runs the draw, and is the only reader of who wrote each claim (from the audit log).</p>
+
+  <!-- ================= ENTITIES ================= -->
+  <h2>3 · Entities: what each one holds and who can read it</h2>
+  <div class="ents">
+    <div class="side visible">
+      <h3>Visible to the giftee</h3>
+      <div class="ent">
+        <h4>Wishlist (W)</h4>
+        <div class="meta">owned by the owner · a List · year-round · <b class="t">items</b>, some <b class="t">open-ended</b></div>
+        <div class="roles">read: owner; other participants too if W itself is the shared list</div>
+      </div>
+      <div class="ent">
+        <h4>Lens</h4>
+        <div class="meta">owned by the owner · copies of chosen W items, each with a <code>Source:</code> line · named for its audience</div>
+        <div class="roles">read: the Exchange's participants, as <code>viewer</code></div>
+      </div>
+      <div class="ent">
+        <h4>Exchange List</h4>
+        <div class="meta">owned by the Organizer · one per occasion per year · participant items (display name, shared-list pointer, <code>Not:</code> exclusions) · year and mode, <span class="chip c-pro">Q4</span> occasion date</div>
+        <div class="roles">read: participants as <code>viewer</code> · service as <code>editor</code></div>
+      </div>
+      <div class="ent">
+        <h4>Inbox <span class="note">(one per person)</span></h4>
+        <div class="meta">owned by the service · their assignments · <span class="chip c-pro">proposed</span> reveals, "who drew me", notices</div>
+        <div class="roles">read: <b>only that person</b>, as <code>viewer</code>. Hidden from everyone else, but nothing in it is hidden from its own person.</div>
+      </div>
+    </div>
+    <div class="side hidden">
+      <h3>Never visible to the giftee</h3>
+      <div class="ent">
+        <h4>Claims(W) <span class="note">(one per Wishlist, shared by every Exchange and every year)</span></h4>
+        <div class="meta">owned by the service ·
+          <span class="sec">Claims</span> <b class="t">claims</b>: count, note, <code>Exchange:</code>, <code>By:</code> if named, <code>Signed:</code>
+          <span class="sec">Suggestions</span> <b class="t">suggestions</b> from givers</div>
+        <div class="roles">read+append: every giver of W, as a narrowed <code>checker</code> (#98) · <b>owner: no role</b></div>
+        <div class="note" style="color:var(--red)">This is why ADR 0027's "switch the giftee to viewer" reveal can't work here: it would open every claim and suggestion, from every Exchange and year, all at once. <span class="chip c-pro">Q1</span></div>
+      </div>
+      <div class="ent">
+        <h4>Draw List <span class="note">(one per Exchange)</span></h4>
+        <div class="meta">owned by the service · pins and a dated log of draws. The pairings themselves live in the inboxes.</div>
+        <div class="roles">read: nobody (the Organizer reads pins through a service call)</div>
+      </div>
+      <div class="ent">
+        <h4>Hush keys <span class="note">(one per giver)</span></h4>
+        <div class="meta">owned by the giver · their own claim ids</div>
+        <div class="roles">read: only that giver</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= FLOW ================= -->
+  <h2>4 · The season: which terms come into play at each stage</h2>
+  <div class="flow">
+    <div class="stage">
+      <div class="n">All year</div>
+      <h3>Keep a Wishlist</h3>
+      <ul><li>owner adds <b class="t">items</b></li><li>order = priority</li><li>optional <b class="t">lens</b> per audience</li></ul>
+    </div>
+    <div class="stage">
+      <div class="n">Fall</div>
+      <h3>Set up the Exchange</h3>
+      <ul><li><b class="t">Organizer</b> forks or creates it</li><li><b class="t">participants</b> join, each linking a <b class="t">shared list</b></li><li>mode: <b class="t">assigned</b> or <b class="t">open</b></li><li>service creates Claims(W) for each linked W</li></ul>
+    </div>
+    <div class="stage">
+      <div class="n">~Thanksgiving</div>
+      <h3>Draw</h3>
+      <ul><li><b class="t">exclusions</b>, <b class="t">pins</b></li><li>service writes each <b class="t">assignment</b> to its giver's inbox</li><li>→ <b class="t">name opening</b></li><li>late joiner = patch, not <b class="t">redraw</b></li></ul>
+    </div>
+    <div class="stage">
+      <div class="n">Dec</div>
+      <h3>Shop</h3>
+      <ul><li>browse "Their list" / "Suggested"</li><li><b class="t">claim</b> (named or anonymous), or retract</li><li>add <b class="t">suggestions</b></li><li>item becomes <b class="t">taken</b></li><li>optional <b class="t">signing</b> to other givers</li></ul>
+    </div>
+    <div class="stage pro">
+      <div class="n">The day · proposed</div>
+      <h3>Reveal</h3>
+      <ul><li>timed, Organizer's "reveal all", or giver's "reveal now"</li><li>service copies each revealed claim to the giftee's inbox</li><li>optional "who drew me"</li></ul>
+    </div>
+    <div class="stage">
+      <div class="n">After · fog</div>
+      <h3>End of season</h3>
+      <ul><li>next year = fork the Exchange (#106)</li><li>claims and assignments stay behind</li><li>open: does last year's taken stay taken?</li></ul>
+    </div>
+  </div>
+
+  <!-- ================= VARIANTS ================= -->
+  <h2>5 · Beyond v1: the same pieces in different shapes <span class="chip c-pro">proposed</span></h2>
+  <div class="variants">
+    <div class="v"><h4>Christmas (v1)</h4>Exchange · dated · everyone is both giver and giftee (open) or has one assignment (assigned).</div>
+    <div class="v"><h4>Birthday · Q6</h4>An <b>open Exchange with one giftee</b>. Everyone else joins as a <b>giver only</b>, with no shared list. Dated. Shares Claims(W), so taken-ness carries over from Christmas.</div>
+    <div class="v"><h4>Standing list · Q7</h4>A birthday with <b>no date</b>, never forked. Claims never expire; an item leaves the list when its owner archives it ("got it, thanks").</div>
+  </div>
+  <p class="note">What v1 would have to allow so these aren't boxed out: an Exchange stores an optional <b>occasion date</b> (Q4), and a participant can join <b>without a shared list</b> (Q6). Neither changes the protocol.</p>
+</main>
+</body>
+</html>
