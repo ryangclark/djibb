@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
-import { ListItemSchema, QuantitySchema } from '@djibb/protocol/list';
+import {
+    ItemDescriptionSchema,
+    ItemNameSchema,
+    ListItemSchema,
+    QuantitySchema,
+} from '@djibb/protocol/list';
 import { NotFoundError } from '@djibb/protocol/errors';
 import { EDIT_ROLES, toStoredValue } from './_shared';
 import type {
@@ -31,9 +36,21 @@ const FieldsSchema = z
     .partial()
     .strict();
 
+/**
+ * The values being *written* are length-capped (`TEXT_LIMITS`).
+ * `expected` stays uncapped so a CAS pre-check can still name text stored
+ * before the cap (e.g. a forward edit trimming it). Undo can't restore such
+ * text: the inverse writes it through `fields`, which is capped, so the
+ * client refuses it with `TextTooLongError` and the server would too.
+ */
+const WriteFieldsSchema = FieldsSchema.extend({
+    description: ItemDescriptionSchema.optional(),
+    name: ItemNameSchema.optional(),
+});
+
 export const argsSchema = z.object({
     id: ListItemSchema.shape.id,
-    fields: FieldsSchema,
+    fields: WriteFieldsSchema,
     /**
      * Optional CAS pre-check. When present, the server compares each
      * listed key to the current row before writing; any mismatch

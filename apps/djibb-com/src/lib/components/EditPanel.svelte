@@ -34,6 +34,7 @@
 
 	import { tick } from 'svelte';
 	import IconX from '@tabler/icons-svelte/icons/x';
+	import { TEXT_LIMITS } from '@djibb/protocol/list';
 
 	/** @type {Props} */
 	let { elem, mutateWithUndo, onClose } = $props();
@@ -51,6 +52,14 @@
 
 	/** @type {HTMLInputElement | undefined} */
 	let name_input = $state();
+
+	// Why a save was refused (e.g. `TextTooLongError` for text stored
+	// before the length caps, which `maxlength` doesn't trim). Shown in the
+	// panel so the edit isn't silently lost.
+	/** @type {string | null} */
+	let save_error = $state(null);
+
+	const limits = $derived(TEXT_LIMITS[elem.type]);
 
 	$effect(() => {
 		// Focus the first field on mount — list keymap can't fire
@@ -95,18 +104,24 @@
 			return;
 		}
 
-		if (elem.type === 'item') {
-			await mutateWithUndo.setItemFields({
-				id: elem.id,
-				fields,
-				expected
-			});
-		} else {
-			await mutateWithUndo.setGroupFields({
-				id: elem.id,
-				fields,
-				expected
-			});
+		save_error = null;
+		try {
+			if (elem.type === 'item') {
+				await mutateWithUndo.setItemFields({
+					id: elem.id,
+					fields,
+					expected
+				});
+			} else {
+				await mutateWithUndo.setGroupFields({
+					id: elem.id,
+					fields,
+					expected
+				});
+			}
+		} catch (err) {
+			save_error = err instanceof Error ? err.message : String(err);
+			return;
 		}
 		onClose();
 	}
@@ -161,6 +176,7 @@
 			<input
 				bind:this={name_input}
 				bind:value={name_draft}
+				maxlength={limits.name}
 				class="w-full border border-slate-300 px-2 py-1 outline-none focus:border-slate-500"
 			/>
 		</label>
@@ -169,6 +185,7 @@
 			<span class="block text-sm text-slate-700 mb-1">Description</span>
 			<textarea
 				bind:value={description_draft}
+				maxlength={limits.description}
 				class="w-full border border-slate-300 px-2 py-1 outline-none focus:border-slate-500"
 				rows="3"
 			></textarea>
@@ -185,6 +202,10 @@
 					class="w-full border border-slate-300 px-2 py-1 outline-none focus:border-slate-500"
 				/>
 			</label>
+		{/if}
+
+		{#if save_error}
+			<p class="text-sm text-red-700 mb-3" role="alert">Not saved: {save_error}</p>
 		{/if}
 
 		<div class="flex gap-2 mt-6">

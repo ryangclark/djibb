@@ -5,7 +5,10 @@ import {
 } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 
-import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
+import {
+    ACTIVE_ACCOUNT_HEADER,
+    PUSH_OUTCOMES_HEADER,
+} from '@djibb/protocol/websocket/constants';
 import worker from '../src/index';
 
 // GH #102 / #128: `@djibb/client` sends `X-Djibb-Active-Account`
@@ -62,7 +65,7 @@ describe('CORS preflight', () => {
                 'authorization',
                 'content-type',
                 'x-replicache-requestid',
-                'x-djibb-active-account',
+                ACTIVE_ACCOUNT_HEADER.toLowerCase(),
                 PUSH_OUTCOMES_HEADER.toLowerCase(),
             ])
         );
@@ -94,5 +97,45 @@ describe('CORS preflight', () => {
         expect(
             response.headers.get('Access-Control-Allow-Credentials')
         ).toBeNull();
+    });
+
+    it('refuses a real state-changing request from a disallowed origin (CSRF)', async () => {
+        // The preflight answer above only stops a *browser*. The real
+        // defence is the CSRF gate: a non-GET whose Origin isn't in
+        // AUTHORIZED_DOMAINS is a 403 before any route runs.
+        const request = new Request('https://api.djibb.com/list/push?id=l/x', {
+            method: 'POST',
+            headers: {
+                Origin: 'https://evil.example',
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({}),
+        });
+        const ctx = createExecutionContext();
+        const response = await worker.fetch(request, env, ctx);
+        await waitOnExecutionContext(ctx);
+
+        expect(response.status).toBe(403);
+    });
+});
+
+describe('CORS response headers', () => {
+    it('exposes Retry-After to a cross-origin reader', async () => {
+        // djibb.com reads `Retry-After` off rate-limited responses
+        // (lib/api/magicLink.js). Cross-origin, a browser hides every
+        // response header that isn't CORS-safelisted or exposed.
+        const request = new Request('https://api.djibb.com/', {
+            headers: { Origin: ALLOWED_ORIGIN },
+        });
+        const ctx = createExecutionContext();
+        const response = await worker.fetch(request, env, ctx);
+        await waitOnExecutionContext(ctx);
+
+        const exposed = (
+            response.headers.get('Access-Control-Expose-Headers') ?? ''
+        )
+            .split(',')
+            .map(h => h.trim().toLowerCase());
+        expect(exposed).toContain('retry-after');
     });
 });

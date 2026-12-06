@@ -304,6 +304,49 @@ export const QuantitySchema = z
 /** Where we want to be, where we can be, and where we are. */
 export type Quantity = z.TypeOf<typeof QuantitySchema>;
 
+/**
+ * Longest `name` / `description` a mutation may write, per element kind,
+ * in UTF-16 code units (`string.length`). Without a cap, an anonymous
+ * submitter could store megabytes per row. Real text is far shorter: a
+ * seed's longest line is ~420 chars and a Hush claim's description is a
+ * short note plus `Exchange:`/`By:` lines. The `list` caps are the ones
+ * `renameList`/`setDescription`/`initList` already enforced.
+ *
+ * Enforced on the *write* path only (mutator args, via {@link cappedText}),
+ * never on the stored-row schemas (`ListSchema`, `ListGroupSchema`,
+ * `ListItemSchema`): the read path parses stored rows with those, so
+ * capping them would make any row written before the cap unreadable. An
+ * over-limit write fails args parsing, which the DO skip-and-acks
+ * (ADR 0020); the client wrapper refuses it before it is enqueued
+ * (`TextTooLongError`).
+ *
+ * Exceptions, which stay uncapped:
+ *  - set-family `expected` values, so a CAS check can still name text
+ *    stored before the cap (undo can't *restore* such text, though: the
+ *    inverse writes it through the capped `fields`);
+ *  - `mintFromBlank` content, which must equal the stored Blank exactly
+ *    (the DO preflight proves that), so a Blank holding long text stays
+ *    mintable.
+ */
+export const TEXT_LIMITS = {
+    list: { name: 200, description: 10_000 },
+    group: { name: 1_000, description: 20_000 },
+    item: { name: 1_000, description: 20_000 },
+} as const;
+
+/** A `name`/`description` string as a mutation may write it (see {@link TEXT_LIMITS}). */
+export function cappedText(
+    kind: keyof typeof TEXT_LIMITS,
+    field: 'name' | 'description'
+) {
+    return z.string().max(TEXT_LIMITS[kind][field]);
+}
+
+/** An item name as written by a mutation. */
+export const ItemNameSchema = cappedText('item', 'name');
+/** An item description as written by a mutation. */
+export const ItemDescriptionSchema = cappedText('item', 'description');
+
 export const ListItemSchema = z.object({
     description: z.string().optional(),
     id: z.string().length(ID_LENGTH + IdTypes['item'].length + 1),
