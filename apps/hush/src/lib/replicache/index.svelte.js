@@ -1,9 +1,14 @@
 // Forked from apps/djibb-com/src/lib/replicache/index.svelte.js at main @ 76d776954 (GH #129; extraction: GH #155).
 // Diff against the base: git diff 76d776954:apps/djibb-com/src/lib/replicache/index.svelte.js HEAD:apps/hush/src/lib/replicache/index.svelte.js
+//
+// Hush changes: the sync loop presents the connect-ceremony Bearer token
+// (`djibbCredential()`) instead of djibb-com's session cookie (root ADR
+// 0024, #59). Hush is off-domain, so the cookie would never be sent.
 
 import { createReplicacheClient, wrapMutators } from '@djibb/client/replicache';
 import { resolveEffectiveAccount } from '@djibb/client/unflushed';
 import { replicacheHost, replicacheSecure } from '$lib/config';
+import { djibbCredential } from '$lib/auth/browser.js';
 import { createUndoRuntime } from './withUndo.svelte.js';
 import { createSyncStatusState } from './syncStatus.svelte.js';
 import { unflushedLedger } from './ledger.js';
@@ -221,6 +226,9 @@ export function InitReplicacheClient({ accountId, listId, onPushStatus }) {
 		listId,
 		baseUrl: replicacheHost,
 		secure: replicacheSecure,
+		// Captured once per client. A renewed token arrives with the next
+		// client; the old one stays valid until it expires.
+		credential: djibbCredential(),
 		onPushStatus
 	});
 }
