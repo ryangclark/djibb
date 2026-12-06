@@ -1,0 +1,22 @@
+@import 'tailwindcss';
+
+/* Hush palette, from the participant-screens prototype (GH #122). */
+@theme {
+	--color-ink: #1d1b26;
+	--color-soft: #6b6878;
+	--color-line: #e6e3ee;
+	--color-paper: #faf8fc;
+	--color-accent: #5b3fd1;
+	--color-accent-wash: #efeaff;
+	--color-warn: #b4541a;
+	--color-warn-wash: #fdeee3;
+	--font-sans: -apple-system, system-ui, sans-serif;
+}
+
+html,
+body {
+	background: var(--color-paper);
+	color: var(--color-ink);
+	font-family: var(--font-sans);
+	-webkit-tap-highlight-color: transparent;
+}
