@@ -1,10 +1,14 @@
 import { z } from 'zod';
 
 import { NotFoundError } from '@djibb/protocol/errors';
-import type { AuthorizationRules } from '@djibb/protocol/auth/rules';
+import {
+    AccountRoleEnum,
+    type AuthorizationRules,
+} from '@djibb/protocol/auth/rules';
 import { ListSchema } from '@djibb/protocol/list';
 import {
     countOwners,
+    expectedRoleHolds,
     OWNER_ROLES,
     parseStoredAuthorizationRules,
     toStoredValue,
@@ -25,13 +29,30 @@ import type {
  *
  * Preconditions (server-checked):
  *   - actor's role must be admin or owner (`requiredRole` gate).
- *   - target must exist in `authorized_accounts`.
+ *   - a target that isn't in `authorized_accounts` is a no-op success.
  *   - cannot remove the last owner (the single-owner invariant allows
  *     zero owners, but losing the principal silently strips the entity
  *     of any "claim ownership" path; we require an explicit
  *     `transferOwnership` first).
  *   - admins cannot remove owners — the principal-vs-non-principal
  *     distinction lives at this gate, not at the DO sql layer.
+ *   - optional `expectedRole` (compare-and-set): when present, the
+ *     target's current role must equal it (`null` = "not a member").
+ *     A mismatch returns `stale` and writes nothing. Absent means no
+ *     check. Same contract as `changeMemberRole`'s `expectedRole`.
+ *
+ * Outcomes. Retry (re-read, recompute, re-send) ONLY on `stale`:
+ *   - `stale`: `expectedRole` didn't match (including `expectedRole:
+ *     <role>` on a non-member). The only retryable outcome.
+ *   - `gone`: the entity is missing.
+ *   - Removing a non-member (no `expectedRole`, or `null`) is a quiet
+ *     idempotent success.
+ *   - `auth` / `owner_protected`: a non-owner tried to remove the owner.
+ *     Permanent.
+ *   - `precondition` / `last_owner`: removing the only owner. Use
+ *     `transferOwnership` first. Permanent.
+ * The permanent refusals are skip-and-acked and reported as refusals
+ * with the reason code.
  *
  * Constructive shape — no pre-state needed; the prior role is recovered
  * via `capturePreState` so the inverse can restore the exact grant.
@@ -41,6 +62,7 @@ import type {
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,
     targetAccountId: z.string().min(1),
+    expectedRole: AccountRoleEnum.nullable().optional(),
 });
 
 export type Args = z.infer<typeof argsSchema>;
@@ -49,7 +71,7 @@ export const name = 'removeMember' as const;
 export const requiredRole = OWNER_ROLES;
 
 export const server: ServerMutator<Args> = (
-    { listId, targetAccountId },
+    { listId, targetAccountId, expectedRole },
     { store, role, nextVersion }
 ) => {
     const row = store.getLiveEntityCasRow(listId);
@@ -59,22 +81,26 @@ export const server: ServerMutator<Args> = (
     if (!current) return { status: 'gone' };
 
     const target = current.authorized_accounts[targetAccountId];
-    if (!target) {
-        // Idempotent: removing a non-member is a no-op, not an error.
+    if (!expectedRoleHolds(target?.role ?? null, expectedRole)) {
         return { status: 'stale' };
     }
+    // Idempotent: removing a non-member succeeds quietly (double-clicks,
+    // two admins at once, CLI re-runs). `expectedRole: null` agrees with
+    // "not a member", so it lands here too; `expectedRole: <role>` on a
+    // non-member was already `stale` above.
+    if (!target) return;
 
     // Admins cannot remove owners; only an owner can demote the
     // principal (and only via `transferOwnership`, not removal).
     if (target.role === 'owner' && role !== 'owner') {
-        return { status: 'stale' };
+        return { status: 'auth', reason: 'owner_protected' };
     }
 
     // Cannot remove the last owner — would leave the entity ownerless
     // with no recovery path through this mutator. Use `transferOwnership`
     // to hand the principal off first.
     if (target.role === 'owner' && countOwners(current) <= 1) {
-        return { status: 'stale' };
+        return { status: 'precondition', reason: 'last_owner' };
     }
 
     const nextAccounts = { ...current.authorized_accounts };
@@ -94,7 +120,7 @@ export const server: ServerMutator<Args> = (
 
 export const client: ClientMutator<Args> = async (
     tx,
-    { listId, targetAccountId },
+    { listId, targetAccountId, expectedRole },
     { timestamp_client }
 ) => {
     const raw = await tx.get(listId);
@@ -105,7 +131,9 @@ export const client: ClientMutator<Args> = async (
     };
     const current = entity.authorization_rules;
     if (!current) return;
-    if (!current.authorized_accounts[targetAccountId]) return;
+    const targetRole = current.authorized_accounts[targetAccountId]?.role;
+    if (!expectedRoleHolds(targetRole ?? null, expectedRole)) return;
+    if (!targetRole) return;
 
     const nextAccounts = { ...current.authorized_accounts };
     delete nextAccounts[targetAccountId];
@@ -150,14 +178,23 @@ export const capturePreState: CapturePreState<Args> = async (
  * Returns `null` when the target wasn't a member at forward-fire time
  * (nothing to undo) or when the rules block has changed shape in a way
  * we can't safely reverse.
+ *
+ * Carries `expectedRole: null` (the target should still be absent), so an
+ * undo after someone else re-added them comes back `stale` instead of
+ * overwriting their grant.
+ *
+ * Removing an owner is not undoable (`null`): re-adding them as `owner`
+ * goes through the promote path, which demotes whoever owns it now.
+ * Matches `changeMemberRole`'s promote-to-owner inverse.
  */
 export const inverse: Inverse<Args> = (args, preState) => {
     const priorRole = (preState as { priorRole?: string | null } | undefined)
         ?.priorRole;
-    if (!priorRole) return null;
+    if (!priorRole || priorRole === 'owner') return null;
     return {
         name: 'changeMemberRole',
         args: {
+            expectedRole: null,
             listId: args.listId,
             targetAccountId: args.targetAccountId,
             role: priorRole,

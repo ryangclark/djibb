@@ -155,7 +155,10 @@ export const server: ServerMutator<Args> = (
         } catch (error) {
             console.warn('`acceptInvitation` setListVersion warned:', error);
         }
-        return { status: 'stale' };
+        // Applied, not `stale`: the invite tombstone above is a real write
+        // at `nextVersion`. Reporting a no-op would make the DO roll the
+        // version back and skip the post-commit fold that flips D1 to
+        // accepted (#163).
     }
 };
 
