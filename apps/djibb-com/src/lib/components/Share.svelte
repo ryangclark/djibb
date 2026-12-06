@@ -37,7 +37,7 @@
 	const DEFAULT_ROLE_OPTIONS = /** @type {const} */ ([
 		{ value: 'restricted', label: 'No public access' },
 		{ value: 'viewer', label: 'Can view' },
-		{ value: 'checker', label: 'Can check items off' },
+		{ value: 'checker', label: 'Can check off and add items' },
 		{ value: 'editor', label: 'Can edit' },
 		{ value: 'ownerless', label: 'Free-for-all (no owner)' }
 	]);

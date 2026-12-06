@@ -15,9 +15,11 @@ export const argsSchema = z.object({
 export type Args = z.infer<typeof argsSchema>;
 
 export const name = 'createListItem' as const;
-// Append is the one mutation widened to `submitter` (ADR 0021): an
-// append-only list (`default_role: 'submitter'`) admits new items while
-// every other mutator stays gated on `EDIT_ROLES`.
+// Append is the one mutation widened to `submitter` (ADR 0021) and, with
+// `setItemQuantity`, one of the two widened to `checker` (GH #98): an
+// append-only list (`default_role: 'submitter'`) admits new items, and a
+// checker can add its own rows, while every other mutator stays gated on
+// `EDIT_ROLES`.
 export const requiredRole = APPEND_ROLES;
 
 export const server: ServerMutator<Args> = ({ item }, { store, role, nextVersion }) => {

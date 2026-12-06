@@ -201,7 +201,7 @@ describe('pull filter — PII gating', () => {
     });
 
     it('editor pull does NOT contain any pending_invites/* keys', async () => {
-        // EDIT_ROLES includes editor/checker; OWNER_ROLES does not.
+        // EDIT_ROLES includes editor; OWNER_ROLES does not.
         // Editors can mutate state but cannot see who's invited.
         const { listId, stub, clientGroupID } = await seedListWithInvite({
             suffix: 'pf_editor',

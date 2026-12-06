@@ -154,9 +154,12 @@ exports:
 
 ### Role gate: `EDIT_ROLES` vs `OWNER_ROLES`
 
-- **`EDIT_ROLES`** — admin, checker, editor, owner, ownerless. Use for
+- **`EDIT_ROLES`** — admin, editor, owner, ownerless. Use for
   most mutators. Anything that mutates list state (rename, archive,
-  set description, create/edit items) fits here.
+  set description, create/edit items) fits here. `checker` is not in
+  it (GH #98); it is admitted only via `CHECK_ROLES` (`setItemQuantity`)
+  and `APPEND_ROLES` (`createListItem`). Don't widen a new mutator to
+  `checker` without amending ADR 0021.
 - **`OWNER_ROLES`** — admin, owner only. Use for mutators that change
   *who else can access the entity*. Currently just `setListAuthRules`.
   The exclusion of `ownerless` is by design: a passing stranger can't
