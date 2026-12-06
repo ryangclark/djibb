@@ -601,7 +601,7 @@ export function InitializeTables(
         `CREATE TABLE IF NOT EXISTS mutations(
             "id" INTEGER NOT NULL,                  -- Per-client mutation ID (Replicache assigns these monotonically per client)
             "client_id" TEXT NOT NULL,              -- ID of the Replicache client that authored the mutation
-            "account_id" TEXT DEFAULT NULL,         -- Acting account, server-stamped (GH #111); NULL = anonymous
+            "account_id" TEXT DEFAULT NULL,         -- Author: held envelope claim, else server-resolved account (GH #111); NULL = anonymous/ambiguous
             "credential_id" TEXT DEFAULT NULL,      -- Acting issued-credential id (ADR 0022 §5); NULL for interactive sessions
             "args" TEXT DEFAULT NULL,               -- Stringified BODY args (envelope fields are NOT stored here; they have their own columns)
             "name" TEXT NOT NULL,                   -- Mutation name
@@ -1979,7 +1979,14 @@ export function setMutation(
      * the request→Account seam and threaded down request-scoped. NULL for
      * interactive sessions and anonymous requests (no token).
      */
-    actingCredentialId: string | null = null
+    actingCredentialId: string | null = null,
+    /**
+     * The audit-log author (GH #111), chosen by the DO: the envelope's
+     * held claim, else the request's resolved account (see `auditAuthor`
+     * in `durable_object.ts`). Defaults to the envelope claim for callers
+     * that predate the server-side stamp.
+     */
+    authorAccountId: string | null = envelope.accountId ?? null
 ) {
     if (!status) {
         throw new ValidationError('missing/invalid mutation status');
@@ -2004,7 +2011,7 @@ export function setMutation(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);`,
             envelope.id,
             envelope.clientID,
-            envelope.accountId,
+            authorAccountId,
             actingCredentialId,
             JSON.stringify(bodyArgs ?? {}),
             envelope.name,

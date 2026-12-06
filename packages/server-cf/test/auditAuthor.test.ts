@@ -3,20 +3,20 @@
  *
  * `mutations.account_id` records who wrote. It used to copy the envelope
  * `accountId` the client sent, which the DO only checked was *one of* the
- * session's accounts — so a signed-in writer could send none (no author)
- * and a multi-account session could pick which account got the blame,
- * while the write itself was authorized by a different account's role.
+ * session's accounts, so a signed-in writer could send none and leave no
+ * author.
  *
- * The rule pinned here: the author is the account the push was
- * *authorized as* — the account whose role was resolved for it:
- *   - `X-Djibb-Active-Account` (when the session holds it) names it;
- *   - else the envelope's own `accountId` names it (when held) — and the
- *     role is then resolved for *that* account, not borrowed from another;
- *   - else the most specific grant among the session's accounts (explicit
- *     > workspace), falling back to the first account at the default floor.
- * A missing envelope `accountId` is filled in with that account; one that
- * names a different (held) account is refused with skip-and-ack.
- * Anonymous writes keep a null author.
+ * The rule pinned here touches ONLY the audit-log author column; who a
+ * mutation runs as (`ctx.accountId`), role resolution, owner selection
+ * and the operator gate behave exactly as before #111:
+ *   - an explicit envelope `accountId` must be an account the session
+ *     holds (else refused, as before) and is the author;
+ *   - no claim -> the session's resolved account: the
+ *     `X-Djibb-Active-Account` header (when held), else the sole account,
+ *     else the one account whose grant won role resolution; null when
+ *     that is ambiguous (several accounts at the winning level, or every
+ *     account at the default floor);
+ *   - anonymous -> null.
  */
 import {
     env,
@@ -35,6 +35,7 @@ import {
 } from '../src/auth/d1';
 import type { DjibbList } from '../src/list/durable_object';
 import { newId } from '@djibb/protocol/id';
+import { OPERATOR_ACCOUNT_ID } from '@djibb/protocol/list';
 import type { Account } from '@djibb/protocol/account';
 import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
 import { ensureD1Schema, resetWorkspaceData } from './helpers/d1';
@@ -49,8 +50,7 @@ beforeEach(async () => {
     await resetWorkspaceData();
 });
 
-async function insertAccount(): Promise<Account> {
-    const id = newId('account');
+async function insertAccount(id: string = newId('account')): Promise<Account> {
     await env.DJIBB_AUTH.prepare(
         `INSERT INTO accounts (
             id, display_name, email, email_verified, flags, image,
@@ -192,6 +192,59 @@ function rename(listId: string, name: string, accountId: string | null) {
     return { name: 'renameList', args: { accountId, listId, name } };
 }
 
+type Rules = {
+    default_role: string;
+    authorized_accounts: Record<string, { role: string }>;
+};
+
+async function entityRules(listId: string): Promise<Rules | null> {
+    const row = await env.DJIBB_AUTH.prepare(
+        'SELECT authorization_rules FROM workspace_entities WHERE id = ?',
+    )
+        .bind(listId)
+        .first<{ authorization_rules: string }>();
+    return row ? (JSON.parse(row.authorization_rules) as Rules) : null;
+}
+
+async function hasEntity(listId: string): Promise<boolean> {
+    return runInDurableObject(stub(listId), async (_i, state) => {
+        const t = state.storage.sql
+            .exec(
+                `SELECT 1 FROM sqlite_master WHERE type='table' AND name='list_elements';`,
+            )
+            .toArray();
+        if (t.length === 0) return false;
+        return (
+            state.storage.sql
+                .exec(`SELECT 1 FROM list_elements WHERE id = ?;`, listId)
+                .toArray().length > 0
+        );
+    });
+}
+
+/** An ownerless List (anonymous create): every account sits at the floor. */
+async function createOwnerlessList() {
+    const listId = newId('list');
+    const res = await postPush(
+        listId,
+        push(`c_anon_${Math.random().toString(36).slice(2)}`, [
+            {
+                name: 'initList',
+                args: { accountId: null, listId, workspaceId: null },
+            },
+        ]),
+    );
+    expect(res.status).toBe(200);
+    return listId;
+}
+
+function addItem(listId: string, accountId: string | null) {
+    return {
+        name: 'renameList',
+        args: { accountId, listId, name: `n-${Math.random()}` },
+    };
+}
+
 describe('audit log author is stamped server-side (GH #111)', () => {
     it('fills a missing envelope accountId from the signed-in principal', async () => {
         const owner = await insertAccount();
@@ -239,30 +292,6 @@ describe('audit log author is stamped server-side (GH #111)', () => {
         });
     });
 
-    it('multi-account: an envelope naming another held account cannot borrow the owner role', async () => {
-        // Session holds A (owner) and B (no grant on this List). Before
-        // #111 the push was authorized by A's owner role but logged as B.
-        const a = await insertAccount();
-        const b = await insertAccount();
-        const { listId } = await createOwnedList(a, await cookieFor(a));
-        const both = await cookieFor(a, b);
-
-        const res = await postPush(
-            listId,
-            push('c_multi_b', [rename(listId, 'blamed-on-b', b.id)]),
-            { Cookie: both },
-        );
-        expect(res.status).toBe(200);
-        // Resolved as B, B is `restricted` → role gate refuses.
-        expect(await listName(listId)).not.toBe('blamed-on-b');
-        const body = (await res.json()) as { refusals: unknown[] };
-        expect(body.refusals).toEqual([
-            expect.objectContaining({ status: 'auth' }),
-        ]);
-        const last = (await auditLog(listId)).at(-1)!;
-        expect(last).toMatchObject({ status: 'skipped', account_id: b.id });
-    });
-
     it('multi-account: with no envelope accountId, the account whose grant authorized the write is recorded', async () => {
         const a = await insertAccount();
         const b = await insertAccount();
@@ -281,28 +310,54 @@ describe('audit log author is stamped server-side (GH #111)', () => {
         expect(last).toMatchObject({ status: 'succeeded', account_id: a.id });
     });
 
-    it('multi-account: envelope accountId that disagrees with X-Djibb-Active-Account is refused (skip-and-ack)', async () => {
+    it('multi-account: with no envelope accountId, a held X-Djibb-Active-Account is recorded', async () => {
         const a = await insertAccount();
         const b = await insertAccount();
-        const { listId } = await createOwnedList(a, await cookieFor(a));
+        const listId = await createOwnerlessList();
         const both = await cookieFor(a, b);
 
         const res = await postPush(
             listId,
-            push('c_multi_hdr', [rename(listId, 'mismatch', b.id)]),
-            { Cookie: both, 'X-Djibb-Active-Account': a.id },
+            push('c_multi_hdr', [rename(listId, 'by-b', null)]),
+            { Cookie: both, 'X-Djibb-Active-Account': b.id },
         );
         expect(res.status).toBe(200);
-        expect(await listName(listId)).not.toBe('mismatch');
-        const body = (await res.json()) as { refusals: unknown[] };
-        expect(body.refusals).toEqual([
-            expect.objectContaining({
-                status: 'auth',
-                reason: 'account_mismatch',
-            }),
-        ]);
+        expect(await listName(listId)).toBe('by-b');
         const last = (await auditLog(listId)).at(-1)!;
-        expect(last).toMatchObject({ status: 'skipped', account_id: a.id });
+        expect(last).toMatchObject({ status: 'succeeded', account_id: b.id });
+    });
+
+    it('multi-account: with no claim and every account at the default floor, the author is null (ambiguous)', async () => {
+        const a = await insertAccount();
+        const b = await insertAccount();
+        const listId = await createOwnerlessList();
+
+        const res = await postPush(
+            listId,
+            push('c_multi_floor', [rename(listId, 'whose', null)]),
+            { Cookie: await cookieFor(a, b) },
+        );
+        expect(res.status).toBe(200);
+        expect(await listName(listId)).toBe('whose');
+        const last = (await auditLog(listId)).at(-1)!;
+        expect(last).toMatchObject({ status: 'succeeded', account_id: null });
+    });
+
+    it('an explicit claim on an account the session does not hold is refused', async () => {
+        const a = await insertAccount();
+        const stranger = await insertAccount();
+        const listId = await createOwnerlessList();
+
+        const res = await postPush(
+            listId,
+            push('c_foreign', [rename(listId, 'spoofed', stranger.id)]),
+            { Cookie: await cookieFor(a) },
+        );
+        expect(res.status).not.toBe(200);
+        expect(await listName(listId)).not.toBe('spoofed');
+        expect(
+            (await auditLog(listId)).some(r => r.account_id === stranger.id),
+        ).toBe(false);
     });
 
     it('anonymous writes keep a null author', async () => {
@@ -323,7 +378,31 @@ describe('audit log author is stamped server-side (GH #111)', () => {
         expect(log.map(r => r.account_id)).toEqual([null, null]);
     });
 
-    it('pre-init: a signed-in initList with no envelope accountId is authored (and owned) by the principal', async () => {
+    // Finding 1: a push whose mutations claim different held accounts.
+    // Every one runs as before #111 (applied) and is logged as its claim.
+    it('multi-account: one push claiming two different held accounts applies both, each logged as its claim', async () => {
+        const a = await insertAccount();
+        const b = await insertAccount();
+        const listId = await createOwnerlessList();
+
+        const res = await postPush(
+            listId,
+            push('c_two_claims', [addItem(listId, a.id), addItem(listId, b.id)]),
+            { Cookie: await cookieFor(a, b) },
+        );
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { refusals: unknown[] };
+        expect(body.refusals).toEqual([]);
+        const log = (await auditLog(listId)).slice(-2);
+        expect(log).toEqual([
+            expect.objectContaining({ status: 'succeeded', account_id: a.id }),
+            expect.objectContaining({ status: 'succeeded', account_id: b.id }),
+        ]);
+    });
+
+    // Finding 2: a signed-in create with no claim stays ownerless, as
+    // before #111. Only the audit author is filled in.
+    it('pre-init: a signed-in initList with no envelope accountId is authored by the principal but stays ownerless', async () => {
         const owner = await insertAccount();
         const cookie = await cookieFor(owner);
         const listId = newId('list');
@@ -345,12 +424,160 @@ describe('audit log author is stamped server-side (GH #111)', () => {
             status: 'succeeded',
             account_id: owner.id,
         });
-        const entity = await env.DJIBB_AUTH.prepare(
-            'SELECT authorization_rules FROM workspace_entities WHERE id = ?',
+        const rules = await entityRules(listId);
+        expect(rules?.authorized_accounts).toEqual({});
+        expect(rules?.default_role).toBe('ownerless');
+    });
+
+    it('pre-init: a multi-account initList with no claim is ownerless and its author null (ambiguous)', async () => {
+        const a = await insertAccount();
+        const b = await insertAccount();
+        const listId = newId('list');
+
+        const res = await postPush(
+            listId,
+            push('c_preinit_multi', [
+                {
+                    name: 'initList',
+                    args: { accountId: null, listId, workspaceId: null },
+                },
+            ]),
+            { Cookie: await cookieFor(b, a) },
+        );
+        expect(res.status).toBe(200);
+        const rules = await entityRules(listId);
+        expect(rules?.authorized_accounts).toEqual({});
+        const [row] = await auditLog(listId);
+        expect(row).toMatchObject({ status: 'succeeded', account_id: null });
+    });
+
+    it('pre-init: a workspace create with no claim is refused even when the first account is a member', async () => {
+        const a = await insertAccount();
+        const b = await insertAccount();
+        const workspaceId = newId('workspace');
+        await env.DJIBB_AUTH.prepare(
+            `INSERT INTO entity_memberships (account_id, entity_id, role, time_updated)
+             VALUES (?, ?, ?, ?)`,
         )
-            .bind(listId)
-            .first<{ authorization_rules: string }>();
-        const rules = JSON.parse(entity!.authorization_rules);
-        expect(rules.authorized_accounts[owner.id]?.role).toBe('owner');
+            .bind(a.id, workspaceId, 'editor', 1_700_000_000)
+            .run();
+        const listId = newId('list');
+
+        const res = await postPush(
+            listId,
+            push('c_preinit_ws', [
+                {
+                    name: 'initList',
+                    args: { accountId: null, listId, workspaceId },
+                },
+            ]),
+            { Cookie: await cookieFor(a, b) },
+        );
+        expect(res.status).not.toBe(200);
+        expect(await hasEntity(listId)).toBe(false);
+    });
+
+    // Finding 3: the operator gate needs an explicit operator claim.
+    it('operator: a null claim from the operator session does not pass the operator gate', async () => {
+        const operator = await insertAccount(OPERATOR_ACCOUNT_ID);
+        const listId = newId('list');
+
+        const res = await postPush(
+            listId,
+            push('c_op_null', [
+                {
+                    name: 'initList',
+                    args: {
+                        accountId: null,
+                        listId,
+                        workspaceId: null,
+                        defaultRole: 'editor',
+                    },
+                },
+            ]),
+            { Cookie: await cookieFor(operator) },
+        );
+        // Whatever the refusal looks like, the privileged create must not land.
+        expect(await hasEntity(listId)).toBe(false);
+        expect(
+            (await auditLog(listId)).filter(r => r.status === 'succeeded'),
+        ).toEqual([]);
+        expect([200, 401, 403]).toContain(res.status);
+    });
+
+    it('operator: an explicit operator claim from the operator session passes the operator gate', async () => {
+        const operator = await insertAccount(OPERATOR_ACCOUNT_ID);
+        const listId = newId('list');
+
+        const res = await postPush(
+            listId,
+            push('c_op_claim', [
+                {
+                    name: 'initList',
+                    args: {
+                        accountId: OPERATOR_ACCOUNT_ID,
+                        listId,
+                        workspaceId: null,
+                        defaultRole: 'editor',
+                    },
+                },
+            ]),
+            { Cookie: await cookieFor(operator) },
+        );
+        expect(res.status).toBe(200);
+        expect((await entityRules(listId))?.default_role).toBe('editor');
+        const [row] = await auditLog(listId);
+        expect(row).toMatchObject({
+            status: 'succeeded',
+            account_id: OPERATOR_ACCOUNT_ID,
+        });
+    });
+
+    // Finding 4: the header must not override initList's own claim.
+    it('pre-init: X-Djibb-Active-Account does not override initList args.accountId', async () => {
+        const a = await insertAccount();
+        const b = await insertAccount();
+        const listId = newId('list');
+
+        const res = await postPush(
+            listId,
+            push('c_preinit_hdr', [
+                {
+                    name: 'initList',
+                    args: { accountId: a.id, listId, workspaceId: null },
+                },
+                rename(listId, 'after-init', a.id),
+            ]),
+            { Cookie: await cookieFor(a, b), 'X-Djibb-Active-Account': b.id },
+        );
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { refusals: unknown[] };
+        expect(body.refusals).toEqual([]);
+        expect((await entityRules(listId))?.authorized_accounts).toEqual({
+            [a.id]: expect.objectContaining({ role: 'owner' }),
+        });
+        expect(await listName(listId)).toBe('after-init');
+        const log = await auditLog(listId);
+        expect(log.map(r => [r.name, r.status, r.account_id])).toEqual([
+            ['initList', 'succeeded', a.id],
+            ['renameList', 'succeeded', a.id],
+        ]);
+    });
+
+    // Finding 5: a non-array `mutations` is a 400, not a 500.
+    it('a push whose `mutations` is not an array is a 400', async () => {
+        const a = await insertAccount();
+        const cookie = await cookieFor(a);
+        const { listId } = await createOwnedList(a, cookie);
+
+        const res = await postPush(
+            listId,
+            {
+                ...push('c_bad', []),
+                mutations: { not: 'an array' } as never,
+            },
+            { Cookie: cookie },
+        );
+        expect(res.status).toBe(400);
     });
 });

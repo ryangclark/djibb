@@ -46,11 +46,13 @@ export type Bindings = {
 export type Variables = {
     authorized_role: AuthorizationRole;
     /**
-     * The account `authorized_role` was resolved for — the account the
-     * request is authorized as, and the author the audit log records
-     * (GH #111). Null for anonymous requests and pre-init entities.
+     * The account `authorized_role` was resolved for, when that is
+     * unambiguous (see `resolveRequestActor`). Used only as the audit-log
+     * author of mutations that make no `accountId` claim (GH #111); it
+     * never changes who a mutation runs as. Null for anonymous requests,
+     * ambiguous multi-account sessions, and pre-init entities.
      */
-    authorized_account_id: string | null;
+    resolved_account_id: string | null;
     entity: EntityRow | null;
     entity_id: string;
     id: DurableObjectId;

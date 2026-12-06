@@ -4,6 +4,7 @@ import {
     canRead,
     requireManager,
     requireReadable,
+    resolvePreInitAuthor,
     resolvePreInitRole,
     resolveRequestActor,
     resolveRequestRole,
@@ -400,13 +401,36 @@ describe('resolveRequestActor', () => {
         ).resolves.toEqual({ role: 'editor', accountId: OTHER_ACCOUNT_ID });
     });
 
-    it('at the default floor, the first account acts', async () => {
+    it('at the default floor, a single account acts', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID),
+                rules: rules({ default_role: 'ownerless' }),
+            }),
+        ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+    });
+
+    it('at the default floor with several accounts, no account (ambiguous)', async () => {
         await expect(
             actor({
                 principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
                 rules: rules({ default_role: 'ownerless' }),
             }),
-        ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+        ).resolves.toEqual({ role: 'ownerless', accountId: null });
+    });
+
+    it('several accounts tied at the winning level: role as before, no account (ambiguous)', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                rules: rules({
+                    authorized_accounts: {
+                        [ACCOUNT_ID]: { role: 'admin' },
+                        [OTHER_ACCOUNT_ID]: { role: 'editor' },
+                    },
+                }),
+            }),
+        ).resolves.toEqual({ role: 'admin', accountId: null });
     });
 
     it('a credential acts as its one account', async () => {
@@ -421,6 +445,41 @@ describe('resolveRequestActor', () => {
                 rules: rules({ default_role: 'ownerless' }),
             }),
         ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+    });
+});
+
+describe('resolvePreInitAuthor', () => {
+    it('a held active account', () => {
+        expect(
+            resolvePreInitAuthor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                activeAccountId: OTHER_ACCOUNT_ID,
+            }),
+        ).toBe(OTHER_ACCOUNT_ID);
+    });
+
+    it('an unheld active account is ignored', () => {
+        expect(
+            resolvePreInitAuthor({
+                principal: sessionPrincipal(ACCOUNT_ID),
+                activeAccountId: 'a/not-held',
+            }),
+        ).toBe(ACCOUNT_ID);
+    });
+
+    it('several accounts and no header: null (ambiguous)', () => {
+        expect(
+            resolvePreInitAuthor({
+                principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
+                activeAccountId: null,
+            }),
+        ).toBeNull();
+    });
+
+    it('anonymous: null', () => {
+        expect(
+            resolvePreInitAuthor({ principal: ANONYMOUS, activeAccountId: null }),
+        ).toBeNull();
     });
 });
 
