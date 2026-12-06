@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { AppendLimitError, BadMutationError } from '@djibb/protocol/errors';
 import { AuthorizationRoleEnum } from '@djibb/protocol/auth/rules';
 import type { AuthorizationRole } from '@djibb/protocol/auth/rules';
-import { ListElementUnion, ListItemSchema } from '@djibb/protocol/list';
+import {
+    ItemDescriptionSchema,
+    ItemNameSchema,
+    ListElementUnion,
+    ListItemSchema,
+} from '@djibb/protocol/list';
 import { IdTypes } from '@djibb/protocol/id';
 import { ListSchema, TemplateSchema } from '@djibb/protocol/list';
 import {
@@ -15,7 +20,11 @@ import {
 import type { ClientMutator, Inverse, ServerMutator } from './_shared';
 
 export const argsSchema = z.object({
-    item: ListItemSchema,
+    // Text is length-capped on write (`TEXT_LIMITS`).
+    item: ListItemSchema.extend({
+        name: ItemNameSchema,
+        description: ItemDescriptionSchema.optional(),
+    }),
 });
 
 export type Args = z.infer<typeof argsSchema>;

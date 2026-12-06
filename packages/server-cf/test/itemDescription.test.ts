@@ -132,7 +132,7 @@ describe('item description survives insert (GH #96)', () => {
         });
     });
 
-    it('createListItem without a description stores the column default', async () => {
+    it('stores an empty description when none is given', async () => {
         const { id: listId, stub } = getStub(IdTypes.list, 'descnone');
         const cg = 'cg_desc_none';
 

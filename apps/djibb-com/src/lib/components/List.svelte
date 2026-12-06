@@ -7,7 +7,7 @@
 
 	import { LIST_ELEMENT_TYPES } from '@djibb/protocol/list/constants';
 
-	import { ListItemSchema, ListSchema, TemplateSchema } from '@djibb/protocol/list';
+	import { ListItemSchema, ListSchema, TemplateSchema, TEXT_LIMITS } from '@djibb/protocol/list';
 	import { IdTypes } from '@djibb/protocol/id';
 	import { z } from 'zod';
 	import { newId } from '@djibb/protocol/id';
@@ -507,6 +507,7 @@
 				<input
 					bind:this={edit_name_input}
 					bind:value={name_draft}
+					maxlength={TEXT_LIMITS.list.name}
 					class="text-2xl border-b border-slate-400 outline-none flex-1"
 					onblur={commitEditName}
 					onkeydown={(e) => {
@@ -616,6 +617,7 @@
 			class="border p-1 pl-2"
 			id="quick_add_list_item-name"
 			name="name"
+			maxlength={TEXT_LIMITS.item.name}
 			placeholder="new item"
 			onkeydown={(e) => {
 				// After a successful submit we refocus this input so the

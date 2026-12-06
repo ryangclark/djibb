@@ -17,7 +17,10 @@ import {
     OPERATOR_ACCOUNT_ID as BIN_OPERATOR_ACCOUNT_ID,
     buildOperatorSeedSql,
     buildServiceSeedSql,
+    checkNewServiceAccountId,
+    ignoredNameWarning,
     mintBearerCredential,
+    parseSeedServiceArgs,
     parseServiceAccountId,
     serviceProviderClientId,
     type SeedCredential,
@@ -57,7 +60,7 @@ async function seedService(
 async function credentialRows(accountId: string) {
     const { results } = await env.DJIBB_AUTH.prepare(
         `SELECT credential_id, time_expires, time_revoked, bound_entity_id, label
-         FROM issued_credentials WHERE account_id = ? ORDER BY time_created`,
+         FROM issued_credentials WHERE account_id = ? ORDER BY time_created, rowid`,
     )
         .bind(accountId)
         .all<{
@@ -116,6 +119,32 @@ describe('seed-service account', () => {
         expect(parseServiceAccountId('a/hush')).toBe('a/hush');
     });
 
+    it("refuses to create a service account with a 21-char id suffix, signup's format", () => {
+        // Signup ids are `a/` + 21 random url-safe chars (`newId('account')`).
+        expect(() => checkNewServiceAccountId(`a/${'h'.repeat(21)}`)).toThrow(
+            /21/,
+        );
+        expect(() => checkNewServiceAccountId(`a/${'h'.repeat(20)}`)).not.toThrow();
+        expect(() => checkNewServiceAccountId(`a/${'h'.repeat(22)}`)).not.toThrow();
+    });
+
+    it('still rotates and revokes an existing service account with a 21-char id', async () => {
+        // Created before the guard existed. Only *creating* such an id is
+        // refused; the account it already is must stay manageable.
+        const legacy = `a/${'h'.repeat(21)}`;
+        expect(parseServiceAccountId(legacy)).toBe(legacy);
+
+        const first = await seedService(legacy);
+        const second = await seedService(legacy);
+        expect(await VerifyBearerCredential(env.DJIBB_AUTH, first.token)).toBeNull();
+        expect(
+            (await VerifyBearerCredential(env.DJIBB_AUTH, second.token))?.account.id,
+        ).toBe(legacy);
+
+        await seedService(legacy, 'revoke');
+        expect(await VerifyBearerCredential(env.DJIBB_AUTH, second.token)).toBeNull();
+    });
+
     it('mirrors the protocol operator id', () => {
         expect(BIN_OPERATOR_ACCOUNT_ID).toBe(OPERATOR_ACCOUNT_ID);
     });
@@ -172,6 +201,65 @@ describe('seed-service account', () => {
             `SELECT COUNT(*) AS count FROM accounts WHERE id = 'a/hush'`,
         ).first<{ count: number }>())!;
         expect(count).toBe(1);
+    });
+
+    it('rotation never leaves the account without a live token, whatever statement fails', async () => {
+        // `wrangler d1 execute --file` is not one transaction: a failure
+        // partway leaves the earlier statements applied. So every prefix
+        // of the rotation SQL must leave at least one working token.
+        const next = await mintBearerCredential();
+        const rotation = buildServiceSeedSql({
+            accountId: 'a/hush',
+            displayName: 'Hush',
+            label: 'hush service',
+            credential: next,
+        });
+
+        for (let applied = 0; applied <= rotation.length; applied++) {
+            await resetWorkspaceData();
+            const first = await seedService('a/hush');
+            await runSql(rotation.slice(0, applied));
+
+            const firstWorks =
+                (await VerifyBearerCredential(env.DJIBB_AUTH, first.token)) !==
+                null;
+            const nextWorks =
+                (await VerifyBearerCredential(env.DJIBB_AUTH, next.token)) !==
+                null;
+            expect(
+                firstWorks || nextWorks,
+                `no live token after ${applied}/${rotation.length} statements`,
+            ).toBe(true);
+            if (applied === rotation.length) {
+                expect(firstWorks).toBe(false);
+                expect(nextWorks).toBe(true);
+            }
+        }
+    });
+
+    it('dry-run SQL uses placeholders, is marked, and cannot lock the service out if run', async () => {
+        const live = await seedService('a/hush');
+        const dryRun = buildServiceSeedSql({
+            accountId: 'a/hush',
+            displayName: 'Hush',
+            label: 'hush service',
+            credential: 'placeholder',
+        });
+
+        expect(dryRun[0]).toMatch(/^-- DRY RUN.*do not run this SQL/);
+        const sql = dryRun.join('\n');
+        expect(sql).toContain('<secret_hash>');
+        expect(sql).not.toMatch(/[0-9a-f]{64}/);
+
+        // Someone runs it anyway: every credential statement fails, so the
+        // live token is neither replaced nor revoked.
+        for (const stmt of dryRun) {
+            await env.DJIBB_AUTH.prepare(stmt).run().catch(() => undefined);
+        }
+        expect(
+            (await VerifyBearerCredential(env.DJIBB_AUTH, live.token))?.account.id,
+        ).toBe('a/hush');
+        expect(await credentialRows('a/hush')).toHaveLength(1);
     });
 
     it('--revoke revokes every live token and mints none', async () => {
@@ -258,5 +346,56 @@ describe('seed-operator SQL (shared builders)', () => {
             (await VerifyBearerCredential(env.DJIBB_AUTH, second.token))
                 ?.account.id,
         ).toBe(OPERATOR_ACCOUNT_ID);
+    });
+});
+
+describe('seed-service arguments', () => {
+    it('parses value flags and switches into one map', () => {
+        const parsed = parseSeedServiceArgs([
+            '--account', 'a/hush', '--name', 'Hush', '--execute', '--local',
+        ]);
+        expect(parsed).toEqual({
+            values: new Map([
+                ['--account', 'a/hush'],
+                ['--name', 'Hush'],
+            ]),
+            switches: new Set(['--execute', '--local']),
+        });
+    });
+
+    it('rejects a value flag whose value is missing', () => {
+        expect(parseSeedServiceArgs(['--account', 'a/hush', '--name'])).toEqual({
+            error: expect.stringMatching(/--name needs a value/),
+        });
+    });
+
+    it('rejects a value flag followed by another flag instead of a value', () => {
+        // Before: `--name --execute` swallowed `--execute` during
+        // validation, then `--name` silently fell back to the default.
+        expect(
+            parseSeedServiceArgs([
+                '--account', 'a/hush', '--name', '--execute', '--local',
+            ]),
+        ).toEqual({ error: expect.stringMatching(/--name needs a value/) });
+        expect(
+            parseSeedServiceArgs(['--account', '--remote']),
+        ).toEqual({ error: expect.stringMatching(/--account needs a value/) });
+    });
+
+    it('rejects unknown and repeated flags', () => {
+        expect(parseSeedServiceArgs(['--acount', 'a/hush'])).toEqual({
+            error: expect.stringMatching(/unknown argument: --acount/),
+        });
+        expect(
+            parseSeedServiceArgs(['--account', 'a/hush', '--account', 'a/other']),
+        ).toEqual({ error: expect.stringMatching(/--account given twice/) });
+    });
+
+    it('warns that --name is ignored for an existing account', () => {
+        expect(ignoredNameWarning('a/hush', 'service', 'Hush')).toMatch(
+            /--name is ignored/,
+        );
+        expect(ignoredNameWarning('a/hush', 'service', undefined)).toBeNull();
+        expect(ignoredNameWarning('a/hush', 'absent', 'Hush')).toBeNull();
     });
 });

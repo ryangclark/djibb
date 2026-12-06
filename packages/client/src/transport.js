@@ -24,7 +24,7 @@
  * about a djibb request is identical.
  */
 
-const ACTIVE_ACCOUNT_HEADER = 'X-Djibb-Active-Account';
+import { ACTIVE_ACCOUNT_HEADER } from '@djibb/protocol/websocket/constants';
 
 /**
  * How a client presents its identity on each request. A strategy contributes

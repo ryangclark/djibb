@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { NotFoundError } from '@djibb/protocol/errors';
-import { ListSchema } from '@djibb/protocol/list';
+import { ListSchema, cappedText } from '@djibb/protocol/list';
 import { EDIT_ROLES, toStoredValue } from './_shared';
 import type {
     CapturePreState,
@@ -18,7 +18,7 @@ import type {
  */
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,
-    description: z.string().max(10_000),
+    description: cappedText('list', 'description'),
     /** Narrow set-family CAS; see renameList for full notes. */
     expected: z
         .object({

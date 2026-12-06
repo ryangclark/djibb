@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { NotFoundError } from '@djibb/protocol/errors';
-import { ListSchema } from '@djibb/protocol/list';
+import { ListSchema, cappedText } from '@djibb/protocol/list';
 import { EDIT_ROLES, toStoredValue } from './_shared';
 import type {
     CapturePreState,
@@ -12,7 +12,7 @@ import type {
 
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,
-    name: z.string().min(1).max(200),
+    name: cappedText('list', 'name').min(1),
     /**
      * Narrow set-family CAS pre-check. When present, the server
      * compares the current entity name to `expected.name`; mismatch

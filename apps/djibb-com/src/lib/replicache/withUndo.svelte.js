@@ -14,6 +14,7 @@ import {
     stackStorageKey,
     tryCoalesce
 } from '@djibb/client/undoStack';
+import { TextTooLongError } from '@djibb/protocol/errors';
 
 /**
  * Per-tab, per-(account, list) undo runtime per ADR 0005.
@@ -245,12 +246,37 @@ export function createUndoRuntime({ client, mutate, accountId, listId, onConfirm
             if (!ok) return false;
         }
 
-        await mutate[entry.inverseName](entry.inverseArgs);
+        try {
+            await mutate[entry.inverseName](entry.inverseArgs);
+        } catch (err) {
+            if (!(err instanceof TextTooLongError)) throw err;
+            // The inverse would restore text longer than `TEXT_LIMITS`
+            // (stored before the caps). It can never apply, so drop the
+            // entry and say why instead of failing silently.
+            commitStack(popLast(stack)[0]);
+            textLimitToast(entry, `Can't undo: ${err.message}`);
+            return false;
+        }
 
         const [next, popped] = popLast(stack);
         commitStack(next);
         if (popped) redoStack = [...redoStack, popped];
         return true;
+    }
+
+    /**
+     * Surface a refused undo/redo through the outcome toast.
+     *
+     * @param {Entry} entry
+     * @param {string} message
+     */
+    function textLimitToast(entry, message) {
+        onToast?.({
+            kind: 'precondition',
+            mutationID: entry.mutationID ?? -1,
+            reason: 'text_too_long',
+            message
+        });
     }
 
     /**
@@ -263,7 +289,14 @@ export function createUndoRuntime({ client, mutate, accountId, listId, onConfirm
         const entry = redoStack[redoStack.length - 1];
         if (!entry) return false;
 
-        await mutate[entry.forwardName](entry.forwardArgs);
+        try {
+            await mutate[entry.forwardName](entry.forwardArgs);
+        } catch (err) {
+            if (!(err instanceof TextTooLongError)) throw err;
+            redoStack = popLast(redoStack)[0];
+            textLimitToast(entry, `Can't redo: ${err.message}`);
+            return false;
+        }
 
         const [next, popped] = popLast(redoStack);
         redoStack = next;

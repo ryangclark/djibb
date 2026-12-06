@@ -66,6 +66,13 @@ export type PushMutationRefusal = {
 export const PUSH_OUTCOMES_HEADER = 'X-Djibb-Push-Outcomes';
 
 /**
+ * Request header naming the account a multi-account session acts as, so
+ * the server pins role resolution to it (`@djibb/client`'s transport sets
+ * it; `auth/resolver.ts` reads it as the cross-account tiebreak).
+ */
+export const ACTIVE_ACCOUNT_HEADER = 'X-Djibb-Active-Account';
+
+/**
  * Typed wire format. Replaces the plain-string `'pull pls'` poke per
  * ADR 0006. Both directions: server → client only today; if/when
  * client → server messages are added, this discriminated union
