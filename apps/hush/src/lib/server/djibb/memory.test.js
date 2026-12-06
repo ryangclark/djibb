@@ -12,6 +12,7 @@ import {
 const ID = 'l/AAAAAAAAAAAAAAAAAAAAA';
 const OLD_ID = 'l/BAAAAAAAAAAAAAAAAAAAA';
 const SECTION = 'g/AAAAAAAAAAAAAAAAAAAAA';
+const ITEM_ID = 'i/AAAAAAAAAAAAAAAAAAAAA';
 
 /** @param {Promise<unknown>} p */
 async function refusal(p) {
@@ -120,6 +121,88 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		await asAdmin.apply(ID, [remove('a/owner', 'owner')]);
 		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
 		expect(members(world)?.['a/owner']).toEqual({ role: 'owner' });
+	});
+
+	/**
+	 * Claims with one item, created through the gateway as djibb would.
+	 *
+	 * @param {Record<string, unknown>} value
+	 * @param {string} [description]
+	 */
+	async function withItem(value, description = '') {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ID, {
+			name: 'Claims',
+			sections: [{ id: SECTION, name: 'C' }]
+		});
+		await hush.apply(ID, [
+			{
+				name: 'createListItem',
+				args: {
+					item: {
+						type: 'item',
+						id: ITEM_ID,
+						name: 'x',
+						description,
+						parent_element_ref: SECTION,
+						references_entity_id: null,
+						value,
+						time_created: '2026-12-06T00:00:00.000Z',
+						time_updated: '2026-12-06T00:00:00.000Z',
+						time_deleted: null,
+						version: 0
+					}
+				}
+			}
+		]);
+		return { world, hush };
+	}
+
+	it("stores a quantity in djibb's canonical key order, so an expected built from a read matches", async () => {
+		// Sent in another key order; djibb's arg parsing (zod) reorders it.
+		const { world, hush } = await withItem({
+			value: 0,
+			target_value: 1,
+			unit: ''
+		});
+		const read = /** @type {any} */ (
+			(await hush.readEntity(ID))?.items[0].value
+		);
+		expect(JSON.stringify(read)).toBe('{"target_value":1,"unit":"","value":0}');
+		await hush.apply(ID, [
+			{
+				name: 'setItemQuantity',
+				// expected in yet another order: parsed too, so still a match.
+				args: {
+					itemId: ITEM_ID,
+					quantity: { ...read, value: 1 },
+					expected: { quantity: { value: 0, unit: '', target_value: 1 } }
+				}
+			}
+		]);
+		expect(world.outcomes.at(-1)?.outcome).toBe('applied');
+		expect((await hush.readEntity(ID))?.items[0].value.value).toBe(1);
+	});
+
+	it('checks setItemFields expected key by key, and writes nothing on a miss', async () => {
+		const { world, hush } = await withItem(
+			{ target_value: 1, unit: '', value: 0 },
+			'a'
+		);
+		const set = (/** @type {Record<string, unknown>} */ expected) =>
+			hush.apply(ID, [
+				{
+					name: 'setItemFields',
+					args: { id: ITEM_ID, fields: { description: 'b' }, expected }
+				}
+			]);
+		await set({ description: 'zzz' });
+		expect(world.outcomes.at(-1)?.outcome).toBe('stale');
+		expect((await hush.readEntity(ID))?.items[0].description).toBe('a');
+		// Only the listed keys are compared.
+		await set({ description: 'a' });
+		expect((await hush.readEntity(ID))?.items[0].description).toBe('b');
 	});
 
 	it('makes item inserts idempotent on the item id', async () => {

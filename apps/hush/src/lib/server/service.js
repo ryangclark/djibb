@@ -9,7 +9,12 @@
  *
  * - `DJIBB_SERVICE_TOKEN`: the `a/hush` Bearer token from `seed-service`.
  * - `HUSH_ID_KEYRING`: the ADR 0006 HMAC keyring as JSON,
- *   `{"current":"A","keys":{"A":"<32+ random bytes, base64url>"}}`.
+ *   `{"current":"A","keys":{"A":"<key>"}}`. Each key string is the key
+ *   itself: its UTF-8 bytes are what the HMAC uses, and it is not
+ *   base64-decoded. Make one from 32 random bytes, base64url-encoded, e.g.
+ *   `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+ *   Never change a key string once ids exist under it; rotate by adding a
+ *   new version.
  *
  * Locally, put both in `apps/hush/.env` (gitignored); mint the token with
  * `npm run seed-service -- --account a/hush --name Hush --execute --local`.

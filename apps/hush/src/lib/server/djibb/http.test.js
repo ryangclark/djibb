@@ -101,6 +101,22 @@ describe('http gateway', () => {
 		expect(calls[1].body.clientGroupID).toBe(calls[0].body.clientGroupID);
 	});
 
+	it('does not retry a 429: it fails at once as a transport error', async () => {
+		const { fetch, calls } = stubFetch(
+			() =>
+				new Response('slow down', {
+					status: 429,
+					headers: { 'Retry-After': '30' }
+				})
+		);
+		const err = await gatewayWith(fetch)
+			.apply(ID, [{ name: 'archiveListItem', args: { id: 'i/a' } }])
+			.catch((e) => e);
+		expect(calls).toHaveLength(1);
+		expect(err).toBeInstanceOf(GatewayError);
+		expect(err).toMatchObject({ code: 'transport', status: 429 });
+	});
+
 	it('throws PushRefusedError for a skip-and-ack refusal', async () => {
 		const { fetch } = stubFetch(() =>
 			json({ refusals: [{ mutationId: 1, status: 'stale' }] })
@@ -189,6 +205,32 @@ describe('http gateway', () => {
 		expect(log[0].args).toEqual({ seq: 1 });
 		expect(calls[0].url.searchParams.get('limit')).toBe('200');
 		expect(calls[1].url.searchParams.get('before')).toBe('3');
+	});
+
+	it('reports audit times in epoch milliseconds (djibb sends seconds)', async () => {
+		const entry = (
+			/** @type {number} */ seq,
+			/** @type {number | null} */ t
+		) => ({
+			seq,
+			account_id: 'a/x',
+			credential_id: null,
+			name: 'initList',
+			status: 'succeeded',
+			args: null,
+			timestamp_server: t
+		});
+		const { fetch } = stubFetch(() =>
+			json({
+				entries: [entry(2, null), entry(1, 1796500000)],
+				nextBefore: null
+			})
+		);
+		const log = await gatewayWith(fetch).readAudit(ID);
+		expect(log.map((e) => e.timeServer)).toEqual([1796500000000, null]);
+		expect(
+			new Date(/** @type {number} */ (log[0].timeServer)).getUTCFullYear()
+		).toBe(2026);
 	});
 
 	it('maps a 403 on the audit log to a forbidden GatewayError', async () => {

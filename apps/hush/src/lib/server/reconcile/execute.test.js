@@ -67,13 +67,15 @@ function everyStep() {
 			type: 'ensureItemFields',
 			entityId: ENTITY,
 			itemId: ITEM,
-			fields: { description: 'Exchange: l/x\nSeen' }
+			fields: { description: 'Exchange: l/x\nSeen' },
+			plannedFrom: { description: 'Exchange: l/x' }
 		},
 		{
 			type: 'ensureItemQuantity',
 			entityId: ENTITY,
 			itemId: ITEM,
-			value: { ...ONE, value: 1 }
+			value: { ...ONE, value: 1 },
+			plannedFrom: ONE
 		},
 		{ type: 'ensureArchived', entityId: ENTITY, itemId: ITEM },
 		{
@@ -109,8 +111,8 @@ describe('execute', () => {
 			'changed',
 			'changed',
 			'sent',
-			'sent',
-			'sent',
+			'changed',
+			'changed',
 			'sent',
 			'sent'
 		]);
@@ -146,6 +148,16 @@ describe('execute', () => {
 				)
 				.map((d) => d.outcome)
 		).toEqual(['unchanged', 'changed', 'changed']);
+		// Item steps read first too: already as wanted, nothing sent.
+		expect(
+			again
+				.filter(
+					(d) =>
+						d.step.type === 'ensureItemFields' ||
+						d.step.type === 'ensureItemQuantity'
+				)
+				.map((d) => d.outcome)
+		).toEqual(['unchanged', 'unchanged']);
 	});
 
 	it('the notice handler is a no-op by default and the step carries no content', async () => {
@@ -333,18 +345,19 @@ describe('execute', () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
 		await hush.createOwned(ENTITY, { name: 'Claims' });
-		// djibb acks a write to a missing item as a success, so the step
-		// can only say it was sent.
+		// Item steps read first, so a missing item is a missing step, not a
+		// write djibb would ack silently.
 		const gone = await execute(hush, [
 			{
 				type: 'ensureItemFields',
 				entityId: ENTITY,
 				itemId: ITEM,
-				fields: { name: 'x' }
+				fields: { name: 'x' },
+				plannedFrom: { name: 'w' }
 			}
-		]);
-		expect(gone[0].outcome).toBe('sent');
-		expect(world.outcomes.at(-1)?.outcome).toBe('gone');
+		]).catch((e) => e);
+		expect(gone.failure.code).toBe('missing');
+		expect(world.pushes).toHaveLength(1); // the create only
 
 		await world.plant('a/mallory', 'l/BAAAAAAAAAAAAAAAAAAAA');
 		const unreadable = await execute(hush, [
@@ -496,5 +509,196 @@ describe('ensureRole modes', () => {
 		const err = await execute(hush, [step]).catch((e) => e);
 		expect(err.failure.code).toBe('guard');
 		expect(auntRole(world)).toBe('viewer');
+	});
+});
+
+describe('item steps: compare-and-set against the planned value', () => {
+	const PLANNED = { target_value: 1, unit: '', value: 0 };
+
+	/**
+	 * Claims(W) with one claim row at `PLANNED`, written in djibb's
+	 * canonical key order.
+	 */
+	async function withClaim() {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, {
+			name: 'Claims',
+			sections: [{ id: SECTION, name: 'Claims' }]
+		});
+		await execute(hush, [
+			{
+				type: 'ensureItem',
+				entityId: ENTITY,
+				item: {
+					id: ITEM,
+					parentId: SECTION,
+					name: 'i/wish',
+					description: 'Exchange: l/x',
+					referencesEntityId: null,
+					value: PLANNED
+				}
+			}
+		]);
+		return { world, hush };
+	}
+
+	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
+	const item = (world) =>
+		/** @type {any} */ (world.entities.get(ENTITY)?.elements.get(ITEM));
+	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
+	const itemWrites = (world) =>
+		world.outcomes.filter(
+			(o) => o.name === 'setItemQuantity' || o.name === 'setItemFields'
+		);
+
+	/** @param {number} value @returns {import('./steps.js').EnsureItemQuantityStep} */
+	const restore = (value) => ({
+		type: 'ensureItemQuantity',
+		entityId: ENTITY,
+		itemId: ITEM,
+		value: { ...PLANNED, value },
+		plannedFrom: PLANNED
+	});
+
+	describe('ensureItemQuantity', () => {
+		it('writes with expected set to the planned value', async () => {
+			const { world, hush } = await withClaim();
+			const done = await execute(hush, [restore(1)]);
+			expect(done[0].outcome).toBe('changed');
+			expect(item(world).value.value).toBe(1);
+			const sent = world.pushes.at(-1);
+			expect(sent?.names).toEqual(['setItemQuantity']);
+			expect(world.lastArgs()?.expected).toEqual({ quantity: PLANNED });
+		});
+
+		it('is unchanged, sending nothing, when the item is already at the value', async () => {
+			const { world, hush } = await withClaim();
+			const done = await execute(hush, [restore(0)]);
+			expect(done[0].outcome).toBe('unchanged');
+			expect(itemWrites(world)).toEqual([]);
+		});
+
+		it('never undoes a claim that lands between the read and the write', async () => {
+			const { world, hush } = await withClaim();
+			// A giver claims 2 just before the service's write lands.
+			world.interleave(() => {
+				item(world).value = { ...PLANNED, value: 2 };
+			});
+			const done = await execute(hush, [restore(1)]);
+			expect(itemWrites(world).map((o) => o.outcome)).toEqual(['stale']);
+			expect(done[0].outcome).toBe('superseded');
+			expect(item(world).value.value).toBe(2);
+		});
+
+		it('leaves an item that moved before the step alone, sending nothing', async () => {
+			const { world, hush } = await withClaim();
+			item(world).value = { ...PLANNED, value: 3 };
+			const done = await execute(hush, [restore(1)]);
+			expect(done[0].outcome).toBe('superseded');
+			expect(itemWrites(world)).toEqual([]);
+			expect(item(world).value.value).toBe(3);
+		});
+
+		it('compares values regardless of key order', async () => {
+			const { world, hush } = await withClaim();
+			const done = await execute(hush, [
+				{ ...restore(1), plannedFrom: { value: 0, unit: '', target_value: 1 } }
+			]);
+			expect(done[0].outcome).toBe('changed');
+			expect(item(world).value.value).toBe(1);
+		});
+
+		it("ends as a conflict, not a loop, when djibb's stored key order defeats the CAS", async () => {
+			const { world, hush } = await withClaim();
+			// A row stored in another key order, which only a write outside
+			// djibb's mutator path (direct SQL, a legacy row) can leave: djibb
+			// compares the stored JSON string, so no expected can ever match.
+			item(world).value = { value: 0, target_value: 1, unit: '' };
+			const err = await execute(hush, [restore(1)], { maxAttempts: 2 }).catch(
+				(e) => e
+			);
+			expect(err.failure.code).toBe('conflict');
+			expect(err.failure.message).toMatch(/key order/);
+			expect(item(world).value.value).toBe(0);
+		});
+
+		it('is missing when the item is gone', async () => {
+			const { world, hush } = await withClaim();
+			item(world).archived = true;
+			const err = await execute(hush, [restore(1)]).catch((e) => e);
+			expect(err.failure.code).toBe('missing');
+		});
+	});
+
+	describe('ensureItemFields', () => {
+		/** @param {string} description @returns {import('./steps.js').EnsureItemFieldsStep} */
+		const sign = (description) => ({
+			type: 'ensureItemFields',
+			entityId: ENTITY,
+			itemId: ITEM,
+			fields: { description },
+			plannedFrom: { description: 'Exchange: l/x' }
+		});
+
+		it('writes with expected set to the planned values of the fields it sets', async () => {
+			const { world, hush } = await withClaim();
+			const done = await execute(hush, [
+				sign('Exchange: l/x\nSigned: a/grandma')
+			]);
+			expect(done[0].outcome).toBe('changed');
+			expect(item(world).description).toBe('Exchange: l/x\nSigned: a/grandma');
+			expect(world.lastArgs()?.expected).toEqual({
+				description: 'Exchange: l/x'
+			});
+		});
+
+		it('never overwrites an edit to the same field that lands between the read and the write', async () => {
+			const { world, hush } = await withClaim();
+			world.interleave(() => {
+				item(world).description = 'Exchange: l/x\nSign: on the day';
+			});
+			const done = await execute(hush, [
+				sign('Exchange: l/x\nSigned: a/grandma')
+			]);
+			expect(itemWrites(world).map((o) => o.outcome)).toEqual(['stale']);
+			expect(done[0].outcome).toBe('superseded');
+			expect(item(world).description).toBe('Exchange: l/x\nSign: on the day');
+		});
+
+		it('lets an edit to a different field stand, with no retry', async () => {
+			const { world, hush } = await withClaim();
+			world.interleave(() => {
+				item(world).name = 'i/renamed';
+			});
+			const done = await execute(hush, [sign('Exchange: l/x\nSeen')]);
+			expect(itemWrites(world).map((o) => o.outcome)).toEqual(['applied']);
+			expect(done[0].outcome).toBe('changed');
+			expect(item(world)).toMatchObject({
+				name: 'i/renamed',
+				description: 'Exchange: l/x\nSeen'
+			});
+		});
+
+		it('is unchanged when the fields already hold', async () => {
+			const { world, hush } = await withClaim();
+			const done = await execute(hush, [
+				{
+					...sign('Exchange: l/x'),
+					plannedFrom: { description: 'Exchange: l/x' }
+				}
+			]);
+			expect(done[0].outcome).toBe('unchanged');
+			expect(itemWrites(world)).toEqual([]);
+		});
+
+		it('refuses a step whose planned values do not cover exactly the fields it sets', async () => {
+			const { world, hush } = await withClaim();
+			const err = await execute(hush, [
+				{ ...sign('x'), fields: { description: 'x', name: 'y' } }
+			]).catch((e) => e);
+			expect(err.failure.code).toBe('guard');
+			expect(itemWrites(world)).toEqual([]);
+		});
 	});
 });

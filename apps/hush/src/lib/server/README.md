@@ -95,6 +95,11 @@ And from ADR 0006 and the 2026-12-05 design review:
     rosters), where only the service decides roles.
   - The one planned exception is the service's own drop from `admin` to
     `viewer` on a closed Exchange List: `exact`, on its own row only.
+- [ ] **Never overwrite a claim or an edit that landed after the
+      snapshot.** Enforced: `ensureItemQuantity` and `ensureItemFields`
+      carry `plannedFrom`, write only while the item still reads that way,
+      send it as djibb's `expected`, and confirm by reading back. An item
+      that moved is `superseded`, left for the next reconcile.
 - [ ] **Never put content in a notice.** Enforced by type: `ensureNotice`
       carries an account, a kind and a dedupe key, nothing else.
 - [ ] **Never read the keyring or the token from `$env` outside

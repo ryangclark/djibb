@@ -266,13 +266,15 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 				type: 'ensureItemFields',
 				entityId,
 				itemId,
-				fields: { description: 'Exchange: l/x\nSeen' }
+				fields: { description: 'Exchange: l/x\nSeen' },
+				plannedFrom: { description: 'Exchange: l/x' }
 			},
 			{
 				type: 'ensureItemQuantity',
 				entityId,
 				itemId,
-				value: { ...one, value: 1 }
+				value: { ...one, value: 1 },
+				plannedFrom: one
 			},
 			{
 				type: 'ensureNotice',
@@ -299,5 +301,136 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 
 		await execute(hush(), [{ type: 'ensureArchived', entityId, itemId }]);
 		expect((await hush().readEntity(entityId))?.items).toEqual([]);
+	});
+
+	describe('item compare-and-set', () => {
+		/**
+		 * An inbox with one item, `value` stored exactly as given.
+		 *
+		 * @param {Record<string, unknown>} value
+		 */
+		async function inboxWithItem(value) {
+			const entityId = await i.inbox(`a/${randomString(8)}`);
+			const section = await i.section(entityId, 'inbox');
+			const itemId = await i.inboxCopy(`i/${randomString(21)}`);
+			await hush().createOwned(entityId, {
+				name: 'Inbox',
+				sections: [{ id: section, name: 'Inbox' }]
+			});
+			const ts = new Date().toISOString();
+			await hush().apply(entityId, [
+				{
+					name: 'createListItem',
+					args: {
+						item: {
+							type: 'item',
+							id: itemId,
+							name: 'x',
+							description: 'Exchange: l/x',
+							parent_element_ref: section,
+							references_entity_id: null,
+							value,
+							time_created: ts,
+							time_updated: ts,
+							time_deleted: null,
+							version: 0
+						}
+					}
+				}
+			]);
+			return { entityId, itemId };
+		}
+		const PLANNED = { target_value: 1, unit: '', value: 0 };
+
+		it('a claim that lands between the read and the write is never undone', async () => {
+			const { entityId, itemId } = await inboxWithItem(PLANNED);
+			const inner = hush();
+			let raced = false;
+			/** @type {import('./gateway.js').DjibbGateway} */
+			const racing = {
+				...inner,
+				async apply(id, mutations) {
+					if (!raced) {
+						raced = true;
+						await inner.apply(id, [
+							{
+								name: 'setItemQuantity',
+								args: { itemId, quantity: { ...PLANNED, value: 2 } }
+							}
+						]);
+					}
+					return inner.apply(id, mutations);
+				}
+			};
+			const done = await execute(racing, [
+				{
+					type: 'ensureItemQuantity',
+					entityId,
+					itemId,
+					value: { ...PLANNED, value: 1 },
+					plannedFrom: PLANNED
+				}
+			]);
+			expect(done[0].outcome).toBe('superseded');
+			expect((await hush().readEntity(entityId))?.items[0].value.value).toBe(2);
+		});
+
+		it('an edit to the same field that lands first is never overwritten', async () => {
+			const { entityId, itemId } = await inboxWithItem(PLANNED);
+			await hush().apply(entityId, [
+				{
+					name: 'setItemFields',
+					args: {
+						id: itemId,
+						fields: { description: 'Exchange: l/x\nSign: never' }
+					}
+				}
+			]);
+			const done = await execute(hush(), [
+				{
+					type: 'ensureItemFields',
+					entityId,
+					itemId,
+					fields: { description: 'Exchange: l/x\nSigned: a/viewer' },
+					plannedFrom: { description: 'Exchange: l/x' }
+				}
+			]);
+			expect(done[0].outcome).toBe('superseded');
+			expect((await hush().readEntity(entityId))?.items[0].description).toBe(
+				'Exchange: l/x\nSign: never'
+			);
+		});
+
+		it("pins djibb: quantities are stored in canonical key order, so a client's key order can't defeat expected", async () => {
+			// Sent in another key order; djibb's arg parsing reorders it on write.
+			const { entityId, itemId } = await inboxWithItem({
+				value: 0,
+				target_value: 1,
+				unit: ''
+			});
+			const done = await execute(hush(), [
+				{
+					type: 'ensureItemQuantity',
+					entityId,
+					itemId,
+					value: { ...PLANNED, value: 1 },
+					plannedFrom: PLANNED
+				}
+			]);
+			expect(done[0].outcome).toBe('changed');
+			expect((await hush().readEntity(entityId))?.items[0].value.value).toBe(1);
+		});
+	});
+
+	it('reports audit times in epoch milliseconds', async () => {
+		const id = await i.roster(`l/${randomString(21)}`);
+		const before = Date.now();
+		await hush().createOwned(id, { name: 'Roster' });
+		const [entry] = await hush().readAudit(id);
+		// djibb stores whole seconds, so allow the truncation.
+		expect(entry.timeServer).toBeGreaterThanOrEqual(
+			Math.floor(before / 1000) * 1000
+		);
+		expect(entry.timeServer).toBeLessThanOrEqual(Date.now() + 1000);
 	});
 });

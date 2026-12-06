@@ -40,6 +40,7 @@ import {
 	GatewayError,
 	PushRefusedError,
 	assertAllowedMutation,
+	canonicalQuantity,
 	createOwnedVia,
 	initListMutation
 } from './gateway.js';
@@ -111,6 +112,8 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 	 * @type {{ accountId: string, id: string, name: string, outcome: MutationOutcome }[]}
 	 */
 	const outcomes = [];
+	/** @type {Record<string, any> | undefined} */
+	let lastArgs;
 
 	/**
 	 * @param {MemoryEntity} e
@@ -241,7 +244,7 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 						parentId: item.parent_element_ref,
 						childIds: [],
 						referencesEntityId: item.references_entity_id ?? null,
-						value: structuredClone(item.value),
+						value: canonicalQuantity(item.value),
 						archived: false
 					});
 				}
@@ -252,25 +255,51 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 				if (!EDIT_ROLES.includes(role)) return 'auth';
 				const item = e.elements.get(a.id);
 				if (!item || item.type !== 'item' || item.archived) return 'gone';
+				// djibb's updateListItemFields: each listed `expected` key is
+				// compared as JSON against the stored column; any miss writes
+				// nothing.
+				if (a.expected) {
+					/** @type {Record<string, unknown>} */
+					const stored = {
+						name: item.name,
+						description: item.description,
+						parent_element_ref: item.parentId,
+						references_entity_id: item.referencesEntityId,
+						value: item.value
+					};
+					for (const [k, v] of Object.entries(a.expected)) {
+						if (
+							JSON.stringify(stored[k]) !==
+							JSON.stringify(
+								k === 'value' ? canonicalQuantity(/** @type {any} */ (v)) : v
+							)
+						)
+							return 'stale';
+					}
+				}
 				const f = a.fields;
 				if (f.name !== undefined) item.name = f.name;
 				if (f.description !== undefined) item.description = f.description;
 				if (f.references_entity_id !== undefined)
 					item.referencesEntityId = f.references_entity_id;
-				if (f.value !== undefined) item.value = structuredClone(f.value);
+				if (f.value !== undefined) item.value = canonicalQuantity(f.value);
 				return 'applied';
 			}
+			// Quantities are stored in canonical key order: djibb zod-parses
+			// mutator args (quantity and expected alike) before writing or
+			// comparing, which puts their keys in schema order.
 			case 'setItemQuantity': {
 				if (!CHECK_ROLES.includes(role)) return 'auth';
 				const item = e.elements.get(a.itemId);
 				if (!item || item.type !== 'item' || item.archived) return 'gone';
 				if (
 					a.expected !== undefined &&
-					JSON.stringify(item.value) !== JSON.stringify(a.expected.quantity)
+					JSON.stringify(item.value) !==
+						JSON.stringify(canonicalQuantity(a.expected.quantity))
 				) {
 					return 'stale';
 				}
-				item.value = structuredClone(a.quantity);
+				item.value = canonicalQuantity(a.quantity);
 				return 'applied';
 			}
 			case 'archiveListItem': {
@@ -328,7 +357,9 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 								description,
 								parentId,
 								referencesEntityId,
-								value
+								// A pull reorders a quantity's keys to schema
+								// order (zod), whatever order it was stored in.
+								value: canonicalQuantity(value)
 							})
 						)
 				});
@@ -361,6 +392,7 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 				/** @type {import('@djibb/client/oneshot').PushRefusal[]} */
 				const refusals = [];
 				mutations.forEach((m, i) => {
+					lastArgs = structuredClone(m.args);
 					const outcome = run(accountId, id, m);
 					outcomes.push({ accountId, id, name: m.name, outcome });
 					entities.get(id)?.audit.push({
@@ -399,6 +431,8 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 		entities,
 		pushes,
 		outcomes,
+		/** The args of the last mutation pushed, for assertions. */
+		lastArgs: () => lastArgs,
 		/**
 		 * Run `fn` just before the next push lands, as if another writer (a
 		 * human editing the same rules) got there first. Queued calls run

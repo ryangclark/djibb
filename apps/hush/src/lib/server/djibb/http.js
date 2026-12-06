@@ -24,7 +24,7 @@ import {
 
 /** `/list/audit` serves at most 200 rows a page. */
 const AUDIT_PAGE = 200;
-/** A push is retried once, with the same client, on a transport fault. */
+/** A push is retried once, with the same client, on a network fault or 5xx (never a 429). */
 const PUSH_ATTEMPTS = 2;
 
 /**
@@ -120,7 +120,12 @@ export function createHttpGateway({
 					name: e.name,
 					status: e.status,
 					args: e.args ? safeParse(e.args) : null,
-					timeServer: e.timestamp_server ?? null
+					// djibb sends epoch seconds (`strftime('%s')`); the port
+					// speaks milliseconds, like `Date.now()`.
+					timeServer:
+						typeof e.timestamp_server === 'number'
+							? e.timestamp_server * 1000
+							: null
 				});
 			}
 			before = page.nextBefore;
@@ -169,10 +174,10 @@ export function createHttpGateway({
 				);
 				break;
 			} catch (err) {
-				const transient =
-					!(err instanceof DjibbHttpError) ||
-					err.status >= 500 ||
-					err.status === 429;
+				// A network fault or a 5xx is retried once. A 429 is not: an
+				// immediate retry only spends more of the rate limit, so it
+				// fails now and the next reconcile tries again.
+				const transient = !(err instanceof DjibbHttpError) || err.status >= 500;
 				if (!transient || attempt >= PUSH_ATTEMPTS) rethrow(err, `push ${id}`);
 			}
 		}

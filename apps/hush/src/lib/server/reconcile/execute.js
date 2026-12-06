@@ -19,7 +19,9 @@
 import {
 	OwnerCheckError,
 	PushRefusedError,
-	GatewayError
+	GatewayError,
+	canonicalQuantity,
+	sameQuantity
 } from '../djibb/gateway.js';
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
@@ -31,12 +33,14 @@ import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
 /**
  * - `changed`: the step wrote something.
  * - `unchanged`: the state was already as the step wants.
+ * - `superseded`: the item moved since the step was planned (a giver's
+ *   claim, a human's edit), so the step wrote nothing and leaves it to the
+ *   next reconcile.
  * - `sent`: written without a read first, idempotent on djibb's side
- *   (item steps, `createOwned`, notices), so it can't tell whether anything
- *   changed. djibb acks a write to a missing item as a success, so `sent`
- *   doesn't promise the item exists; the planner works from the snapshot.
+ *   (`ensureItem`, `ensureArchived`, `createOwned`, notices), so it can't
+ *   tell whether anything changed.
  *
- * @typedef {{ step: Step, outcome: 'changed' | 'unchanged' | 'sent' }} StepResult
+ * @typedef {{ step: Step, outcome: 'changed' | 'unchanged' | 'superseded' | 'sent' }} StepResult
  */
 
 /**
@@ -258,7 +262,9 @@ async function applyStep(gateway, step, opts) {
 							description: item.description,
 							parent_element_ref: item.parentId,
 							references_entity_id: item.referencesEntityId,
-							value: item.value,
+							// Stored in djibb's canonical key order, so a
+							// later `expected` built from a read matches it.
+							value: canonicalQuantity(item.value),
 							time_created: ts,
 							time_updated: ts,
 							time_deleted: null,
@@ -271,28 +277,63 @@ async function applyStep(gateway, step, opts) {
 		}
 
 		case 'ensureItemFields': {
-			/** @type {Record<string, unknown>} */
-			const fields = {};
-			if (step.fields.name !== undefined) fields.name = step.fields.name;
-			if (step.fields.description !== undefined)
-				fields.description = step.fields.description;
-			if (step.fields.referencesEntityId !== undefined) {
-				fields.references_entity_id = step.fields.referencesEntityId;
+			const keys = Object.keys(step.fields).sort();
+			const planned = Object.keys(step.plannedFrom ?? {}).sort();
+			if (
+				keys.length === 0 ||
+				JSON.stringify(keys) !== JSON.stringify(planned)
+			) {
+				throw new StepError(
+					'guard',
+					step,
+					'plannedFrom must hold the planned values of exactly the fields being set'
+				);
 			}
-			await gateway.apply(step.entityId, [
-				{ name: 'setItemFields', args: { id: step.itemId, fields } }
-			]);
-			return 'sent';
+			const wire = (/** @type {import('./steps.js').ItemFields} */ f) => {
+				/** @type {Record<string, unknown>} */
+				const out = {};
+				if (f.name !== undefined) out.name = f.name;
+				if (f.description !== undefined) out.description = f.description;
+				if (f.referencesEntityId !== undefined) {
+					out.references_entity_id = f.referencesEntityId;
+				}
+				return out;
+			};
+			/** @param {import('../djibb/gateway.js').ItemRow} item @param {import('./steps.js').ItemFields} f */
+			const holds = (item, f) =>
+				(f.name === undefined || item.name === f.name) &&
+				(f.description === undefined || item.description === f.description) &&
+				(f.referencesEntityId === undefined ||
+					item.referencesEntityId === f.referencesEntityId);
+			return applyItemDelta(gateway, step, opts.maxAttempts, {
+				wanted: (item) => holds(item, step.fields),
+				planned: (item) => holds(item, step.plannedFrom),
+				write: () => ({
+					name: 'setItemFields',
+					args: {
+						id: step.itemId,
+						fields: wire(step.fields),
+						expected: wire(step.plannedFrom)
+					}
+				})
+			});
 		}
 
 		case 'ensureItemQuantity':
-			await gateway.apply(step.entityId, [
-				{
+			return applyItemDelta(gateway, step, opts.maxAttempts, {
+				wanted: (item) => sameQuantity(item.value, step.value),
+				planned: (item) => sameQuantity(item.value, step.plannedFrom),
+				write: (item) => ({
 					name: 'setItemQuantity',
-					args: { itemId: step.itemId, quantity: step.value }
-				}
-			]);
-			return 'sent';
+					args: {
+						itemId: step.itemId,
+						quantity: canonicalQuantity(step.value),
+						// The value as read (canonical key order), which equals
+						// the planned value: `planned` held.
+						expected: { quantity: canonicalQuantity(item.value) }
+					}
+				})
+			});
 
 		case 'ensureArchived':
 			await gateway.apply(step.entityId, [
@@ -306,6 +347,56 @@ async function applyStep(gateway, step, opts) {
 
 		default:
 			return unreachable(step);
+	}
+}
+
+/**
+ * One item's compare-and-set write. Read the item; stop if it already holds
+ * what the step wants; stop as `superseded` if it no longer holds what the
+ * step was planned from (a giver or a human moved it since the snapshot:
+ * never overwrite that, let the next reconcile plan again). Otherwise write
+ * with `expected` set to the planned values, and read again.
+ *
+ * As with roles, the loop ends on a read: djibb acks a missed `expected` as
+ * a success over HTTP. A write that never lands while the item still reads
+ * as planned means djibb's stored JSON differs from the read in key order
+ * (its `expected` compares the stored string), which only a row written
+ * outside djibb's mutator path can be; that ends as `conflict`.
+ *
+ * @param {DjibbGateway} gateway
+ * @param {import('./steps.js').EnsureItemFieldsStep | import('./steps.js').EnsureItemQuantityStep} step
+ * @param {number} maxAttempts Writes before giving up as `conflict`.
+ * @param {{
+ *   wanted: (item: import('../djibb/gateway.js').ItemRow) => boolean,
+ *   planned: (item: import('../djibb/gateway.js').ItemRow) => boolean,
+ *   write: (item: import('../djibb/gateway.js').ItemRow) => import('../djibb/gateway.js').Mutation
+ * }} delta
+ * @returns {Promise<'changed' | 'unchanged' | 'superseded'>}
+ */
+async function applyItemDelta(gateway, step, maxAttempts, delta) {
+	for (let writes = 0; ; writes++) {
+		const entity = await gateway.readEntity(step.entityId);
+		if (!entity) {
+			throw new StepError('missing', step, `${step.entityId} is not readable`);
+		}
+		const item = entity.items.find((i) => i.id === step.itemId);
+		if (!item)
+			throw new StepError('missing', step, `${step.itemId} is not there`);
+		if (delta.wanted(item)) return writes === 0 ? 'unchanged' : 'changed';
+		if (!delta.planned(item)) return 'superseded';
+		if (writes >= maxAttempts) {
+			throw new StepError(
+				'conflict',
+				step,
+				`the write never landed though ${step.itemId} still reads as planned: ` +
+					"djibb's stored JSON likely differs from the read in key order"
+			);
+		}
+		try {
+			await gateway.apply(step.entityId, [delta.write(item)]);
+		} catch (err) {
+			if (!isStale(err)) throw err;
+		}
 	}
 }
 

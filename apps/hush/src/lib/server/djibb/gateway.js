@@ -65,7 +65,9 @@ export const SERVICE_ACCOUNT_ID = 'a/hush';
  * @property {string} name
  * @property {string} status
  * @property {Record<string, unknown> | null} args
- * @property {number | null} timeServer
+ * @property {number | null} timeServer When djibb logged it, in epoch
+ *   **milliseconds** (djibb's own API sends seconds; the HTTP adapter
+ *   converts).
  */
 
 /**
@@ -361,4 +363,39 @@ export function snapshotFromPuts(id, puts) {
 		groups,
 		items
 	};
+}
+
+/**
+ * A quantity with its keys in djibb's canonical order, the order a pull
+ * returns (`QuantitySchema`'s: `max_value`, `min_value`, `target_value`,
+ * `unit`, `value`). djibb's `expected` checks compare the *stored* JSON
+ * string. djibb's arg parsing already stores mutator-written quantities in
+ * this order (checked against local djibb); the service sends them this way
+ * too, so nothing depends on that parsing.
+ *
+ * @param {Quantity} q
+ * @returns {Quantity}
+ */
+export function canonicalQuantity(q) {
+	/** @type {Record<string, unknown>} */
+	const out = {};
+	if (q.max_value !== undefined) out.max_value = q.max_value;
+	if (q.min_value !== undefined) out.min_value = q.min_value;
+	out.target_value = q.target_value;
+	out.unit = q.unit;
+	out.value = q.value;
+	return /** @type {Quantity} */ (out);
+}
+
+/**
+ * Do two quantities say the same thing, whatever their key order?
+ *
+ * @param {Quantity} a
+ * @param {Quantity} b
+ */
+export function sameQuantity(a, b) {
+	return (
+		JSON.stringify(canonicalQuantity(a)) ===
+		JSON.stringify(canonicalQuantity(b))
+	);
 }

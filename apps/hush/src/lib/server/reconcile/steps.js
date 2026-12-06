@@ -75,6 +75,14 @@ export const NOTICE_KINDS = ['names-drawn', 'reminder', 'reveal', 'inbox-new'];
  */
 
 /**
+ * Item writes are compare-and-set against what the step was planned from.
+ * `ensureItemFields.plannedFrom` holds the snapshot values of exactly the
+ * fields it sets; `ensureItemQuantity.plannedFrom` holds the snapshot
+ * quantity. The executor writes only while the item still reads as planned,
+ * sending those values as djibb's `expected`, so it never overwrites a
+ * giver's claim or a human's edit that landed after the snapshot. If the
+ * item moved, the step is `superseded` and left to the next reconcile.
+ *
  * @typedef {object} ItemFields
  * @property {string} [name]
  * @property {string} [description]
@@ -86,8 +94,8 @@ export const NOTICE_KINDS = ['names-drawn', 'reminder', 'reveal', 'inbox-new'];
  * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole, mode: RoleMode }} EnsureRoleStep
  * @typedef {{ type: 'ensureAbsent', entityId: string, accountId: string }} EnsureAbsentStep
  * @typedef {{ type: 'ensureItem', entityId: string, item: ItemSpec }} EnsureItemStep
- * @typedef {{ type: 'ensureItemFields', entityId: string, itemId: string, fields: ItemFields }} EnsureItemFieldsStep
- * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity }} EnsureItemQuantityStep
+ * @typedef {{ type: 'ensureItemFields', entityId: string, itemId: string, fields: ItemFields, plannedFrom: ItemFields }} EnsureItemFieldsStep
+ * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity, plannedFrom: import('../djibb/gateway.js').Quantity }} EnsureItemQuantityStep
  * @typedef {{ type: 'ensureArchived', entityId: string, itemId: string }} EnsureArchivedStep
  * @typedef {{ type: 'ensureNotice', accountId: string, kind: NoticeKind, dedupeKey: string }} EnsureNoticeStep
  */

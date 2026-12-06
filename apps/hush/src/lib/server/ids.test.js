@@ -1,5 +1,5 @@
 // @ts-check
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseKey } from '@djibb/protocol/id';
 import { ids, parseKeyring, resolveAcrossVersions, versionOf } from './ids.js';
 
@@ -106,5 +106,46 @@ describe('ids', () => {
 		expect(() => ids({ current: '+', keys: { '+': KEY_A } })).toThrow();
 		expect(() => ids({ current: 'A', keys: { A: 'short' } })).toThrow();
 		expect(parseKeyring(JSON.stringify(ringB))).toEqual(ringB);
+	});
+
+	it('measures key length in UTF-8 bytes, not characters', () => {
+		// 8 characters of 2 bytes each: 16 bytes, long enough.
+		expect(() =>
+			ids({ current: 'A', keys: { A: 'é'.repeat(8) } })
+		).not.toThrow();
+		// 15 bytes: too short.
+		expect(() => ids({ current: 'A', keys: { A: 'a'.repeat(15) } })).toThrow();
+		// 7 characters of 2 bytes each: 14 bytes, too short.
+		expect(() => ids({ current: 'A', keys: { A: 'é'.repeat(7) } })).toThrow();
+		expect(() =>
+			ids({ current: 'A', keys: { A: new Uint8Array(16) } })
+		).not.toThrow();
+		expect(() =>
+			ids({ current: 'A', keys: { A: new Uint8Array(15) } })
+		).toThrow();
+	});
+
+	it('uses the key string itself as the key bytes (no base64 decoding)', async () => {
+		const asString = await ids({ current: 'A', keys: { A: KEY_A } }).claims(
+			'l/w'
+		);
+		const asBytes = await ids({
+			current: 'A',
+			keys: { A: new TextEncoder().encode(KEY_A) }
+		}).claims('l/w');
+		expect(asBytes).toBe(asString);
+	});
+
+	it('does not cache a failed key import', async () => {
+		const spy = vi
+			.spyOn(crypto.subtle, 'importKey')
+			.mockImplementationOnce(() => Promise.reject(new Error('transient')));
+		try {
+			const i = ids(ringA);
+			await expect(i.claims('l/w')).rejects.toThrow('transient');
+			expect(await i.claims('l/w')).toBe(await ids(ringA).claims('l/w'));
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

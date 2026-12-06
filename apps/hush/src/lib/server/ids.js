@@ -28,8 +28,10 @@ const HMAC_CHARS = ID_LENGTH - 1; // 20 chars = 120 bits = 15 bytes
 const HMAC_BYTES = (HMAC_CHARS * 6) / 8;
 
 /**
- * A key version is one URL-alphabet character; a key is its secret bytes
- * (a string is taken as UTF-8).
+ * A key version is one URL-alphabet character; a key is its secret bytes.
+ * A string key is used as-is: its UTF-8 bytes are the HMAC key, with no
+ * base64 decoding. At least 16 bytes; generate 32 random bytes and
+ * base64url-encode them (43 characters), which is then the key itself.
  *
  * @typedef {object} Keyring
  * @property {string} current The version new ids are derived under.
@@ -69,7 +71,11 @@ export function assertKeyring(keyring) {
 			);
 		}
 		const key = keyring.keys[v];
-		const len = typeof key === 'string' ? key.length : key?.byteLength;
+		// Bytes, not characters: the HMAC key is the string's UTF-8 bytes.
+		const len =
+			typeof key === 'string'
+				? new TextEncoder().encode(key).byteLength
+				: key?.byteLength;
 		if (!len || len < 16)
 			throw new Error(`key version ${v} is shorter than 16 bytes`);
 	}
@@ -130,6 +136,10 @@ export function ids(keyring) {
 				['sign']
 			);
 			cryptoKeys.set(version, key);
+			// Don't keep a failed import: the next call tries again.
+			key.catch(() => {
+				if (cryptoKeys.get(version) === key) cryptoKeys.delete(version);
+			});
 		}
 		return key;
 	}
