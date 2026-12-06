@@ -13,8 +13,11 @@
 
 /**
  * @typedef {object} WipeInput
- * @property {Pick<Storage, 'clear'>} local
+ * @property {Pick<Storage, 'clear' | 'getItem' | 'setItem'>} local
  * @property {Pick<Storage, 'clear'>} session
+ * @property {string[]} [keep] `localStorage` keys that survive, e.g. the
+ *   pending ceremony's verifier while a sign-in is in flight.
+ * @property {() => void} [clearToken] Removes the token cookie. Runs first.
  * @property {IDBFactory} [idb] Defaults to `globalThis.indexedDB`.
  * @property {() => Promise<unknown>} [closeAll] Closes open Replicache
  *   clients first. An open connection blocks `deleteDatabase`.
@@ -31,6 +34,8 @@
 export async function wipeLocalData({
 	local,
 	session,
+	keep = [],
+	clearToken = () => {},
 	idb = globalThis.indexedDB,
 	closeAll = async () => {},
 	fallbackDrop,
@@ -38,8 +43,11 @@ export async function wipeLocalData({
 }) {
 	// The token goes first: if anything below stalls, nobody can act as
 	// this person from here any more.
+	clearToken();
+	const kept = keep.map((key) => /** @type {const} */ ([key, local.getItem(key)]));
 	local.clear();
 	session.clear();
+	for (const [key, value] of kept) if (value !== null) local.setItem(key, value);
 
 	await closeAll();
 

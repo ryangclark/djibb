@@ -3,8 +3,9 @@
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import { tokenStore } from '$lib/auth/browser.js';
-	import { isExpired, CREDENTIAL_KEY } from '$lib/auth/tokenStore.js';
+	import { isExpired } from '$lib/auth/tokenStore.js';
 	import { safeReturnTo } from '$lib/auth/ceremony.js';
+	import { onSignedInElsewhere } from '$lib/auth/lifecycle.js';
 	import SignInOptions from '$lib/components/SignInOptions.svelte';
 
 	const returnTo = safeReturnTo(page.url.searchParams.get('returnTo') ?? '/');
@@ -21,13 +22,20 @@
 			return;
 		}
 		// A magic link opened in another tab of this browser finishes
-		// sign-in there; follow it here too.
-		/** @param {StorageEvent} event */
-		const onStorage = (event) => {
-			if (event.key === CREDENTIAL_KEY && event.newValue) goto(returnTo, { replaceState: true });
+		// sign-in there. The token is a cookie every tab shares, so this tab
+		// only needs to notice: the other tab announces it, and coming back
+		// to this tab checks too (browsers without BroadcastChannel).
+		const follow = () => goto(returnTo, { replaceState: true });
+		const check = () => {
+			const now = tokenStore.read();
+			if (now && !isExpired(now) && now.issuedAt !== current?.issuedAt) follow();
 		};
-		window.addEventListener('storage', onStorage);
-		return () => window.removeEventListener('storage', onStorage);
+		window.addEventListener('focus', check);
+		const unsubscribe = onSignedInElsewhere(check);
+		return () => {
+			window.removeEventListener('focus', check);
+			unsubscribe();
+		};
 	});
 </script>
 

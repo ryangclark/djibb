@@ -5,6 +5,7 @@
 	import { getSessionState } from '$lib/session.svelte';
 	import { tokenStore } from '$lib/auth/browser.js';
 	import { isExpired } from '$lib/auth/tokenStore.js';
+	import { watchAccount } from '$lib/auth/lifecycle.js';
 	import {
 		createEntitySubscriptions,
 		setEntitySubscriptions
@@ -29,7 +30,9 @@
 		goto(`/sign-in?${params}`, { replaceState: true });
 	}
 
-	if (!usable) toSignIn(credential !== null);
+	// No usable token, but this device held an account and wasn't a
+	// shared session (boot wipes those): the sign-in expired.
+	if (!usable) toSignIn(credential !== null || tokenStore.lastAccountId() !== null);
 
 	$effect(() => {
 		if (session.expired) toSignIn(true);
@@ -40,6 +43,9 @@
 			createEntitySubscriptions({ accountId: credential.accountId })
 		);
 		onDestroy(() => void subscriptions.dispose());
+		// Another tab signed in as someone else, or the cookie went away:
+		// restart the shell for whoever the cookie names now.
+		onDestroy(watchAccount(credential.accountId, () => window.location.replace('/')));
 	}
 </script>
 

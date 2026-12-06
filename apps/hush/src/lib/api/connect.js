@@ -2,6 +2,7 @@
 import { createTransport, anonymous, DjibbHttpError } from '@djibb/client/transport';
 import { apiOrigin } from '$lib/config';
 import { magicLinkRequestBody } from '$lib/auth/ceremony.js';
+import { retryAfterSeconds } from './retryAfter.js';
 
 /**
  * The two connect-ceremony calls Hush makes with `fetch` (root ADR 0024).
@@ -38,15 +39,7 @@ export async function requestMagicLink({ email, challenge }) {
 		});
 	} catch (err) {
 		if (err instanceof DjibbHttpError && err.status === 429) {
-			let seconds = 60;
-			try {
-				const body = JSON.parse(err.bodyText);
-				if (typeof body?.retry_after_seconds === 'number') seconds = body.retry_after_seconds;
-			} catch {
-				const header = Number.parseInt(err.headers.get('Retry-After') ?? '', 10);
-				if (Number.isFinite(header)) seconds = header;
-			}
-			throw new TooManyRequestsError(seconds);
+			throw new TooManyRequestsError(retryAfterSeconds(err));
 		}
 		throw err;
 	}

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
 	createTokenStore,
-	CREDENTIAL_KEY,
+	TOKEN_COOKIE,
 	SHARED_MARKER_KEY,
+	ACCOUNT_KEY,
 	CREDENTIAL_TTL_MS,
 	RENEW_WITHIN_MS,
 	expiresAt,
@@ -10,79 +11,83 @@ import {
 	needsRenewal
 } from './tokenStore.js';
 import { MemoryStorage } from './memoryStorage.test-helper.js';
+import { MemoryCookieJar } from './memoryCookies.test-helper.js';
 
 const minted = { token: 'tok_abc', accountId: 'a/alice', credentialId: 'c/1' };
 const NOW = 1_800_000_000_000;
 
+/** @type {MemoryCookieJar} */ let cookies;
 /** @type {MemoryStorage} */ let local;
-/** @type {MemoryStorage} */ let session;
 /** @type {ReturnType<typeof createTokenStore>} */ let store;
 
 beforeEach(() => {
+	cookies = new MemoryCookieJar();
 	local = new MemoryStorage();
-	session = new MemoryStorage();
-	store = createTokenStore({ local, session });
+	store = createTokenStore({ cookies, local });
 });
 
-describe('token storage modes', () => {
-	it('a normal sign-in keeps the token in localStorage', () => {
+describe('the token lives in one cookie on the Hush origin', () => {
+	it('a normal sign-in is a persistent cookie running to the token expiry', () => {
 		store.write(minted, { sharedDevice: false, now: NOW });
-		expect(local.getItem(CREDENTIAL_KEY)).not.toBeNull();
-		expect(session.getItem(CREDENTIAL_KEY)).toBeNull();
-		expect(local.getItem(SHARED_MARKER_KEY)).toBeNull();
+		expect(cookies.attrs(TOKEN_COOKIE)?.maxAgeSeconds).toBe(CREDENTIAL_TTL_MS / 1000);
 		expect(store.read()).toEqual({ ...minted, issuedAt: NOW, sharedDevice: false });
 	});
 
-	it('a shared-device sign-in keeps the token in sessionStorage only', () => {
+	it('a shared-device sign-in is a session cookie (no Max-Age)', () => {
 		store.write(minted, { sharedDevice: true, now: NOW });
-		expect(session.getItem(CREDENTIAL_KEY)).not.toBeNull();
-		expect(local.getItem(CREDENTIAL_KEY)).toBeNull();
+		expect(cookies.attrs(TOKEN_COOKIE)?.maxAgeSeconds).toBeUndefined();
 		expect(store.read()?.sharedDevice).toBe(true);
 	});
 
-	it('a shared-device token is gone once the browser session ends', () => {
+	it('never puts the token in localStorage', () => {
+		store.write(minted, { sharedDevice: false, now: NOW });
 		store.write(minted, { sharedDevice: true, now: NOW });
-		// A browser restart: sessionStorage is new, localStorage persists.
-		const restarted = createTokenStore({ local, session: new MemoryStorage() });
-		expect(restarted.read()).toBeNull();
-		expect(restarted.hasLeftoverSharedSession()).toBe(true);
+		for (let i = 0; i < local.length; i++) {
+			expect(local.getItem(/** @type {string} */ (local.key(i)))).not.toContain('tok_abc');
+		}
 	});
 
-	it('a normal token survives a browser restart and leaves no marker', () => {
+	it('a normal sign-in survives a browser restart', () => {
 		store.write(minted, { sharedDevice: false, now: NOW });
-		const restarted = createTokenStore({ local, session: new MemoryStorage() });
-		expect(restarted.read()?.token).toBe('tok_abc');
-		expect(restarted.hasLeftoverSharedSession()).toBe(false);
+		cookies.restart();
+		expect(store.read()?.token).toBe('tok_abc');
+		expect(store.hasLeftoverSharedSession()).toBe(false);
 	});
 
-	it('switching modes moves the token and never leaves a copy behind', () => {
+	it('a shared-device sign-in ends with the browser, and the marker says so', () => {
 		store.write(minted, { sharedDevice: true, now: NOW });
-		store.write(minted, { sharedDevice: false, now: NOW });
-		expect(session.getItem(CREDENTIAL_KEY)).toBeNull();
-		expect(local.getItem(SHARED_MARKER_KEY)).toBeNull();
+		expect(store.hasLeftoverSharedSession()).toBe(false); // alive: cookie present
+		cookies.restart();
+		expect(store.read()).toBeNull();
+		expect(store.hasLeftoverSharedSession()).toBe(true);
+	});
 
+	it('switching modes moves the marker with it', () => {
 		store.write(minted, { sharedDevice: true, now: NOW });
-		expect(local.getItem(CREDENTIAL_KEY)).toBeNull();
 		expect(local.getItem(SHARED_MARKER_KEY)).toBe('1');
+		store.write(minted, { sharedDevice: false, now: NOW });
+		expect(local.getItem(SHARED_MARKER_KEY)).toBeNull();
 	});
 
-	it('clear removes the token from both stores and the marker', () => {
+	it('remembers which account this device last held, without the token', () => {
+		store.write(minted, { sharedDevice: false, now: NOW });
+		expect(local.getItem(ACCOUNT_KEY)).toBe('a/alice');
+		expect(store.lastAccountId()).toBe('a/alice');
+	});
+
+	it('clear removes the cookie, the marker and the account', () => {
 		store.write(minted, { sharedDevice: true, now: NOW });
 		store.clear();
 		expect(store.read()).toBeNull();
 		expect(store.hasLeftoverSharedSession()).toBe(false);
-		expect(local.length + session.length).toBe(0);
+		expect(store.lastAccountId()).toBeNull();
+		expect(local.length).toBe(0);
 	});
 
-	it('a live shared session in this tab is not leftover', () => {
-		store.write(minted, { sharedDevice: true, now: NOW });
-		expect(store.hasLeftoverSharedSession()).toBe(false);
-	});
-
-	it('treats a corrupt or partial entry as signed out', () => {
-		local.setItem(CREDENTIAL_KEY, '{not json');
+	it('treats a corrupt or partial cookie as signed out', () => {
+		cookies.set(TOKEN_COOKIE, '{not json', {});
 		expect(store.read()).toBeNull();
-		local.setItem(CREDENTIAL_KEY, JSON.stringify({ token: 'x' }));
+		cookies.set(TOKEN_COOKIE, JSON.stringify({ token: 'x' }), {});
 		expect(store.read()).toBeNull();
 	});
 });

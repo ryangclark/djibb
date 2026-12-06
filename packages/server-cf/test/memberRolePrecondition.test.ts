@@ -25,6 +25,7 @@ import {
     CorruptRulesError,
     findOwnerAccountId,
 } from '@djibb/protocol/list/mutators/_shared';
+import { countingSqlStorage } from '../src/list/countingSql';
 import { ensureD1Schema, resetWorkspaceData } from './helpers/d1';
 
 // ---------- Helpers ----------
@@ -696,6 +697,15 @@ describe('member inverses carry expectedRole', () => {
         });
     });
 
+    it('removing an owner is not undoable (re-adding as owner would demote the current owner)', () => {
+        expect(
+            removeMember.inverse(
+                { listId, targetAccountId: 'a/m' },
+                { priorRole: 'owner' }
+            )
+        ).toBeNull();
+    });
+
     it('promote-to-owner is not undoable (the actor is now an admin)', () => {
         expect(
             changeMemberRole.inverse(
@@ -830,5 +840,36 @@ describe('corrupt stored rules', () => {
         } finally {
             errorSpy.mockRestore();
         }
+    });
+});
+
+// ---------- Write-then-no-op guard ----------
+//
+// A mutator that writes and then returns `stale`/`gone`/a refusal would be
+// rolled back by the DO (#163). The DO counts the rows the mutator changed
+// (`countingSqlStorage`) and test/setup.ts fails any test that trips it.
+
+describe('countingSqlStorage (write-contract guard input)', () => {
+    beforeAll(async () => {
+        await ensureD1Schema();
+    });
+
+    it('counts rows actually changed, not statements run', async () => {
+        const { listId, stub } = await setup('counting_sql');
+        const counts = await runInDurableObject(stub, async (_i, state) => {
+            const counting = countingSqlStorage(state.storage.sql);
+            counting.sql.exec(`SELECT id FROM list_elements;`).toArray();
+            const afterRead = counting.rowsChanged();
+            counting.sql.exec(
+                `UPDATE list_elements SET name = name WHERE id = 'nope';`
+            );
+            const afterNoMatch = counting.rowsChanged();
+            counting.sql.exec(
+                `UPDATE list_elements SET name = name WHERE id = ?;`,
+                listId
+            );
+            return { afterRead, afterNoMatch, afterOne: counting.rowsChanged() };
+        });
+        expect(counts).toEqual({ afterRead: 0, afterNoMatch: 0, afterOne: 1 });
     });
 });

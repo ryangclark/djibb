@@ -22,6 +22,7 @@ import { forkContentSignature, mintArgsSignature } from '@djibb/protocol/list/fo
 import {
     executeServerMutation,
     isTerminal,
+    MUTATOR_CONTRACT_LOG_TAG,
     type MutationEnvelope,
     type MutationStatus,
     parseMutationEnvelope,
@@ -66,6 +67,7 @@ import {
     setReplicacheClientGroup,
 } from './sql';
 import { createSqlStorageEntityStore } from './store';
+import { countingSqlStorage } from './countingSql';
 import type { Account } from '@djibb/protocol/account';
 import { tryCatch, tryCatchAsync, type Result } from '@djibb/protocol/trycatch';
 import {
@@ -1542,8 +1544,11 @@ export class DjibbList extends DurableObject {
         let refusal: PushMutationRefusal | undefined;
 
         try {
-            const result = executeServerMutation(envelopeResult.mutation, {
-                store: createSqlStorageEntityStore(this.sql),
+            // Count the rows the mutator actually changes (an UPDATE that
+            // matched nothing counts 0), for the write-contract check below.
+            const counting = countingSqlStorage(this.sql);
+            let result = executeServerMutation(envelopeResult.mutation, {
+                store: createSqlStorageEntityStore(counting.sql),
                 role: authorizedRole,
                 nextVersion,
                 // Privileged-write gate: only an EXPLICIT operator claim
@@ -1558,6 +1563,22 @@ export class DjibbList extends DurableObject {
                         a => a.id === OPERATOR_ACCOUNT_ID
                     ),
             });
+
+            // Write contract (#163): any outcome other than `applied` means
+            // "wrote nothing", so it rolls the version back and skips the
+            // post-commit fold. A mutator that wrote rows and then reported
+            // a no-op or refusal would leave a write at a version that gets
+            // reused. The rows are already written, so commit it as applied
+            // (consistent data, fold runs) and log the bug loudly.
+            // `test/setup.ts` fails any test that logs this tag.
+            const rowsChanged = counting.rowsChanged();
+            const declared = result.ok ? result.outcome : result.status;
+            if (rowsChanged > 0 && declared !== 'applied') {
+                console.error(
+                    `${MUTATOR_CONTRACT_LOG_TAG} "${envelope.name}" changed ${rowsChanged} row(s) then returned "${declared}"; committed as applied`
+                );
+                result = { ok: true, status: 'succeeded', outcome: 'applied' };
+            }
 
             if (result.ok) {
                 // Only an `applied` outcome changed anything. A `stale` or
@@ -1630,7 +1651,7 @@ export class DjibbList extends DurableObject {
             } else if (result.status === 'refused') {
                 // The mutator refused for good (an `auth` or `precondition`
                 // the caller can't fix by re-reading, e.g. an admin
-                // touching the owner, or removing a non-member). Report it
+                // touching the owner, or removing the last owner). Report it
                 // with its reason code and skip-and-ack: advance
                 // lastMutationID, write no rows. Only `stale` is retryable.
                 console.log(

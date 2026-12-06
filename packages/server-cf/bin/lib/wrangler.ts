@@ -9,7 +9,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,15 +39,22 @@ export function parseScope(
     return { execute: true, scope: local ? '--local' : '--remote' };
 }
 
-/** Run a SQL file's worth of statements; output streams to the terminal. */
+/**
+ * Run a SQL file's worth of statements; output streams to the terminal.
+ * The temp file is deleted afterwards, even when wrangler fails.
+ */
 export function executeD1File(scope: D1Scope, statements: string[], tag: string): void {
     const sqlFile = join(tmpdir(), `djibb-${tag}-${Date.now()}.sql`);
     writeFileSync(sqlFile, statements.join('\n') + '\n', 'utf8');
-    execFileSync(
-        'npx',
-        ['wrangler', 'd1', 'execute', D1_DATABASE, scope, '--file', sqlFile],
-        { cwd: SERVER_DIR, stdio: 'inherit' }
-    );
+    try {
+        execFileSync(
+            'npx',
+            ['wrangler', 'd1', 'execute', D1_DATABASE, scope, '--file', sqlFile],
+            { cwd: SERVER_DIR, stdio: 'inherit' }
+        );
+    } finally {
+        rmSync(sqlFile, { force: true });
+    }
 }
 
 /** Run one read query and return its rows (`wrangler … --json`). */

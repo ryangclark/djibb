@@ -5,7 +5,10 @@
 // GH #124), so the workspace list, the active-workspace selection and the
 // account-switching helpers are gone; `currentAccountId` is simply the
 // one account the Bearer token names. A 401 while holding a token is an
-// expired or revoked credential, surfaced as `expired`.
+// expired or revoked credential, surfaced as `expired`. The token can
+// change while a fetch is in flight (sign-in completes during boot's
+// fetch), so the newest fetch wins and stale answers are dropped, where
+// djibb-com instead skipped any fetch made while one was loading.
 
 import { getContext, setContext } from 'svelte';
 import { api, DjibbHttpError } from '$lib/api/client';
@@ -29,7 +32,7 @@ export function setSessionState() {
 	return setContext(SESSION_KEY, new SessionState());
 }
 
-class SessionState {
+export class SessionState {
 	/** @type {readonly import("@djibb/protocol/account").Account[]} */
 	accounts = $state([]);
 	/** @type {string|null} */
@@ -51,13 +54,12 @@ class SessionState {
 	 */
 	expired = $state(false);
 
+	/** Bumped per fetch; only the newest fetch may write its answer. */
+	#generation = 0;
+
 	async fetchSession() {
-		if (this.status !== STATUSES.idle) {
-			console.warn(
-				'`SessionState.fetchSession()` error: state must be `idle` to fetch'
-			);
-			return;
-		}
+		const generation = ++this.#generation;
+		const isStale = () => generation !== this.#generation;
 
 		this.status = STATUSES.loading;
 		const hadToken = tokenStore.read() !== null;
@@ -66,11 +68,14 @@ class SessionState {
 			const session = /** @type {{ accounts: any[] }} */ (
 				await api.get('/auth/session')
 			);
+			if (isStale()) return;
 			this.error = undefined;
 			this.expired = false;
 			this.accounts = session.accounts;
 			this.currentAccountId = session.accounts[0]?.id ?? null;
 		} catch (err) {
+			// Answered for a token that has since been replaced.
+			if (isStale()) return;
 			// 401 is "signed out" — a normal resting state, not an error.
 			if (err instanceof DjibbHttpError && err.status === 401) {
 				this.accounts = [];

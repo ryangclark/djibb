@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { verifyRequestOrigin } from './utils/origin';
-import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
+import {
+    ACTIVE_ACCOUNT_HEADER,
+    PUSH_OUTCOMES_HEADER,
+} from '@djibb/protocol/websocket/constants';
 
 import { CatalogApp } from './catalog/fetch';
 import { list_app, template_app, workspace_app } from './list/fetch';
@@ -123,15 +126,20 @@ app.use(
             // Request headers a cross-origin client may send (GH #102).
             // `X-Djibb-Active-Account` is set by `@djibb/client`'s
             // transport; `X-Djibb-Push-Outcomes` is the one-shot push's
-            // opt-in *request* header (the refusals come back in the
-            // body, not a header, so nothing needs `exposeHeaders`).
+            // opt-in *request* header (its refusals come back in the
+            // body, not a header).
             allowHeaders: [
                 'Authorization',
                 'Content-Type',
                 'x-replicache-requestid',
-                'X-Djibb-Active-Account',
+                ACTIVE_ACCOUNT_HEADER,
                 PUSH_OUTCOMES_HEADER,
             ],
+            // Response headers a cross-origin client may read. A browser
+            // hides any header that isn't CORS-safelisted unless it's
+            // listed here, and djibb.com reads `Retry-After` off
+            // rate-limited responses (`lib/api/magicLink.js`).
+            exposeHeaders: ['Retry-After'],
             credentials: originVerified,
             origin: originVerified ? originHeader : '*',
         })(c, next);

@@ -17,11 +17,19 @@
 	onMount(() => {
 		/** @type {(() => void) | undefined} */
 		let stop;
-		boot({ onSignedOutElsewhere: () => window.location.replace('/sign-in') }).then((s) => {
-			stop = s;
-			booted = true;
-			if (tokenStore.read()) session.fetchSession();
-		});
+		boot({ onSignedOutElsewhere: () => window.location.replace('/sign-in') })
+			.then((s) => {
+				stop = s;
+			})
+			.catch((err) => {
+				// A failed wipe or listener must not leave a blank page. The
+				// token check still gates every signed-in screen.
+				console.error('Hush boot failed', err);
+			})
+			.finally(() => {
+				booted = true;
+				if (tokenStore.read()) session.fetchSession();
+			});
 		return () => stop?.();
 	});
 </script>

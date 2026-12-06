@@ -5,6 +5,7 @@ import { Replicache } from 'replicache';
 import { wipeLocalData } from './wipe.js';
 import { createTokenStore } from './tokenStore.js';
 import { MemoryStorage } from './memoryStorage.test-helper.js';
+import { MemoryCookieJar } from './memoryCookies.test-helper.js';
 
 /** @param {IDBFactory} idb @param {string} name */
 function openDb(idb, name) {
@@ -32,21 +33,47 @@ beforeEach(() => {
 });
 
 describe('sign-out wipe', () => {
-	it('deletes every IndexedDB database and clears both storages', async () => {
-		const store = createTokenStore({ local, session });
+	it('deletes every IndexedDB database, clears both storages and the token', async () => {
+		const cookies = new MemoryCookieJar();
+		const store = createTokenStore({ cookies, local });
 		store.write({ token: 't', accountId: 'a/x' }, { sharedDevice: false });
 		local.setItem('djibb.unflushed:l/1:a/x', '1');
 		session.setItem('djibb.undo:a/x:l/1', '[]');
 		(await openDb(idb, 'rep:a/x:l/1:7')).close();
 		(await openDb(idb, 'replicache-dbs-v0')).close();
 
-		const result = await wipeLocalData({ local, session, idb });
+		const result = await wipeLocalData({ local, session, idb, clearToken: () => store.clear() });
 
 		expect(await databaseNames(idb)).toEqual([]);
 		expect(result.deleted.sort()).toEqual(['rep:a/x:l/1:7', 'replicache-dbs-v0']);
 		expect(local.length).toBe(0);
 		expect(session.length).toBe(0);
 		expect(store.read()).toBeNull();
+	});
+
+	it('drops the token before anything that can stall', async () => {
+		const order = /** @type {string[]} */ ([]);
+		await wipeLocalData({
+			local,
+			session,
+			idb,
+			clearToken: () => order.push('token'),
+			closeAll: async () => {
+				order.push('close');
+			}
+		});
+		expect(order).toEqual(['token', 'close']);
+	});
+
+	it('keeps the listed localStorage keys (an in-flight sign-in) and nothing else', async () => {
+		local.setItem('hush.connect.pending', '{"verifier":"v"}');
+		local.setItem('hush.account', 'a/x');
+		session.setItem('djibb.undo', '[]');
+		await wipeLocalData({ local, session, idb, keep: ['hush.connect.pending', 'absent.key'] });
+		expect(local.getItem('hush.connect.pending')).toBe('{"verifier":"v"}');
+		expect(local.getItem('absent.key')).toBeNull();
+		expect(local.length).toBe(1);
+		expect(session.length).toBe(0);
 	});
 
 	it('closes open clients before deleting, so nothing blocks', async () => {
@@ -69,10 +96,18 @@ describe('sign-out wipe', () => {
 	it('clears the token even when a database stays blocked', async () => {
 		const db = /** @type {IDBDatabase} */ (await openDb(idb, 'other-tab'));
 		db.onversionchange = () => {}; // a tab that ignores the request
-		local.setItem('hush.credential', '{}');
-		const result = await wipeLocalData({ local, session, idb, blockedTimeoutMs: 20 });
+		let tokenCleared = false;
+		local.setItem('hush.account', 'a/x');
+		const result = await wipeLocalData({
+			local,
+			session,
+			idb,
+			blockedTimeoutMs: 20,
+			clearToken: () => (tokenCleared = true)
+		});
 		expect(result.blocked).toEqual(['other-tab']);
-		expect(local.getItem('hush.credential')).toBeNull();
+		expect(tokenCleared).toBe(true);
+		expect(local.getItem('hush.account')).toBeNull();
 		db.close();
 	});
 

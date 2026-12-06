@@ -6,6 +6,7 @@ import { findGroupTreeViolation } from '@djibb/protocol/list/groupDepth';
 import {
     ListGroupSchema,
     ListItemSchema,
+    TEXT_LIMITS,
     ListSchema,
     TemplateSchema,
 } from '@djibb/protocol/list';
@@ -50,6 +51,9 @@ import type { ClientMutator, Inverse, ServerMutator } from './_shared';
  */
 
 const ChildGroupSchema = ListGroupSchema.extend({ version: z.number() });
+// Content is deliberately NOT length-capped (unlike `initList`): it must
+// equal the stored Blank exactly, which the DO preflight proves, so a Blank
+// stored with long text before `TEXT_LIMITS` existed stays mintable.
 const ChildItemSchema = ListItemSchema.extend({ version: z.number() });
 
 export const argsSchema = z.object({
@@ -57,8 +61,10 @@ export const argsSchema = z.object({
     workspaceId: ListSchema.shape.workspace_id,
     /** The Blank this List is forked from; becomes `forked_from_id`. */
     blankId: TemplateSchema.shape.id,
-    name: z.string().max(200),
-    description: z.string().max(10_000).optional(),
+    // The list caps predate `TEXT_LIMITS` and match what `initList` and
+    // `renameList`/`setDescription` let a Blank hold.
+    name: z.string().max(TEXT_LIMITS.list.name),
+    description: z.string().max(TEXT_LIMITS.list.description).optional(),
     /** Top-level child order for the List entity (group + loose-item ids). */
     childElementRefs: z.array(z.string()),
     /** Group rows to copy in; each `parent_element_ref` is `listId`. */

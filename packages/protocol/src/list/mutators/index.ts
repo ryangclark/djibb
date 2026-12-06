@@ -7,6 +7,7 @@ import type {
 } from 'replicache';
 
 import type { AuthorizationRules } from '@djibb/protocol/auth/rules';
+import { TextTooLongError } from '@djibb/protocol/errors';
 import { MutationEnvelopeArgsSchema } from './_shared';
 import type {
     ClientMutator,
@@ -256,7 +257,11 @@ export function parseMutationEnvelope(
  * server-side envelope-level diagnostic, not a per-mutation outcome.
  */
 export type ExecuteResult =
-    | { ok: true; status: 'succeeded'; outcome: 'applied' | 'stale' | 'gone' }
+    | {
+          ok: true;
+          status: 'succeeded';
+          outcome: 'applied' | 'stale' | 'gone';
+      }
     | {
           ok: false;
           status: 'refused';
@@ -265,6 +270,9 @@ export type ExecuteResult =
       }
     | { ok: false; status: 'skipped'; reason: string }
     | { ok: false; status: 'unauthorized'; reason: string };
+
+/** Log tag for a mutator that wrote and then returned a no-op. */
+export const MUTATOR_CONTRACT_LOG_TAG = '[mutator-contract]';
 
 export function executeServerMutation(
     mutation: Mutation,
@@ -324,6 +332,7 @@ export function executeServerMutation(
     if (!outcome || typeof outcome !== 'object' || !('status' in outcome)) {
         return { ok: true, status: 'succeeded', outcome: 'applied' };
     }
+
     // Permanent refusals carry a reason code; the DO skip-and-acks them.
     if (outcome.status === 'auth' || outcome.status === 'precondition') {
         return {
@@ -353,6 +362,7 @@ export const mutators = Object.fromEntries(
                     ? new Date(a.timestamp_client)
                     : null,
             };
+            assertWithinTextLimits(m.argsSchema, a);
             return (m.client as ClientMutator<any>)(tx, a, ctx);
         },
     ])
@@ -365,6 +375,30 @@ export const mutators = Object.fromEntries(
     MutationName,
     (tx: WriteTransaction, args?: ReadonlyJSONValue) => MutatorReturn
 > satisfies MutatorDefs;
+
+/**
+ * Refuse a write whose text exceeds `TEXT_LIMITS` before Replicache
+ * applies or enqueues it (a mutator that throws commits nothing). Uses the
+ * mutator's own `argsSchema`, the same one the server parses, so the two
+ * sides can't disagree on what is capped; only string `too_big` issues
+ * count here, every other check stays the server's.
+ */
+function assertWithinTextLimits(schema: z.ZodType, args: unknown): void {
+    const result = schema.safeParse(args);
+    if (result.success) return;
+    for (const issue of result.error.issues) {
+        if (issue.code !== 'too_big' || issue.origin !== 'string') continue;
+        let value: unknown = args;
+        for (const key of issue.path) {
+            value = (value as Record<PropertyKey, unknown> | undefined)?.[key];
+        }
+        throw new TextTooLongError(
+            issue.path.join('.'),
+            typeof value === 'string' ? value.length : NaN,
+            Number(issue.maximum)
+        );
+    }
+}
 
 /**
  * Backwards-compat re-export. The pages app imports from

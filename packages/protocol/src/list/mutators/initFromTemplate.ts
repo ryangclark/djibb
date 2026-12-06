@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { AuthorizationRules } from '@djibb/protocol/auth/rules';
 import { ValidationError } from '@djibb/protocol/errors';
-import { ListSchema, TemplateSchema } from '@djibb/protocol/list';
+import { ListSchema, TemplateSchema, cappedText } from '@djibb/protocol/list';
 import type { List, Template } from '@djibb/protocol/list';
 import { DEFAULT_LIST_TITLE } from '.';
 import {
@@ -48,8 +48,8 @@ export const argsSchema = z.object({
     templateId: TemplateSchema.shape.id,
     workspaceId: ListSchema.shape.workspace_id,
     /** Carried from the source template by the caller. */
-    name: z.string().max(200),
-    description: z.string().max(10_000).optional(),
+    name: cappedText('list', 'name'),
+    description: cappedText('list', 'description').optional(),
 });
 
 /**
