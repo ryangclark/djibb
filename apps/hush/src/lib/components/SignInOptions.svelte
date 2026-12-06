@@ -21,8 +21,20 @@
 
 	async function continueWithGoogle() {
 		googleStarting = true;
-		const { challenge } = await beginConnect({ storage: localStore, sharedDevice, returnTo });
-		window.location.assign(googleConnectUrl(apiOrigin, challenge));
+		try {
+			const { challenge } = await beginConnect({ storage: localStore, sharedDevice, returnTo });
+			window.location.assign(googleConnectUrl(apiOrigin, challenge));
+		} catch (err) {
+			console.error("Couldn't start Google sign-in", err);
+			googleStarting = false;
+		}
+	}
+
+	// Coming back from Google restores this page from the back-forward
+	// cache with the button still disabled; re-enable it.
+	/** @param {PageTransitionEvent} event */
+	function onPageShow(event) {
+		if (event.persisted) googleStarting = false;
 	}
 
 	/** @param {SubmitEvent} event */
@@ -42,6 +54,8 @@
 		}
 	}
 </script>
+
+<svelte:window onpageshow={onPageShow} />
 
 <div class="flex flex-col gap-4">
 	<p class="rounded-lg bg-accent-wash px-3 py-2 text-sm text-accent">

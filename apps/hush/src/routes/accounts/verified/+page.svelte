@@ -24,13 +24,15 @@
 
 	onMount(async () => {
 		const code = page.url.searchParams.get('code');
-		const pending = takePending({ storage: localStore });
-		const current = tokenStore.read();
-
+		// No code, no ceremony to finish: leave any pending verifier for the
+		// link or Google return that will bring one.
 		if (!code) {
 			goto('/sign-in', { replaceState: true });
 			return;
 		}
+
+		const pending = takePending({ storage: localStore });
+		const current = tokenStore.read();
 
 		if (!pending) {
 			// Reloading this page after signing in lands here too.
@@ -44,17 +46,20 @@
 			return;
 		}
 
+		/** @type {import('$lib/api/connect.js').MintedCredential} */
+		let minted;
 		try {
-			const minted = await exchangeCode({ code, verifier: pending.verifier });
-			await completeSignIn(minted, { sharedDevice: pending.sharedDevice });
+			minted = await exchangeCode({ code, verifier: pending.verifier });
 		} catch (err) {
 			if (!(err instanceof DjibbHttpError)) console.error('connect exchange failed', err);
 			state = 'failed';
 			return;
 		}
 		// Signed in. Nothing past here may report the sign-in as failed:
-		// the session fetch supersedes any boot fetch still using an older
-		// token, and its own outcome is the shell's business.
+		// completeSignIn stores the token before it wipes anything and only
+		// logs a failed wipe; the session fetch supersedes any boot fetch
+		// still using an older token, and its outcome is the shell's business.
+		await completeSignIn(minted, { sharedDevice: pending.sharedDevice });
 		void session.fetchSession();
 		goto(pending.returnTo, { replaceState: true });
 	});

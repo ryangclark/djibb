@@ -69,6 +69,11 @@ export class HushServiceClient {
 		// A 204, or a 200 with nothing in it, is a valid "done": not JSON.
 		if (res.status === 204) return /** @type {T} */ (undefined);
 		const text = await res.text();
-		return /** @type {T} */ (text ? JSON.parse(text) : undefined);
+		if (!text) return /** @type {T} */ (undefined);
+		try {
+			return /** @type {T} */ (JSON.parse(text));
+		} catch {
+			throw new HushServiceError(res.status, 'invalid JSON');
+		}
 	}
 }

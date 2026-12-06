@@ -35,6 +35,15 @@ describe('HushServiceClient.request', () => {
 		expect(await client.request('GET', '/api/x')).toBeUndefined();
 	});
 
+	it('a body that is not JSON is a typed HushServiceError, not a SyntaxError', async () => {
+		const client = clientReturning(new Response('<html>oops', { status: 200 }));
+		await expect(client.request('GET', '/api/x')).rejects.toMatchObject({
+			name: 'HushServiceError',
+			status: 200,
+			message: 'invalid JSON'
+		});
+	});
+
 	it('throws HushServiceError with the status on failure', async () => {
 		const client = clientReturning(new Response('nope', { status: 403 }));
 		await expect(client.request('GET', '/api/x')).rejects.toMatchObject({
