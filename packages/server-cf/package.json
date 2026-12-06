@@ -9,7 +9,9 @@
         "dev": "wrangler dev",
         "start": "wrangler dev",
         "test": "vitest --config vitest.config.ts",
-        "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p bin/tsconfig.json"
+        "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p bin/tsconfig.json",
+        "seed-operator": "node bin/seed-operator.ts",
+        "seed-service": "node bin/seed-service.ts"
     },
     "devDependencies": {
         "@cloudflare/vitest-pool-workers": "^0.16.14",
