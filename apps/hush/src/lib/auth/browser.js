@@ -1,12 +1,13 @@
 // @ts-check
 import { bearerToken, anonymous } from '@djibb/client/transport';
 import { createTokenStore } from './tokenStore.js';
-import { createPeers } from './peers.js';
+import { documentCookieJar } from './cookies.js';
+import { createNotifier } from './notify.js';
 
 /**
- * The browser binding of Hush's auth pieces: the token store over real Web
- * Storage, the credential every djibb request presents, and this tab's
- * line to the other Hush tabs.
+ * The browser binding of Hush's auth pieces: the token store over the real
+ * cookie jar and Web Storage, the credential every djibb request presents,
+ * and this tab's notifier to the other Hush tabs.
  */
 
 /**
@@ -32,7 +33,7 @@ function lazyStorage(which) {
 export const localStore = lazyStorage('localStorage');
 export const sessionStore = lazyStorage('sessionStorage');
 
-export const tokenStore = createTokenStore({ local: localStore, session: sessionStore });
+export const tokenStore = createTokenStore({ cookies: documentCookieJar(), local: localStore });
 
 /**
  * How this tab presents itself to djibb right now: the stored Bearer token,
@@ -48,7 +49,5 @@ export function djibbCredential() {
 	return stored ? bearerToken(stored.token, { origin }) : anonymous({ origin });
 }
 
-// ─── Tabs ─────────────────────────────────────────────────────────────────
-
-/** This tab's line to the other Hush tabs (see `peers.js`). */
-export const peers = createPeers({ local: localStore, session: sessionStore });
+/** This tab's line to the other Hush tabs (see `notify.js`). */
+export const notifier = createNotifier();

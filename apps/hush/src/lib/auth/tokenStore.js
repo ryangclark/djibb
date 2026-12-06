@@ -1,19 +1,28 @@
 // @ts-check
 /**
  * Where Hush keeps its djibb credential (root ADR 0024 §6 leaves storage
- * to the client; Hush ADR 0005, GH #124 decides it):
+ * to the client; Hush ADR 0005, GH #124 decides the behaviour): one cookie
+ * on the Hush origin, which every tab shares.
  *
- * - **Normal sign-in:** `localStorage`, so it survives closing the browser.
- * - **"This is a shared device":** `sessionStorage`, so it ends with the
- *   browser session. A marker in `localStorage` outlives it, which is how
- *   the next visit knows a shared session ended and wipes the local copy
- *   it left behind (`hasLeftoverSharedSession`).
+ * - **Normal sign-in:** a persistent cookie, `Max-Age` running to the
+ *   token's expiry, so it survives closing the browser.
+ * - **"This is a shared device":** a session cookie (no `Max-Age`), which
+ *   the browser drops when it closes. A marker in `localStorage` outlives
+ *   it: marker present and cookie absent means no tab of that session is
+ *   left, so the next start wipes what it left behind
+ *   (`hasLeftoverSharedSession`). No guessing about other tabs.
  *
- * Storage is injected so this is testable without a browser.
+ * `localStorage` also keeps the id (never the token) of the account this
+ * device last held, so an expired sign-in can be told apart from none,
+ * and a different person signing in can wipe the previous one's data.
+ *
+ * The cookie jar and storage are injected so this is testable without a
+ * browser.
  */
 
-export const CREDENTIAL_KEY = 'hush.credential';
+export const TOKEN_COOKIE = 'hush_token';
 export const SHARED_MARKER_KEY = 'hush.sharedDevice';
+export const ACCOUNT_KEY = 'hush.account';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -42,13 +51,13 @@ export const RENEW_WITHIN_MS = 21 * DAY_MS;
  */
 
 /**
- * @param {{ local: KeyValueStorage, session: KeyValueStorage }} storages
+ * @param {{ cookies: import('./cookies.js').CookieJar, local: KeyValueStorage }} input
  */
-export function createTokenStore({ local, session }) {
+export function createTokenStore({ cookies, local }) {
 	return {
 		/** @returns {StoredCredential | null} */
 		read() {
-			return parse(session.getItem(CREDENTIAL_KEY)) ?? parse(local.getItem(CREDENTIAL_KEY));
+			return parse(cookies.get(TOKEN_COOKIE));
 		},
 
 		/**
@@ -65,35 +74,35 @@ export function createTokenStore({ local, session }) {
 				issuedAt: now,
 				sharedDevice
 			};
-			const raw = JSON.stringify(credential);
-			if (sharedDevice) {
-				session.setItem(CREDENTIAL_KEY, raw);
-				local.removeItem(CREDENTIAL_KEY);
-				local.setItem(SHARED_MARKER_KEY, '1');
-			} else {
-				local.setItem(CREDENTIAL_KEY, raw);
-				session.removeItem(CREDENTIAL_KEY);
-				local.removeItem(SHARED_MARKER_KEY);
-			}
+			cookies.set(
+				TOKEN_COOKIE,
+				JSON.stringify(credential),
+				sharedDevice ? {} : { maxAgeSeconds: CREDENTIAL_TTL_MS / 1000 }
+			);
+			local.setItem(ACCOUNT_KEY, minted.accountId);
+			if (sharedDevice) local.setItem(SHARED_MARKER_KEY, '1');
+			else local.removeItem(SHARED_MARKER_KEY);
 			return credential;
 		},
 
 		clear() {
-			session.removeItem(CREDENTIAL_KEY);
-			local.removeItem(CREDENTIAL_KEY);
+			cookies.remove(TOKEN_COOKIE);
 			local.removeItem(SHARED_MARKER_KEY);
+			local.removeItem(ACCOUNT_KEY);
+		},
+
+		/** The account this device last held, or null. Survives expiry. */
+		lastAccountId() {
+			return local.getItem(ACCOUNT_KEY);
 		},
 
 		/**
 		 * A shared-device sign-in happened here and its browser session has
-		 * ended: the marker survived but the token didn't. The local copy it
-		 * left behind must be wiped before anyone else uses the device.
+		 * ended: the marker survived but the session cookie didn't. The local
+		 * copy it left behind must be wiped before anyone else uses the device.
 		 */
 		hasLeftoverSharedSession() {
-			return (
-				local.getItem(SHARED_MARKER_KEY) === '1' &&
-				session.getItem(CREDENTIAL_KEY) === null
-			);
+			return local.getItem(SHARED_MARKER_KEY) === '1' && cookies.get(TOKEN_COOKIE) === null;
 		}
 	};
 }
@@ -150,7 +159,7 @@ function parse(raw) {
 			};
 		}
 	} catch {
-		// Corrupt entry: treat as signed out.
+		// Corrupt cookie: treat as signed out.
 	}
 	return null;
 }
