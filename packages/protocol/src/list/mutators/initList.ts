@@ -7,6 +7,8 @@ import { findGroupTreeViolation } from '@djibb/protocol/list/groupDepth';
 import { IdTypes } from '@djibb/protocol/id';
 import {
     ListGroupSchema,
+    ItemDescriptionSchema,
+    ItemNameSchema,
     ListItemSchema,
     ListSchema,
     SlotEnum,
@@ -49,7 +51,12 @@ import type { ClientMutator, Inverse, ServerMutator } from './_shared';
  */
 
 const ChildGroupSchema = ListGroupSchema.extend({ version: z.number() });
-const ChildItemSchema = ListItemSchema.extend({ version: z.number() });
+// Text is length-capped on write (`ITEM_TEXT_LIMITS`).
+const ChildItemSchema = ListItemSchema.extend({
+    name: ItemNameSchema,
+    description: ItemDescriptionSchema.optional(),
+    version: z.number(),
+});
 
 export const argsSchema = z.object({
     listId: ListSchema.shape.id,

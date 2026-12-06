@@ -304,6 +304,32 @@ export const QuantitySchema = z
 /** Where we want to be, where we can be, and where we are. */
 export type Quantity = z.TypeOf<typeof QuantitySchema>;
 
+/**
+ * Longest item `name` / `description` a mutation may write, in UTF-16 code
+ * units (`string.length`). Without a cap, an anonymous submitter could
+ * store megabytes per item. Real text is far shorter: a seed's longest
+ * line is ~420 chars and a Hush claim's description is a short note plus
+ * `Exchange:`/`By:` lines. A name is a line, a description is a few pages.
+ *
+ * Enforced on the *write* path only (the item-writing mutators' args, via
+ * {@link ItemNameSchema} / {@link ItemDescriptionSchema}), never on
+ * `ListItemSchema`: the read path parses stored rows with that schema, so
+ * capping it would make any row written before the cap unreadable. An
+ * over-limit write fails args parsing, which the DO skip-and-acks
+ * (ADR 0020).
+ */
+export const ITEM_TEXT_LIMITS = {
+    name: 1_000,
+    description: 20_000,
+} as const;
+
+/** An item name as written by a mutation (see {@link ITEM_TEXT_LIMITS}). */
+export const ItemNameSchema = z.string().max(ITEM_TEXT_LIMITS.name);
+/** An item description as written by a mutation (see {@link ITEM_TEXT_LIMITS}). */
+export const ItemDescriptionSchema = z
+    .string()
+    .max(ITEM_TEXT_LIMITS.description);
+
 export const ListItemSchema = z.object({
     description: z.string().optional(),
     id: z.string().length(ID_LENGTH + IdTypes['item'].length + 1),
