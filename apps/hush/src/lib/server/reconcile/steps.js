@@ -11,8 +11,9 @@
  * | Step                 | From                                                          |
  * | -------------------- | ------------------------------------------------------------- |
  * | `createOwned`        | ADR 0006: create at a derived id, then the owner check        |
- * | `ensureRole`         | ADR 0006 amendment: role delta (checker on Claims, viewer on  |
- * |                      | an inbox or shared list, the service's own admin → viewer)    |
+ * | `ensureRole`         | ADR 0006 amendment: role delta, `exact` or `atLeast` (checker |
+ * |                      | on Claims, viewer on an inbox or shared list, the service's   |
+ * |                      | own admin → viewer on a closed Exchange)                      |
  * | `ensureAbsent`       | ADR 0006 amendment: role delta (closing, unbind, giftees)     |
  * | `ensureItem`         | inbox copies, assignments, pending pairings (ADR 0003, 0005)  |
  * | `ensureItemFields`   | display pointer and copy repair, `Signed:` lines, seen mark   |
@@ -30,6 +31,49 @@
 
 /** @type {readonly GrantableRole[]} */
 export const GRANTABLE_ROLES = ['viewer', 'checker', 'editor'];
+
+/**
+ * How `ensureRole` treats a role the account already holds. Every
+ * `ensureRole` step states its mode; the executor has no default.
+ *
+ * - `exact`: set the role, demoting if needed. Use it on the service's own
+ *   hidden entities (Claims, inboxes, rosters), where the service alone
+ *   decides who holds what.
+ * - `atLeast`: raise to the role, never lower. A role at or above it is
+ *   left alone. Use it on Lists people also edit (the Exchange List and
+ *   participants' shared lists), so a human's promotion is never undone.
+ *
+ * Order: `viewer` < `checker` < `editor` < `admin` / `owner`. `admin` and
+ * `owner` are never targets, but count as above every target.
+ *
+ * @typedef {'exact' | 'atLeast'} RoleMode
+ */
+
+/** @type {readonly RoleMode[]} */
+export const ROLE_MODES = ['exact', 'atLeast'];
+
+/**
+ * A role's rank for `atLeast`. Roles below the read floor (`restricted`,
+ * absent) rank lowest; `admin` and `owner` rank above every grantable role.
+ *
+ * @param {string | undefined} role
+ * @returns {number}
+ */
+export function roleRank(role) {
+	switch (role) {
+		case 'viewer':
+			return 1;
+		case 'checker':
+			return 2;
+		case 'editor':
+			return 3;
+		case 'admin':
+		case 'owner':
+			return 4;
+		default:
+			return 0;
+	}
+}
 
 /**
  * Notification kinds (ADR 0002 GH #119). Content-free by type: a notice
@@ -60,7 +104,7 @@ export const NOTICE_KINDS = ['names-drawn', 'reminder', 'reveal', 'inbox-new'];
 
 /**
  * @typedef {{ type: 'createOwned', entityId: string, olderIds: string[], init: import('../djibb/gateway.js').CreateInit }} CreateOwnedStep
- * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole }} EnsureRoleStep
+ * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole, mode: RoleMode }} EnsureRoleStep
  * @typedef {{ type: 'ensureAbsent', entityId: string, accountId: string }} EnsureAbsentStep
  * @typedef {{ type: 'ensureItem', entityId: string, item: ItemSpec }} EnsureItemStep
  * @typedef {{ type: 'ensureItemFields', entityId: string, itemId: string, fields: ItemFields }} EnsureItemFieldsStep

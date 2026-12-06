@@ -27,13 +27,15 @@ function everyStep() {
 			type: 'ensureRole',
 			entityId: ENTITY,
 			accountId: 'a/grandma',
-			role: 'viewer'
+			role: 'viewer',
+			mode: 'exact'
 		},
 		{
 			type: 'ensureRole',
 			entityId: ENTITY,
 			accountId: 'a/stray',
-			role: 'checker'
+			role: 'checker',
+			mode: 'exact'
 		},
 		{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/stray' },
 		{
@@ -168,7 +170,8 @@ describe('execute', () => {
 					type: 'ensureRole',
 					entityId: ENTITY,
 					accountId: 'a/grandma',
-					role: 'viewer'
+					role: 'viewer',
+					mode: 'atLeast'
 				}
 			]);
 			expect(done[0].outcome).toBe('changed');
@@ -228,7 +231,8 @@ describe('execute', () => {
 					type: 'ensureRole',
 					entityId: ENTITY,
 					accountId: SERVICE_ACCOUNT_ID,
-					role: 'viewer'
+					role: 'viewer',
+					mode: 'exact'
 				}
 			])) {
 				const err = await execute(hush, [step]).catch((e) => e);
@@ -247,7 +251,8 @@ describe('execute', () => {
 						type: 'ensureRole',
 						entityId: ENTITY,
 						accountId: 'a/x',
-						role: /** @type {any} */ (role)
+						role: /** @type {any} */ (role),
+						mode: 'exact'
 					}
 				]).catch((e) => e);
 				expect(err.failure.code).toBe('guard');
@@ -276,7 +281,8 @@ describe('execute', () => {
 				type: 'ensureRole',
 				entityId: ENTITY,
 				accountId: 'a/x',
-				role: 'checker'
+				role: 'checker',
+				mode: 'exact'
 			}
 		]).catch((e) => e);
 		expect(err).toBeInstanceOf(ExecuteError);
@@ -312,7 +318,8 @@ describe('execute', () => {
 				type: 'ensureRole',
 				entityId: 'l/BAAAAAAAAAAAAAAAAAAAA',
 				accountId: 'a/x',
-				role: 'viewer'
+				role: 'viewer',
+				mode: 'exact'
 			}
 		]).catch((e) => e);
 		expect(unreadable.failure.code).toBe('missing');
@@ -325,5 +332,139 @@ describe('execute', () => {
 			}
 		]).catch((e) => e);
 		expect(forbidden.failure.code).toBe('forbidden');
+	});
+});
+
+describe('ensureRole modes', () => {
+	/**
+	 * A hush-owned List where a human already holds `role`.
+	 *
+	 * @param {string} [role]
+	 */
+	async function sharedWith(role) {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, { name: 'Shared' });
+		if (role) setAunt(world, role);
+		return { world, hush };
+	}
+
+	/**
+	 * Write the aunt's role straight into the world, as a human would.
+	 *
+	 * @param {import('../djibb/memory.js').MemoryDjibb} world
+	 * @param {string} role
+	 */
+	function setAunt(world, role) {
+		const e = /** @type {any} */ (world.entities.get(ENTITY));
+		e.rules = {
+			...e.rules,
+			authorized_accounts: {
+				...e.rules.authorized_accounts,
+				'a/aunt': { role }
+			}
+		};
+	}
+
+	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
+	const auntRole = (world) =>
+		world.entities.get(ENTITY)?.rules.authorized_accounts['a/aunt']?.role;
+
+	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
+	const ruleWrites = (world) =>
+		world.pushes.filter((p) => p.names[0] === 'setListAuthRules').length;
+
+	/**
+	 * @param {import('./steps.js').GrantableRole} role
+	 * @param {import('./steps.js').RoleMode} mode
+	 * @returns {import('./steps.js').Step}
+	 */
+	const grant = (role, mode) => ({
+		type: 'ensureRole',
+		entityId: ENTITY,
+		accountId: 'a/aunt',
+		role,
+		mode
+	});
+
+	it('atLeast does not demote an editor to viewer', async () => {
+		const { world, hush } = await sharedWith('editor');
+		const done = await execute(hush, [grant('viewer', 'atLeast')]);
+		expect(done[0].outcome).toBe('unchanged');
+		expect(auntRole(world)).toBe('editor');
+		expect(ruleWrites(world)).toBe(0);
+	});
+
+	it('atLeast promotes a viewer to checker', async () => {
+		const { world, hush } = await sharedWith('viewer');
+		const done = await execute(hush, [grant('checker', 'atLeast')]);
+		expect(done[0].outcome).toBe('changed');
+		expect(auntRole(world)).toBe('checker');
+	});
+
+	it('atLeast grants to an account with no role', async () => {
+		const { world, hush } = await sharedWith();
+		const done = await execute(hush, [grant('viewer', 'atLeast')]);
+		expect(done[0].outcome).toBe('changed');
+		expect(auntRole(world)).toBe('viewer');
+	});
+
+	it('exact demotes', async () => {
+		const { world, hush } = await sharedWith('editor');
+		const done = await execute(hush, [grant('viewer', 'exact')]);
+		expect(done[0].outcome).toBe('changed');
+		expect(auntRole(world)).toBe('viewer');
+	});
+
+	it('atLeast treats admin and owner as above every target', async () => {
+		for (const role of ['admin', 'owner']) {
+			const { world, hush } = await sharedWith(role);
+			const done = await execute(hush, [grant('editor', 'atLeast')]);
+			expect(done[0].outcome).toBe('unchanged');
+			expect(auntRole(world)).toBe(role);
+			expect(ruleWrites(world)).toBe(0);
+		}
+	});
+
+	it('exact on an owner is still refused', async () => {
+		const { world, hush } = await sharedWith('owner');
+		const err = await execute(hush, [grant('editor', 'exact')]).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		expect(auntRole(world)).toBe('owner');
+	});
+
+	it('atLeast holds when a human promotes the account between the read and the write', async () => {
+		const { world, hush } = await sharedWith('viewer');
+		// The executor reads `viewer` and decides to write `checker`. Before
+		// its write lands, a human makes the aunt an editor. The write misses
+		// its CAS, and the re-read must resolve the mode again.
+		world.interleave(() => setAunt(world, 'editor'));
+		const done = await execute(hush, [grant('checker', 'atLeast')]);
+		expect(
+			world.outcomes
+				.filter((o) => o.name === 'setListAuthRules')
+				.map((o) => o.outcome)
+		).toEqual(['stale']);
+		expect(done[0].outcome).toBe('unchanged');
+		expect(auntRole(world)).toBe('editor');
+	});
+
+	it('exact, in the same race, sets the role on the retry (the contrast)', async () => {
+		const { world, hush } = await sharedWith('viewer');
+		world.interleave(() => setAunt(world, 'editor'));
+		const done = await execute(hush, [grant('checker', 'exact')]);
+		expect(done[0].outcome).toBe('changed');
+		expect(auntRole(world)).toBe('checker');
+	});
+
+	it('refuses a step with no mode: there is no default', async () => {
+		const { world, hush } = await sharedWith('viewer');
+		const step = /** @type {any} */ ({
+			...grant('checker', 'exact'),
+			mode: undefined
+		});
+		const err = await execute(hush, [step]).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		expect(auntRole(world)).toBe('viewer');
 	});
 });

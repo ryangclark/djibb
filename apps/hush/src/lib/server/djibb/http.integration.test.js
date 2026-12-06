@@ -161,7 +161,8 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 				type: 'ensureRole',
 				entityId: id,
 				accountId: 'a/viewer',
-				role: 'viewer'
+				role: 'viewer',
+				mode: 'atLeast'
 			}
 		]);
 		expect(done[0].outcome).toBe('changed');
@@ -180,13 +181,15 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 				type: 'ensureRole',
 				entityId: id,
 				accountId: 'a/viewer',
-				role: 'viewer'
+				role: 'viewer',
+				mode: 'exact'
 			},
 			{
 				type: 'ensureRole',
 				entityId: id,
 				accountId: 'a/mallory',
-				role: 'checker'
+				role: 'checker',
+				mode: 'exact'
 			}
 		]);
 		const seen = await viewer().readEntity(id);
@@ -210,8 +213,20 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 				olderIds: [],
 				init: { name: 'Inbox', sections: [{ id: section, name: 'Inbox' }] }
 			},
-			{ type: 'ensureRole', entityId, accountId: 'a/viewer', role: 'viewer' },
-			{ type: 'ensureRole', entityId, accountId: 'a/mallory', role: 'checker' },
+			{
+				type: 'ensureRole',
+				entityId,
+				accountId: 'a/viewer',
+				role: 'viewer',
+				mode: 'exact'
+			},
+			{
+				type: 'ensureRole',
+				entityId,
+				accountId: 'a/mallory',
+				role: 'checker',
+				mode: 'exact'
+			},
 			{ type: 'ensureAbsent', entityId, accountId: 'a/mallory' },
 			{
 				type: 'ensureItem',

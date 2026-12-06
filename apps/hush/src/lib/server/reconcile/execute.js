@@ -20,7 +20,7 @@ import {
 	PushRefusedError,
 	GatewayError
 } from '../djibb/gateway.js';
-import { GRANTABLE_ROLES } from './steps.js';
+import { GRANTABLE_ROLES, ROLE_MODES, roleRank } from './steps.js';
 
 /** @typedef {import('./steps.js').Step} Step */
 /** @typedef {import('../djibb/gateway.js').DjibbGateway} DjibbGateway */
@@ -196,9 +196,25 @@ async function applyStep(gateway, step, opts) {
 					`the service never grants ${step.role}`
 				);
 			}
+			if (!ROLE_MODES.includes(step.mode)) {
+				// No implicit default: every ensureRole states exact or atLeast.
+				throw new StepError(
+					'guard',
+					step,
+					`ensureRole needs a mode (exact | atLeast), got ${step.mode}`
+				);
+			}
+			// Resolved against each read, including every re-read after a
+			// lost race, so a human's promotion in between is never undone.
 			return applyRoleDelta(gateway, step, opts.maxAttempts, (rules) => {
 				const current = rules.authorized_accounts[step.accountId]?.role;
 				if (current === step.role) return null;
+				if (
+					step.mode === 'atLeast' &&
+					roleRank(current) >= roleRank(step.role)
+				) {
+					return null;
+				}
 				return {
 					...rules,
 					authorized_accounts: {
@@ -284,7 +300,13 @@ async function applyStep(gateway, step, opts) {
 /**
  * Read the rules; if the delta already holds, stop. Otherwise apply
  * `change`, write with `expected`, and read again. `change` returns `null`
- * when the rules are already as wanted.
+ * when the rules are already as wanted. It runs on every read, so a step's
+ * mode is resolved against the current rules each time, not the snapshot.
+ *
+ * The outcome is `changed` only when the final read shows the account's
+ * row as this executor wrote it; a race resolved by someone else's write
+ * (say a human promoted the account above an `atLeast` target) is
+ * `unchanged`.
  *
  * The loop ends on a read, not on the write's answer, because djibb does
  * not report a CAS miss to an HTTP pusher: a `stale` `setListAuthRules` is
@@ -302,11 +324,23 @@ async function applyStep(gateway, step, opts) {
  * @returns {Promise<'changed' | 'unchanged'>}
  */
 async function applyRoleDelta(gateway, step, maxAttempts, change) {
+	/** @type {AuthorizationRules | null} */
+	let written = null;
 	for (let writes = 0; ; writes++) {
 		const entity = await gateway.readEntity(step.entityId);
 		if (!entity)
 			throw new StepError('missing', step, `${step.entityId} is not readable`);
 		const rules = entity.rules;
+		const next = change(rules);
+		if (!next) {
+			const mine =
+				written !== null &&
+				JSON.stringify(rules.authorized_accounts[step.accountId]) ===
+					JSON.stringify(written.authorized_accounts[step.accountId]);
+			return mine ? 'changed' : 'unchanged';
+		}
+		// Checked after `change`, so `atLeast` on an owner is a no-op, while
+		// `exact` or `ensureAbsent` on one is refused.
 		if (rules.authorized_accounts[step.accountId]?.role === 'owner') {
 			throw new StepError(
 				'guard',
@@ -314,8 +348,6 @@ async function applyRoleDelta(gateway, step, maxAttempts, change) {
 				`${step.accountId} owns ${step.entityId}`
 			);
 		}
-		const next = change(rules);
-		if (!next) return writes === 0 ? 'unchanged' : 'changed';
 		if (writes >= maxAttempts) {
 			throw new StepError(
 				'conflict',
@@ -323,6 +355,7 @@ async function applyRoleDelta(gateway, step, maxAttempts, change) {
 				`rules still moving after ${writes} writes`
 			);
 		}
+		written = next;
 		try {
 			await gateway.apply(step.entityId, [
 				{

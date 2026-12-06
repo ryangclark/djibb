@@ -82,6 +82,16 @@ And from ADR 0006 and the 2026-12-05 design review:
 - [ ] **Never replace a rule set whole.** Enforced: role changes are
       `ensureRole`/`ensureAbsent` deltas, written with `expected` and
       confirmed by reading back.
+- [ ] **Never demote a human on a List people also edit.** Every
+      `ensureRole` states its mode, and the executor has no default:
+  - `atLeast` on the Exchange List and participants' shared lists. A role
+    at or above the target (`viewer` < `checker` < `editor` < `admin`/`owner`)
+    is left alone, re-checked on every re-read, so a promotion that lands
+    mid-retry survives.
+  - `exact` on the service's own hidden entities (Claims, inboxes,
+    rosters), where only the service decides roles.
+  - The one planned exception is the service's own drop from `admin` to
+    `viewer` on a closed Exchange List: `exact`, on its own row only.
 - [ ] **Never put content in a notice.** Enforced by type: `ensureNotice`
       carries an account, a kind and a dedupe key, nothing else.
 - [ ] **Never read the keyring or the token from `$env` outside
