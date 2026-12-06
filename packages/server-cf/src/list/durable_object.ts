@@ -87,6 +87,7 @@ import {
     type InvitePreflightFailureReason,
 } from './invitations';
 import { preflightMoveList } from '@djibb/protocol/list/mutators/moveList';
+import { SingleOwnerInvariantError } from '@djibb/protocol/list/mutators/_shared';
 import { GetAccountByEmail } from '../auth/d1';
 import { GetMembership, mintPersonalWorkspaceEntity } from '../workspace/service';
 import { LIST_PULL_KEYSPACES } from './pull';
@@ -1673,6 +1674,27 @@ export class DjibbList extends DurableObject {
                 // A refused append changed nothing about the entity, so
                 // there is no audit fact to record.
                 suppressMutationLog = true;
+            } else if (error instanceof SingleOwnerInvariantError) {
+                // The mutation would leave two owners (GH #162). Permanent
+                // for this push, so refuse it as `precondition` with the
+                // `single_owner` reason and skip-and-ack (advance
+                // lastMutationID, write no rows). The mutators assert
+                // before writing, so nothing was applied. Unlike the
+                // append cap this one is logged: only admins/owners can
+                // reach it, so it's an audit fact, not a growth vector.
+                this.emitMutationOutcome(
+                    envelope.clientID,
+                    envelope.id,
+                    'precondition',
+                    { reason: 'single_owner', message: error.message }
+                );
+                mutationStatus = 'skipped';
+                refusal = {
+                    mutationId: envelope.id,
+                    status: 'precondition',
+                    reason: 'single_owner',
+                    message: error.message,
+                };
             } else if (error instanceof DjibbError) {
                 mutationStatus = 'skipped';
             } else {

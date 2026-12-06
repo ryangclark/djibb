@@ -7,8 +7,15 @@ import type {
 } from 'replicache';
 
 import { AuthorizationRoleEnum } from '@djibb/protocol/auth/rules';
-import type { AuthorizationRole, AuthorizationRules } from '@djibb/protocol/auth/rules';
-import { UnexpectedError } from '@djibb/protocol/errors';
+import type {
+    AccountRole,
+    AuthorizationRole,
+    AuthorizationRules,
+} from '@djibb/protocol/auth/rules';
+import {
+    FailedPreconditionError,
+    UnexpectedError,
+} from '@djibb/protocol/errors';
 import { DatelikeToDateSchema } from '@djibb/protocol/schema';
 import type { MutatorStore } from '@djibb/protocol/list/store';
 
@@ -523,14 +530,26 @@ export function relinquishOwnership(
 
 /**
  * Thrown when a mutation would violate the single-owner invariant.
- * Inherits from `Error` rather than `DjibbError` (one of the catalog
- * codes in `workers/src/errors.ts`) so existing dispatch surfaces it
- * as an unhandled failure — the UI never offers a way to construct
- * invalid rules, so this firing is always a bug to fix in the caller.
+ *
+ * A `FailedPreconditionError` (412) subclass so the DO dispatch
+ * skip-and-acks it with a `precondition` refusal (reason code
+ * `single_owner`) instead of a 500. It used to extend plain `Error`,
+ * which `handleMutation` turned into an `UnexpectedError` 500 that
+ * Replicache retries forever, wedging every mutation queued behind it on
+ * that client (GH #162). The UI never offers a way to build invalid
+ * rules, so this firing still means a caller bug; it just no longer
+ * blocks the queue.
  */
-export class SingleOwnerInvariantError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = 'SingleOwnerInvariantError';
-    }
+export class SingleOwnerInvariantError extends FailedPreconditionError {}
+
+/**
+ * The `expectedRole` precondition shared by `changeMemberRole` and
+ * `removeMember`. `undefined` means no check. Otherwise the target's
+ * current role must equal it exactly, with `null` meaning "not a member".
+ */
+export function expectedRoleHolds(
+    current: AccountRole | null,
+    expected: AccountRole | null | undefined
+): boolean {
+    return expected === undefined || current === expected;
 }
