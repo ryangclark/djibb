@@ -1749,6 +1749,7 @@ export function insertListItem(sql: SqlStorage, item: ListItem): void {
         `INSERT OR IGNORE INTO list_elements (
             id,
             name,
+            description,
             parent_element_ref,
             references_entity_id,
             time_created,
@@ -1756,9 +1757,10 @@ export function insertListItem(sql: SqlStorage, item: ListItem): void {
             type,
             value,
             version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         item.id,
         item.name,
+        item.description ?? '',
         item.parent_element_ref,
         item.references_entity_id,
         Math.floor(item.time_created.getTime() / 1000),
