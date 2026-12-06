@@ -54,6 +54,12 @@ export type Variables = {
      * ambiguous multi-account sessions, and pre-init entities.
      */
     resolved_account_id: string | null;
+    /**
+     * `authorized_role` is the entity's `default_role`, not a grant (see
+     * `resolveRequestActor`). False for pre-init entities, whose role is
+     * the creator's. GH #98 follow-up: caps floor appenders in the DO.
+     */
+    role_from_default_floor: boolean;
     entity: EntityRow | null;
     entity_id: string;
     id: DurableObjectId;

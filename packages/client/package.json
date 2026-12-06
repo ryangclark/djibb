@@ -14,6 +14,7 @@
         "./transport": "./src/transport.js",
         "./oneshot": "./src/oneshot.js",
         "./origins": "./src/origins.js",
+        "./permissions": "./src/permissions.js",
         "./types": "./src/types.d.ts"
     },
     "scripts": {

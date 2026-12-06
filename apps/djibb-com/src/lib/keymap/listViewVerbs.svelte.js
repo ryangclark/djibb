@@ -50,6 +50,13 @@ import {
  *   and focuses the input.
  * @param {() => void} [input.onOpenCheatsheet]
  *   D.7: called when `?` fires. Route/component owns the overlay state.
+ * @param {() => import('@djibb/client/permissions').EntityCapabilities} input.getCapabilities
+ *   What the session's role may do on this entity (GH #98 follow-up).
+ *   A verb the role can't run is a no-op rather than an optimistic write
+ *   the server will refuse and roll back: a checker can check off and
+ *   step counts (`canCheck`) and add items (`canAppend`), but not edit,
+ *   archive or reorder (`canEdit`). Thunk for the same reactivity reason
+ *   as `getList`.
  */
 export function createListViewVerbs({
     getList,
@@ -58,7 +65,8 @@ export function createListViewVerbs({
     getMutateWithUndo,
     onOpenEditPanel,
     onOpenInlineCreate,
-    onOpenCheatsheet
+    onOpenCheatsheet,
+    getCapabilities
 }) {
     const cursor = createListViewCursor({ getList, getData, getListId });
 
@@ -164,6 +172,7 @@ export function createListViewVerbs({
     }
 
     async function archiveCursor() {
+        if (!getCapabilities().canEdit) return;
         const elem = cursorElement();
         if (!elem) return;
         if (elem.type === 'item') {
@@ -181,6 +190,7 @@ export function createListViewVerbs({
      * type-bypass slips in.
      */
     async function bulkArchive() {
+        if (!getCapabilities().canEdit) return;
         if (selection.size === 0) return;
         const ids = [...selection];
         const data = getData();
@@ -204,6 +214,9 @@ export function createListViewVerbs({
      * UI's mental model is "this snapshot of the selection").
      */
     async function bulkSpace() {
+        // `setItemsAtomic` is an edit mutator (it can write any field), so
+        // a bulk check needs `canEdit`, not just `canCheck`.
+        if (!getCapabilities().canEdit) return;
         if (selection.size === 0) return;
         const data = getData();
         const items = [...selection]
@@ -271,6 +284,7 @@ export function createListViewVerbs({
             return;
         }
         if (elem.type === 'item') {
+            if (!getCapabilities().canCheck) return;
             const nextValue = toggleQuantityValue(elem.value);
             await getMutateWithUndo().setItemQuantity({
                 itemId: elem.id,
@@ -282,6 +296,7 @@ export function createListViewVerbs({
 
     /** @param {-1 | 1} delta */
     async function stepCursor(delta) {
+        if (!getCapabilities().canCheck) return;
         const elem = cursorElement();
         if (!elem || elem.type !== 'item') return;
         const nextValue = stepQuantityValue(elem.value, delta);
@@ -308,6 +323,7 @@ export function createListViewVerbs({
      * @param {-1 | 1} delta
      */
     async function reorderCursor(delta) {
+        if (!getCapabilities().canEdit) return;
         const cursorId = cursor.cursorId;
         if (!cursorId) return;
         const row = cursor.rows.find((r) => r.id === cursorId);
@@ -338,6 +354,8 @@ export function createListViewVerbs({
      * undo is one stack entry.
      */
     async function checkAllInGroup() {
+        // `setItemsAtomic` again: edit-gated, see `bulkSpace`.
+        if (!getCapabilities().canEdit) return;
         const elem = cursorElement();
         if (!elem || elem.type !== 'group') return;
         const data = getData();
@@ -470,14 +488,18 @@ export function createListViewVerbs({
                 // D.4: open edit panel for the cursor row. If no
                 // cursor, no-op (panel needs a target). Component
                 // gates on cursorId itself; we just signal intent.
-                if (cursor.cursorId && onOpenEditPanel) {
+                if (
+                    cursor.cursorId &&
+                    onOpenEditPanel &&
+                    getCapabilities().canEdit
+                ) {
                     event.preventDefault();
                     onOpenEditPanel();
                 }
                 return;
             case 'n':
                 // D.4: inline-create. Component shows the input row.
-                if (onOpenInlineCreate) {
+                if (onOpenInlineCreate && getCapabilities().canAppend) {
                     event.preventDefault();
                     onOpenInlineCreate();
                 }

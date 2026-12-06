@@ -161,6 +161,35 @@ complementary prevention layer.
   that entity and rebuilds the client as whoever the session actually
   says we are. Pinned by `e2e/stuck-claim.sh`.
 
+## Amendment: anonymous denials on a narrowed-writer floor are acked (GH #98 follow-up)
+
+Narrowing `checker` (GH #98) made `default_role: 'checker'` a floor that
+can write a little: check off and append. An anonymous visitor on such a
+list who renames, edits, archives or reorders is denied with empty
+`authorizedAccounts`, so the rule above threw, and Replicache retried it
+forever with every later allowed check-off queued behind it.
+`default_role: 'submitter'` already had the same jam.
+
+The unauthenticated branch now skip-and-acks (with the `auth` outcome)
+when all of these hold:
+
+- `authorizedAccounts` is empty;
+- the envelope makes no `accountId` claim;
+- the role is a narrowed writer (`NARROW_WRITE_ROLES`, i.e. `APPEND_ROLES`
+  minus `EDIT_ROLES`: `checker`, `submitter`). With no accounts the role
+  is always the entity's `default_role`.
+
+Why this can't swallow the expired-session case: the client stamps the
+acting account on every mutation it authors while signed in, so an
+expired owner's queued work carries an `accountId` the empty session
+can't back, and the cross-account guard throws it **before** the role gate
+(first bullet of *Consequences*). An unclaimed mutation was authored
+anonymously; on a floor the owner deliberately opened to strangers,
+signing in is not what would make it succeed. Floors that grant no write
+(`restricted`, `viewer`) keep the throw, because the entity may have been
+locked down after an anonymous edit was queued. Pinned in
+`pushAuthReconciliation.test.ts`.
+
 ## Relations
 
 - **ADR 0005** (undo and inverse mutators) — the undo runtime consumes the

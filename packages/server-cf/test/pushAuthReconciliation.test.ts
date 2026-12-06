@@ -223,4 +223,155 @@ describe('push auth reconciliation', () => {
         // crucially it also hasn't been ack'd away.
         expect(await readName(stub, listId)).not.toBe('Offline Edit');
     });
+
+    it('ANONYMOUS edit on a restricted floor → still throws (the belt behind the envelope guard)', async () => {
+        const { listId, stub } = getListStub('authrecon3');
+        const ownerId = `${IdTypes.account}/owner_authrecon3_aaa`;
+        await stub.handlePush({
+            authorizedAccounts: [{ id: ownerId } as any],
+            authorizedRole: 'owner',
+            listId,
+            pushRequest: makeInitListPush({
+                clientGroupID: 'cg_authrecon_3',
+                clientID: 'c_authrecon_3',
+                listId,
+                accountId: ownerId,
+            }),
+        });
+
+        // An `accountId: null` edit queued while the entity was open, now
+        // arriving with no session against a `restricted` floor. A floor
+        // that grants no write at all is not a deliberate public writer, so
+        // this stays the retryable throw ADR 0020 defines.
+        const result = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'restricted',
+            listId,
+            pushRequest: makeRenameListPush({
+                clientGroupID: 'cg_authrecon_3b',
+                clientID: 'c_authrecon_3b',
+                listId,
+                mutationId: 1,
+                name: 'Anon Edit',
+                accountId: null,
+            }),
+        });
+
+        expect(result.error?.name).toMatch(/Unauthorized/i);
+        expect(await readName(stub, listId)).not.toBe('Anon Edit');
+    });
+
+    it('OFFLINE OWNER on a checker-default list whose token expired → still throws', async () => {
+        const { listId, stub } = getListStub('authrecon4');
+        const ownerId = `${IdTypes.account}/owner_authrecon4_aaa`;
+        await stub.handlePush({
+            authorizedAccounts: [{ id: ownerId } as any],
+            authorizedRole: 'owner',
+            listId,
+            pushRequest: makeInitListPush({
+                clientGroupID: 'cg_authrecon_4',
+                clientID: 'c_authrecon_4',
+                listId,
+                accountId: ownerId,
+            }),
+        });
+
+        // Same expired-owner shape as above, but the list's floor is
+        // `checker`, so the role the push resolves to is `checker`. The
+        // envelope still claims the owner, which an empty session can't
+        // vouch for: the cross-account guard throws before the role gate,
+        // so the default-floor ack below never reaches this edit.
+        const result = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'checker',
+            listId,
+            pushRequest: makeRenameListPush({
+                clientGroupID: 'cg_authrecon_4b',
+                clientID: 'c_authrecon_4b',
+                listId,
+                mutationId: 1,
+                name: 'Offline Edit',
+                accountId: ownerId,
+            }),
+        });
+
+        expect(result.error?.name).toMatch(/Unauthorized/i);
+        expect(await readName(stub, listId)).not.toBe('Offline Edit');
+    });
+
+    // A list whose `default_role` is `checker` or `submitter` deliberately
+    // lets anonymous visitors write, a little. When such a visitor sends a
+    // mutation above that floor (rename, edit, archive, reorder), the denial
+    // is permanent: signing in can't be what unlocks it, because the client
+    // stamps every signed-in mutation with its account and those never
+    // reach this branch. Throwing would jam the visitor's queue forever and
+    // hold every later allowed write (a check-off, an append) behind it.
+    for (const floor of ['checker', 'submitter'] as const) {
+        it(`ANONYMOUS edit above a ${floor} floor → skip-and-ack with an auth refusal; the next allowed write lands`, async () => {
+            const { listId, stub } = getListStub(`authrecon_${floor}`);
+            await stub.handlePush({
+                authorizedAccounts: [],
+                authorizedRole: 'ownerless',
+                listId,
+                pushRequest: makeInitListPush({
+                    clientGroupID: `cg_authrecon_${floor}`,
+                    clientID: `c_authrecon_${floor}`,
+                    listId,
+                    accountId: null,
+                }),
+            });
+
+            const item = {
+                id: `${IdTypes.item}/${`after_${floor}`.padEnd(21, 'a')}`,
+                name: 'appended after the refusal',
+                parent_element_ref: listId,
+                references_entity_id: null,
+                time_created: new Date().toISOString(),
+                time_deleted: null,
+                time_updated: new Date().toISOString(),
+                type: 'item',
+                value: { target_value: 1, value: 0, unit: 'bool' },
+                version: 0,
+            };
+            const clientID = `c_authrecon_${floor}_anon`;
+            const rename = makeRenameListPush({
+                clientGroupID: `cg_authrecon_${floor}_anon`,
+                clientID,
+                listId,
+                mutationId: 1,
+                name: 'Vandalized',
+                accountId: null,
+            });
+            rename.mutations.push({
+                clientID,
+                id: 2,
+                name: 'createListItem',
+                timestamp: Date.now(),
+                args: {
+                    accountId: null,
+                    timestamp_client: new Date().toISOString(),
+                    item,
+                },
+            });
+
+            const result = await stub.handlePush({
+                authorizedAccounts: [],
+                authorizedRole: floor,
+                listId,
+                pushRequest: rename,
+            });
+
+            expect(result.error).toBeNull();
+            expect(result.data?.refusals).toEqual([
+                expect.objectContaining({ mutationId: 1, status: 'auth' }),
+            ]);
+            expect(await readName(stub, listId)).not.toBe('Vandalized');
+            const appended = await runInDurableObject(stub, async (_i, state) =>
+                state.storage.sql
+                    .exec(`SELECT id FROM list_elements WHERE id = ?;`, item.id)
+                    .toArray()
+            );
+            expect(appended).toHaveLength(1);
+        });
+    }
 });

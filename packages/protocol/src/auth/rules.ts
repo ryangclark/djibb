@@ -13,8 +13,9 @@ export const AuthorizationRoleEnum = z.enum([
     'restricted',
     // ADR 0021: write-without-read / append-only — the dual of
     // `viewer` (which reads but can't write). A `submitter` can append
-    // to a list (`createListItem` via `APPEND_ROLES`) but is excluded
-    // from every structural/destructive mutator (`EDIT_ROLES`). It is a
+    // to a list (`createListItem` via `APPEND_ROLES`) and nothing else:
+    // it is in neither `EDIT_ROLES` (structural/destructive mutators)
+    // nor `CHECK_ROLES` (`setItemQuantity`, GH #98). It is a
     // `DefaultRoleEnum` value (anon callers on a contributed-style list
     // resolve to it) but deliberately NOT an `AccountRoleEnum`/
     // `InvitableRoleEnum` value — you don't *grant* submitter, it's the

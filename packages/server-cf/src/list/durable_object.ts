@@ -26,7 +26,10 @@ import {
     type MutationStatus,
     parseMutationEnvelope,
 } from '@djibb/protocol/list/mutators';
-import { OWNER_ROLES } from '@djibb/protocol/list/mutators/_shared';
+import {
+    NARROW_WRITE_ROLES,
+    OWNER_ROLES,
+} from '@djibb/protocol/list/mutators/_shared';
 
 import type { AuthorizationRole } from '@djibb/protocol/auth/rules';
 import { canRead } from '../auth/resolver';
@@ -1040,6 +1043,14 @@ export class DjibbList extends DurableObject {
          * it (null), which records the envelope's own claim as before.
          */
         resolvedAccountId?: string | null;
+        /**
+         * `authorizedRole` came from the entity's `default_role` rather than
+         * an explicit grant or workspace membership (`resolveRequestActor`).
+         * An anonymous push is always at the floor, whatever this says.
+         * Direct-RPC callers omit it (false). GH #98 follow-up: drives the
+         * floor-appender cap and the narrowed-floor auth ack.
+         */
+        roleFromDefaultFloor?: boolean;
     }) {
         return tryCatchAsync(this._handlePush(args));
     }
@@ -1051,6 +1062,7 @@ export class DjibbList extends DurableObject {
         pushRequest,
         actingCredentialId = null,
         resolvedAccountId = null,
+        roleFromDefaultFloor = false,
     }: {
         authorizedAccounts: Readonly<Account[]>;
         authorizedRole: AuthorizationRole;
@@ -1058,6 +1070,7 @@ export class DjibbList extends DurableObject {
         pushRequest: PushRequestV1;
         actingCredentialId?: string | null;
         resolvedAccountId?: string | null;
+        roleFromDefaultFloor?: boolean;
     }) {
         const audit: PushAudit = {
             credentialId: actingCredentialId,
@@ -1292,7 +1305,8 @@ export class DjibbList extends DurableObject {
                 expectedMutationId,
                 mutation,
                 nextVersion,
-                audit
+                audit,
+                roleFromDefaultFloor
             );
 
             if (didMutate) {
@@ -1440,7 +1454,8 @@ export class DjibbList extends DurableObject {
         expectedMutationId: number,
         mutation: MutationV1,
         nextVersion: number,
-        audit: PushAudit = NO_PUSH_AUDIT
+        audit: PushAudit = NO_PUSH_AUDIT,
+        roleFromDefaultFloor = false
     ): {
         ackedMutationId: number | null;
         didMutate: boolean;
@@ -1528,6 +1543,11 @@ export class DjibbList extends DurableObject {
             };
         }
 
+        // An anonymous request has no account to hold a grant, so its role
+        // is always the entity's `default_role`.
+        const atDefaultFloor =
+            roleFromDefaultFloor || authorizedAccounts.length === 0;
+
         let mutationStatus: MutationStatus = 'unknown';
         // Set by the append-cap branch below: a refused append must not
         // write a mutation-log row (see the comment there).
@@ -1553,6 +1573,7 @@ export class DjibbList extends DurableObject {
                     authorizedAccounts.some(
                         a => a.id === OPERATOR_ACCOUNT_ID
                     ),
+                roleFromDefaultFloor: atDefaultFloor,
             });
 
             if (result.ok) {
@@ -1573,13 +1594,38 @@ export class DjibbList extends DurableObject {
                     `\`handleMutation()\` unauthorized: ${result.reason}`
                 );
                 // The role gate denied this mutation. How we respond turns
-                // on whether the actor is AUTHENTICATED, because that's the
-                // only way to tell a permanent denial from a transient one.
-                // Full rationale + rejected alternatives: ADR 0020.
-                if (authorizedAccounts.length > 0) {
+                // on whether the denial is PERMANENT or may be TRANSIENT
+                // (an expired session). Full rationale + rejected
+                // alternatives: ADR 0020.
+                //
+                // Permanent when the actor is authenticated (below), or
+                // when an anonymous, unclaimed mutation is denied by a
+                // narrowed-writer floor (`checker`/`submitter` as the
+                // entity's `default_role`, GH #98 follow-up). That floor
+                // is deliberate: the owner let strangers check off or
+                // append and nothing more, so a rename/edit/archive/
+                // reorder from an anonymous visitor will never succeed,
+                // and throwing would jam their queue with every later
+                // allowed check-off stuck behind it. It is not the
+                // expired-session case ADR 0020 throws for: a signed-in
+                // client stamps its account on every mutation, so an
+                // expired session's queued work carries an `accountId`
+                // the empty session can't vouch for and was already
+                // thrown by the cross-account guard above, before the
+                // role gate. What reaches here with `accountId: null`
+                // was authored anonymously. Floors that grant no write at
+                // all (`restricted`, `viewer`) keep the throw: there the
+                // entity may have been locked down after the edit was
+                // queued, and signing in may be what unlocks it.
+                const deniedByNarrowedFloor =
+                    authorizedAccounts.length === 0 &&
+                    envelope.accountId === null &&
+                    NARROW_WRITE_ROLES.includes(authorizedRole);
+                if (authorizedAccounts.length > 0 || deniedByNarrowedFloor) {
                     // Authenticated actor whose role genuinely can't run
                     // this mutation (e.g. a signed-in viewer, or an editor
-                    // whose access was revoked while offline). PERMANENT:
+                    // whose access was revoked while offline), or an
+                    // anonymous visitor above a narrowed floor. PERMANENT:
                     // emit `auth` for the undo runtime's toast, then
                     // skip-and-ack — advance lastMutationID, write no rows.
                     // Replicache reconciles on the next pull (the optimistic
@@ -1612,6 +1658,8 @@ export class DjibbList extends DurableObject {
                     // anonymous doomed-init case (homepage example Blank) is
                     // prevented client-side (skipClientInit gated on
                     // `?new=1`), so it never reaches here to wedge the loop.
+                    // Anonymous denials by a narrowed floor are acked
+                    // above, not thrown.
                     this.emitMutationOutcome(
                         envelope.clientID,
                         envelope.id,

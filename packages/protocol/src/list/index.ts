@@ -50,7 +50,9 @@ export const SEED_POOL_LIST_ID = 'l/LWmRT14-cOUtJ9-nsSwQe';
  * `slot: 'contributed'`, `default_role: 'submitter'`: any anonymous
  * caller can append a reference to a freshly-minted Blank
  * (`createListItem` via `APPEND_ROLES`) but cannot mutate existing
- * entries (every other mutator gates on `EDIT_ROLES`). `djibb promote`
+ * entries: `submitter` is in no other mutator's gate (not `EDIT_ROLES`,
+ * and not `CHECK_ROLES`, which admits only `checker` beyond the editors
+ * to `setItemQuantity`). `djibb promote`
  * reads it to source Seed Pool candidates.
  *
  * Derived once, offline, from the stable seed `'djibb:contributed'` via

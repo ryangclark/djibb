@@ -57,16 +57,38 @@ export const APPEND_ROLES: readonly AuthorizationRole[] = [
 ] as const;
 
 /**
- * Structural append-volume cap (ADR 0021 / GH #66). The `submitter` role
- * is the anonymous, append-only vector (the operator-owned Contributed
- * List, `default_role: 'submitter'`): no account, no token, and Replicache
+ * The narrowed writers: roles that may write *something* (`APPEND_ROLES`)
+ * but sit below `EDIT_ROLES` — today `checker` and `submitter`. Derived,
+ * not listed, so it can't drift from the two sets above.
+ *
+ * As an entity's `default_role` these are deliberate public floors: the
+ * owner chose to let anyone check off and/or append, and nothing more.
+ * Two consequences key off that (GH #98 follow-up):
+ *
+ * - The DO's push-auth reconciliation (ADR 0020) skip-and-acks an
+ *   anonymous mutation that a narrowed-writer floor denies, instead of
+ *   throwing it into an infinite retry. See `handleMutation`.
+ * - `createListItem` applies `SUBMITTER_APPEND_CEILING` to any appender
+ *   holding one of these roles *from the floor* (not to a named member).
+ */
+export const NARROW_WRITE_ROLES: readonly AuthorizationRole[] =
+    APPEND_ROLES.filter(role => !EDIT_ROLES.includes(role));
+
+/**
+ * Structural append-volume cap (ADR 0021 / GH #66). A narrowed writer
+ * holding the entity's *default-role floor* is the anonymous append vector
+ * (the operator-owned Contributed List, `default_role: 'submitter'`, and
+ * any `default_role: 'checker'` list): no account, no token, and Replicache
  * batches N appends into a single `/push`, so the per-request Workers rate
  * limit from #14/#40 (PR #65) counts a fat batch as one hit and can't bound
  * per-item volume. This ceiling is the volume counterpart to the role's
  * vandalism protection — enforced in `createListItem` where the write lands
  * (`ctx.store.countLiveListItems()`), so it holds no matter how the client
  * packs its batches. Full editors/owners (`EDIT_ROLES`) are intentionally
- * NOT capped: they own the list; only the append-only stranger is bounded.
+ * NOT capped: they own the list; only the stranger at the floor is bounded.
+ * A *named* checker (an explicit grant or workspace role) is a member the
+ * owner chose and is not capped either. The name predates the checker
+ * floor; it is the ceiling for every floor appender.
  *
  * A STARTING VALUE to tune (like the #14/#40 rate-limit caps): high enough
  * that a real Contributed List never bumps it in normal use, low enough
@@ -147,6 +169,14 @@ export type ServerMutatorCtx = {
      * `defaultRole`).
      */
     isOperator: boolean;
+    /**
+     * The request's `role` came from the entity's `default_role` (no
+     * explicit grant, no workspace membership): an anonymous visitor, or
+     * a signed-in account the entity doesn't name. Resolved at the HTTP
+     * seam (`resolveRequestActor`) and always true for an anonymous push.
+     * `createListItem` reads it to cap floor appenders (GH #98 follow-up).
+     */
+    roleFromDefaultFloor: boolean;
 };
 
 /** Context passed to every client mutator (Replicache transaction). */
@@ -422,23 +452,21 @@ export function assertSingleOwner(rules: AuthorizationRules): void {
  * Ownership-succession order for an owner-departure event (account
  * deletion Phase 2, GH #64). When a purged account is the principal
  * `'owner'` of a shared entity, ownership is force-transferred to the
- * most-senior *remaining* member. Only edit-capable collaborators are
- * eligible successors — promoting a `viewer`/`submitter`/`restricted`
- * to `owner` would hand powers they were never granted, so those roles
- * are deliberately absent: an entity whose only survivors are read-only
- * is orphaned (made ownerless) rather than surprise-promoted.
+ * most-senior *remaining* member. Only `EDIT_ROLES` collaborators are
+ * eligible successors — promoting a `checker`/`viewer`/`submitter`/
+ * `restricted` to `owner` would hand powers they were never granted, so
+ * those roles are deliberately absent: an entity whose only survivors
+ * are below `EDIT_ROLES` is orphaned (made ownerless) rather than
+ * surprise-promoted.
  *
- * Earlier entries are more senior. `admin` first (the co-principal with
- * full powers), then `editor`, then `checker` as the last collaborator
- * tier before orphaning. `checker` is no longer edit-capable (GH #98:
- * check off and append only) but is kept here unchanged; whether a
- * narrowed checker should still inherit ownership is an open question
- * on that issue.
+ * Earlier entries are more senior: `admin` (the co-principal with full
+ * powers), then `editor`. `checker` left this list with GH #98: it can
+ * only check off and append. On a Hush Claims entity the checkers are
+ * givers, and a giver who inherited ownership could rewrite every claim.
  */
 export const OWNER_SUCCESSION_ORDER: readonly AuthorizationRole[] = [
     AuthorizationRoleEnum.enum.admin,
     AuthorizationRoleEnum.enum.editor,
-    AuthorizationRoleEnum.enum.checker,
 ] as const;
 
 /**

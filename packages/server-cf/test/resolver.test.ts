@@ -361,7 +361,7 @@ describe('resolveRequestActor', () => {
                 principal: ANONYMOUS,
                 rules: rules({ default_role: 'viewer' }),
             }),
-        ).resolves.toEqual({ role: 'viewer', accountId: null });
+        ).resolves.toEqual({ role: 'viewer', accountId: null, fromDefaultFloor: true });
     });
 
     it('a valid active account is the acting account', async () => {
@@ -373,7 +373,11 @@ describe('resolveRequestActor', () => {
                     authorized_accounts: { [ACCOUNT_ID]: { role: 'admin' } },
                 }),
             }),
-        ).resolves.toEqual({ role: 'restricted', accountId: OTHER_ACCOUNT_ID });
+        ).resolves.toEqual({
+            role: 'restricted',
+            accountId: OTHER_ACCOUNT_ID,
+            fromDefaultFloor: true,
+        });
     });
 
     it('without a header, the explicit-grant account acts (not the first)', async () => {
@@ -386,7 +390,11 @@ describe('resolveRequestActor', () => {
                     },
                 }),
             }),
-        ).resolves.toEqual({ role: 'editor', accountId: OTHER_ACCOUNT_ID });
+        ).resolves.toEqual({
+            role: 'editor',
+            accountId: OTHER_ACCOUNT_ID,
+            fromDefaultFloor: false,
+        });
     });
 
     it('without a header, the workspace-member account acts', async () => {
@@ -398,7 +406,11 @@ describe('resolveRequestActor', () => {
                     [`${OTHER_ACCOUNT_ID}:${WORKSPACE_ID}`]: 'editor',
                 },
             }),
-        ).resolves.toEqual({ role: 'editor', accountId: OTHER_ACCOUNT_ID });
+        ).resolves.toEqual({
+            role: 'editor',
+            accountId: OTHER_ACCOUNT_ID,
+            fromDefaultFloor: false,
+        });
     });
 
     it('at the default floor, a single account acts', async () => {
@@ -407,7 +419,11 @@ describe('resolveRequestActor', () => {
                 principal: sessionPrincipal(ACCOUNT_ID),
                 rules: rules({ default_role: 'ownerless' }),
             }),
-        ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+        ).resolves.toEqual({
+            role: 'ownerless',
+            accountId: ACCOUNT_ID,
+            fromDefaultFloor: true,
+        });
     });
 
     it('at the default floor with several accounts, no account (ambiguous)', async () => {
@@ -416,7 +432,7 @@ describe('resolveRequestActor', () => {
                 principal: sessionPrincipal(ACCOUNT_ID, OTHER_ACCOUNT_ID),
                 rules: rules({ default_role: 'ownerless' }),
             }),
-        ).resolves.toEqual({ role: 'ownerless', accountId: null });
+        ).resolves.toEqual({ role: 'ownerless', accountId: null, fromDefaultFloor: true });
     });
 
     it('several accounts tied at the winning level: role as before, no account (ambiguous)', async () => {
@@ -430,7 +446,7 @@ describe('resolveRequestActor', () => {
                     },
                 }),
             }),
-        ).resolves.toEqual({ role: 'admin', accountId: null });
+        ).resolves.toEqual({ role: 'admin', accountId: null, fromDefaultFloor: false });
     });
 
     it('a credential acts as its one account', async () => {
@@ -444,7 +460,43 @@ describe('resolveRequestActor', () => {
                 },
                 rules: rules({ default_role: 'ownerless' }),
             }),
-        ).resolves.toEqual({ role: 'ownerless', accountId: ACCOUNT_ID });
+        ).resolves.toEqual({
+            role: 'ownerless',
+            accountId: ACCOUNT_ID,
+            fromDefaultFloor: true,
+        });
+    });
+
+    // GH #98 follow-up: the append cap and the push-auth ack both need to
+    // know whether the role is the entity's public floor or a grant.
+    it('an active account with an explicit grant is not at the floor, even when the grant equals the floor', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID),
+                activeAccountId: ACCOUNT_ID,
+                rules: rules({
+                    default_role: 'checker',
+                    authorized_accounts: { [ACCOUNT_ID]: { role: 'checker' } },
+                }),
+            }),
+        ).resolves.toEqual({
+            role: 'checker',
+            accountId: ACCOUNT_ID,
+            fromDefaultFloor: false,
+        });
+    });
+
+    it('a signed-in stranger on a checker-default entity is at the floor', async () => {
+        await expect(
+            actor({
+                principal: sessionPrincipal(ACCOUNT_ID),
+                rules: rules({ default_role: 'checker' }),
+            }),
+        ).resolves.toEqual({
+            role: 'checker',
+            accountId: ACCOUNT_ID,
+            fromDefaultFloor: true,
+        });
     });
 });
 

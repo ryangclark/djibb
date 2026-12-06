@@ -139,8 +139,8 @@ async function setup(name: string) {
     });
     expect(created.error).toBeNull();
 
-    // A fresh client group per call: a refused mutation is not acked, so
-    // a follow-up from the same client would be ignored as out-of-order.
+    // A fresh client group per call keeps each operation independent of
+    // the others' acks.
     let checkerCalls = 0;
     const asChecker = (mutation: string, args: Record<string, unknown>) =>
         stub.handlePush({
@@ -171,7 +171,7 @@ async function setup(name: string) {
         runInDurableObject(stub, async (_i, state) =>
             state.storage.sql
                 .exec(
-                    `SELECT name, description, time_deleted, authorization_rules FROM list_elements WHERE id = ?;`,
+                    `SELECT name, description, time_deleted, authorization_rules, child_element_refs FROM list_elements WHERE id = ?;`,
                     listId
                 )
                 .toArray()[0] as {
@@ -179,16 +179,26 @@ async function setup(name: string) {
                 description: string | null;
                 time_deleted: number | null;
                 authorization_rules: string;
+                child_element_refs: string | null;
             }
         );
 
     return { listId, stub, othersItem, asChecker, row, entityRow };
 }
 
-function expectRefused(result: { error: unknown }) {
-    const error = result.error as { name?: string } | null;
-    expect(error).not.toBeNull();
-    expect(error?.name).toMatch(/Unauthorized/i);
+/**
+ * The checker here is anonymous on a `checker`-default floor, so a refusal
+ * is a permanent `auth` skip-and-ack, never a thrown (retried-forever)
+ * error. See the "anonymous on a default-role floor" block below.
+ */
+function expectRefused(result: {
+    error: unknown;
+    data?: { refusals?: { status: string }[] } | null;
+}) {
+    expect(result.error).toBeNull();
+    expect(result.data?.refusals).toEqual([
+        expect.objectContaining({ status: 'auth' }),
+    ]);
 }
 
 describe('checker: allowed operations (GH #98)', () => {
@@ -326,11 +336,30 @@ describe('checker: refused operations (GH #98)', () => {
     });
 
     it('cannot reorder items', async () => {
-        const { othersItem, asChecker } = await setup('chk_reorder');
+        const { listId, stub, othersItem, asChecker, entityRow } =
+            await setup('chk_reorder');
+        const second = wireItem(listId, 'second');
+        expect(
+            (
+                await stub.handlePush({
+                    authorizedAccounts: [],
+                    authorizedRole: 'editor',
+                    listId,
+                    pushRequest: push('cg_chk_reorder', 'createListItem', {
+                        item: second,
+                    }),
+                })
+            ).error
+        ).toBeNull();
+        const refs = async () =>
+            JSON.parse((await entityRow()).child_element_refs ?? '[]');
+        expect(await refs()).toEqual([othersItem.id, second.id]);
 
         expectRefused(
-            await asChecker('reorderListItem', { id: othersItem.id, toIndex: 0 })
+            await asChecker('reorderListItem', { id: second.id, toIndex: 0 })
         );
+
+        expect(await refs()).toEqual([othersItem.id, second.id]);
     });
 
     it('cannot archive the entity', async () => {
@@ -342,9 +371,19 @@ describe('checker: refused operations (GH #98)', () => {
     });
 
     it('cannot unarchive the entity', async () => {
-        const { listId, asChecker } = await setup('chk_unarch_list');
+        const { listId, stub, asChecker, entityRow } = await setup('chk_unarch_list');
+        const archived = await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'editor',
+            listId,
+            pushRequest: push('cg_chk_unarch_list', 'archiveList', { listId }),
+        });
+        expect(archived.error).toBeNull();
+        expect((await entityRow()).time_deleted).not.toBeNull();
 
         expectRefused(await asChecker('unarchiveList', { listId }));
+
+        expect((await entityRow()).time_deleted).not.toBeNull();
     });
 
     it('cannot change the auth rules', async () => {

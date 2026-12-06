@@ -212,6 +212,7 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
         });
         c.set('authorized_role', actor.role);
         c.set('resolved_account_id', actor.accountId);
+        c.set('role_from_default_floor', actor.fromDefaultFloor);
 
         await next();
     });
@@ -563,6 +564,8 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
             // request→Account seam; null for cookie sessions / anonymous.
             actingCredentialId: actingCredentialId(c.get('principal')),
             resolvedAccountId,
+            // Pre-init pushes never set it: the creator's role is not a floor.
+            roleFromDefaultFloor: c.get('role_from_default_floor') ?? false,
         });
         if (error) {
             return new Response(
