@@ -32,7 +32,9 @@ describe('wishlistRows', () => {
 				description: 'Size M\n\nLink: x\nLink: y\nPrice: $30',
 				value: { target_value: 2, max_value: 2, value: 0, unit: '' }
 			}),
-			[id('b')]: item(id('b'), { value: { target_value: 1, value: 1, unit: '' } })
+			[id('b')]: item(id('b'), {
+				value: { target_value: 1, value: 1, unit: '' }
+			})
 		};
 		const rows = wishlistRows(data, L);
 		expect(rows.map((r) => r.id)).toEqual([id('b'), id('a')]);
@@ -48,7 +50,12 @@ describe('wishlistRows', () => {
 	it('skips archived and missing items, and walks into sections', () => {
 		const data = {
 			[L]: { id: L, type: 'list', child_element_refs: [id('a'), G, id('z')] },
-			[G]: { id: G, type: 'group', child_element_refs: [id('c')], time_deleted: null },
+			[G]: {
+				id: G,
+				type: 'group',
+				child_element_refs: [id('c')],
+				time_deleted: null
+			},
 			[id('a')]: item(id('a'), { time_deleted: '2026-12-02T00:00:00.000Z' }),
 			[id('c')]: item(id('c'), { parent_element_ref: G })
 		};
@@ -78,8 +85,8 @@ describe('newWishlistItem', () => {
 			description: 'Blue\n\nLink: a\nLink: b\nPrice: $30',
 			parent_element_ref: L,
 			references_entity_id: null,
-			time_created: now,
-			time_updated: now,
+			time_created: '2026-12-06T00:00:00.000Z',
+			time_updated: '2026-12-06T00:00:00.000Z',
 			time_deleted: null,
 			value: { target_value: 2, max_value: 2, value: 0, unit: '' },
 			version: 0
@@ -119,7 +126,13 @@ describe('itemChanges', () => {
 	});
 
 	it('sends a rename and a new want-count separately', () => {
-		expect(itemChanges(row, { name: 'Wool scarf', fields: row.fields, want: { count: null } })).toEqual({
+		expect(
+			itemChanges(row, {
+				name: 'Wool scarf',
+				fields: row.fields,
+				want: { count: null }
+			})
+		).toEqual({
 			fields: { name: 'Wool scarf' },
 			quantity: { target_value: 1, value: 0, unit: '' }
 		});

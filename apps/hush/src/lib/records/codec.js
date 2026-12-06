@@ -57,7 +57,9 @@ function classify(line, recognise) {
 	if (!m) return { kind: 'text' };
 	const canonical = recognise(m[1].trim());
 	if (canonical) return { kind: 'field', key: canonical, value: m[2].trim() };
-	return m[2] === '' || /^\s/.test(m[2]) ? { kind: 'unknown' } : { kind: 'text' };
+	return m[2] === '' || /^\s/.test(m[2])
+		? { kind: 'unknown' }
+		: { kind: 'text' };
 }
 
 /**
@@ -87,7 +89,8 @@ export function readRecord(text, recognise) {
 
 	// The candidate block: key-shaped and blank lines at the end.
 	let blockStart = lines.length;
-	while (blockStart > 0 && kinds[blockStart - 1].kind !== 'text') blockStart -= 1;
+	while (blockStart > 0 && kinds[blockStart - 1].kind !== 'text')
+		blockStart -= 1;
 
 	// The run starts at the earliest key line in the block that sits at the
 	// top or under a blank line and has a recognised key at or after it.
@@ -138,6 +141,8 @@ export function readRecord(text, recognise) {
  * @returns {string}
  */
 export function writeRecord({ notes, fields }) {
-	const keyLines = fields.map(({ key, value }) => `${key}: ${value}`).join('\n');
+	const keyLines = fields
+		.map(({ key, value }) => `${key}: ${value}`)
+		.join('\n');
 	return [normaliseNotes(notes), keyLines].filter(Boolean).join('\n\n');
 }

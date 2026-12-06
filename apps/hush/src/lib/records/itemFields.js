@@ -69,7 +69,10 @@ const oneLine = (v) => v.replace(/\s*[\r\n]+\s*/g, ' ').trim();
  */
 export function formatItemFields({ notes, links, price, extra = [] }) {
 	const lines = [
-		...links.map(oneLine).filter(Boolean).map((value) => ({ key: 'Link', value })),
+		...links
+			.map(oneLine)
+			.filter(Boolean)
+			.map((value) => ({ key: 'Link', value })),
 		...(oneLine(price) ? [{ key: 'Price', value: oneLine(price) }] : []),
 		...extra
 	];

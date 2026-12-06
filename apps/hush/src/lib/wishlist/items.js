@@ -6,7 +6,12 @@
  */
 
 import { parseItemFields, formatItemFields } from '$lib/records/itemFields.js';
-import { readWant, writeWant, isReceived, newQuantity } from '$lib/records/wantCount.js';
+import {
+	readWant,
+	writeWant,
+	isReceived,
+	newQuantity
+} from '$lib/records/wantCount.js';
 
 /** @typedef {import('$lib/records/itemFields.js').ItemFields} ItemFields */
 /** @typedef {import('$lib/records/wantCount.js').Want} Want */
@@ -67,21 +72,22 @@ export function wishlistRows(data, listId) {
 }
 
 /**
- * A new Wishlist item, ready for `createListItem`.
+ * A new Wishlist item, ready for `createListItem`. Times are ISO strings so
+ * the mutation args stay plain JSON; the item schema reads them as dates.
  *
  * @param {{ id: string, listId: string, now: Date } & Draft} input
- * @returns {import('@djibb/protocol/list').ListItem}
  */
 export function newWishlistItem({ id, listId, name, fields, want, now }) {
+	const at = now.toISOString();
 	return {
 		id,
-		type: 'item',
+		type: /** @type {const} */ ('item'),
 		name: name.trim(),
 		description: formatItemFields(fields),
 		parent_element_ref: listId,
 		references_entity_id: null,
-		time_created: now,
-		time_updated: now,
+		time_created: at,
+		time_updated: at,
 		time_deleted: null,
 		value: writeWant(newQuantity(), want),
 		version: 0
@@ -107,7 +113,8 @@ export function itemChanges(row, draft) {
 	const fields = {};
 	const name = draft.name.trim();
 	if (name && name !== row.name) fields.name = name;
-	if (!sameFields(row.fields, draft.fields)) fields.description = formatItemFields(draft.fields);
+	if (!sameFields(row.fields, draft.fields))
+		fields.description = formatItemFields(draft.fields);
 
 	const sameWant = draft.want.count === row.want.count;
 	return {

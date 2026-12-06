@@ -1,11 +1,22 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import { QuantitySchema } from '@djibb/protocol/list';
-import { readWant, writeWant, isReceived, markReceived, newQuantity } from './wantCount.js';
+import {
+	readWant,
+	writeWant,
+	isReceived,
+	markReceived,
+	newQuantity
+} from './wantCount.js';
 
 describe('want-count (ADR 0001)', () => {
 	it('a new item wants one', () => {
-		expect(newQuantity()).toEqual({ target_value: 1, max_value: 1, value: 0, unit: '' });
+		expect(newQuantity()).toEqual({
+			target_value: 1,
+			max_value: 1,
+			value: 0,
+			unit: ''
+		});
 		expect(readWant(newQuantity())).toEqual({ count: 1 });
 	});
 
@@ -25,13 +36,24 @@ describe('want-count (ADR 0001)', () => {
 	});
 
 	it('reads "no max" as open-ended, whatever made the item', () => {
-		expect(readWant({ target_value: 1, value: 0, unit: 'bool' })).toEqual({ count: null });
+		expect(readWant({ target_value: 1, value: 0, unit: 'bool' })).toEqual({
+			count: null
+		});
 	});
 
 	it('keeps the unit and min_value it was given', () => {
 		expect(
-			writeWant({ target_value: 1, value: 0, unit: 'bool', min_value: 0 }, { count: 3 })
-		).toEqual({ target_value: 3, max_value: 3, value: 0, unit: 'bool', min_value: 0 });
+			writeWant(
+				{ target_value: 1, value: 0, unit: 'bool', min_value: 0 },
+				{ count: 3 }
+			)
+		).toEqual({
+			target_value: 3,
+			max_value: 3,
+			value: 0,
+			unit: 'bool',
+			min_value: 0
+		});
 	});
 });
 
@@ -58,7 +80,9 @@ describe("the owner's taken mark (ADR 0004)", () => {
 });
 
 describe('want-count properties', () => {
-	const want = fc.record({ count: fc.oneof(fc.constant(null), fc.integer({ min: 1, max: 99 })) });
+	const want = fc.record({
+		count: fc.oneof(fc.constant(null), fc.integer({ min: 1, max: 99 }))
+	});
 
 	it('read ∘ write is the identity, and every Quantity it writes is valid', () => {
 		fc.assert(

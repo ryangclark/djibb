@@ -1,9 +1,284 @@
 <script>
+	import { onDestroy } from 'svelte';
+	import IconPlus from '@tabler/icons-svelte/icons/plus';
+	import { newId } from '@djibb/protocol/id';
+	import { TextTooLongError } from '@djibb/protocol/errors';
 	import TabHeader from '$lib/components/TabHeader.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
+	import ItemRow from '$lib/components/mylist/ItemRow.svelte';
+	import ItemSheet from '$lib/components/mylist/ItemSheet.svelte';
+	import UndoToast from '$lib/components/mylist/UndoToast.svelte';
+	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
+	import { tokenStore, localStore } from '$lib/auth/browser.js';
+	import { findMyWishlist } from '$lib/wishlist/browser.js';
+	import {
+		rememberWishlist,
+		WISHLIST_KIND,
+		WISHLIST_NAME
+	} from '$lib/wishlist/findWishlist.js';
+	import {
+		wishlistRows,
+		newWishlistItem,
+		itemChanges
+	} from '$lib/wishlist/items.js';
+	import { withHushMarker } from '$lib/records/hushMarker.js';
+	import { markReceived } from '$lib/records/wantCount.js';
+
+	/**
+	 * My List: the signed-in person's Wishlist (Hush ADR 0001, ADR 0004,
+	 * GH #131). Found by its `Hush: wishlist` marker in their own catalog, or
+	 * made on first visit.
+	 *
+	 * @typedef {import('$lib/wishlist/items.js').Row} Row
+	 * @typedef {import('$lib/wishlist/items.js').Draft} Draft
+	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
+	 */
+
+	const WISHLIST_NOTE = 'Kept by Hush (hush.gifts). Edit it there or here.';
+
+	const subscriptions = getEntitySubscriptions();
+	const accountId = tokenStore.read()?.accountId ?? null;
+
+	let handle = $state.raw(/** @type {EntityHandle | null} */ (null));
+	let failed = $state(false);
+	let destroyed = false;
+
+	async function load() {
+		failed = false;
+		handle?.release();
+		handle = null;
+		if (!accountId) return;
+		try {
+			const found = await findMyWishlist(accountId);
+			if (destroyed) return;
+			if (found) {
+				handle = subscriptions.open(found);
+				return;
+			}
+			const listId = newId('list');
+			rememberWishlist(localStore, accountId, listId);
+			const opened = subscriptions.open(listId);
+			handle = opened;
+			await opened.mutate.initList({
+				listId,
+				workspaceId: null,
+				name: WISHLIST_NAME,
+				description: withHushMarker(WISHLIST_NOTE, WISHLIST_KIND)
+			});
+		} catch (err) {
+			console.error('Could not open My List', err);
+			failed = true;
+		}
+	}
+
+	load();
+	onDestroy(() => {
+		destroyed = true;
+		handle?.release();
+	});
+
+	const listId = $derived(handle?.entityId ?? null);
+	const loaded = $derived(Boolean(handle && listId && handle.data[listId]));
+	const rows = $derived(
+		handle && listId ? wishlistRows(handle.data, listId) : []
+	);
+	const wanted = $derived(rows.filter((r) => !r.received));
+	const received = $derived(rows.filter((r) => r.received));
+	let showReceived = $state(false);
+
+	let sheet = $state(
+		/** @type {{ mode: 'add' } | { mode: 'edit', id: string } | null} */ (null)
+	);
+	const editingId = $derived(sheet?.mode === 'edit' ? sheet.id : null);
+	const editing = $derived(rows.find((r) => r.id === editingId) ?? null);
+
+	let toast = $state(
+		/** @type {{ key: number, message: string, undo: () => void } | null} */ (
+			null
+		)
+	);
+	let toastKey = 0;
+	/** @param {string} message @param {() => void} undo */
+	function showToast(message, undo) {
+		toast = { key: ++toastKey, message, undo };
+	}
+
+	/** @param {unknown} err */
+	function saveError(err) {
+		if (err instanceof TextTooLongError) {
+			return `That’s too long: ${err.length.toLocaleString('en-US')} characters, and the most is ${err.limit.toLocaleString('en-US')}.`;
+		}
+		console.error('Could not save the item', err);
+		return 'Couldn’t save that. Please try again.';
+	}
+
+	/** @param {Draft} draft */
+	async function add(draft) {
+		if (!handle || !listId) return 'Your list isn’t open yet.';
+		try {
+			await handle.mutate.createListItem({
+				item: newWishlistItem({
+					id: newId('item'),
+					listId,
+					...draft,
+					now: new Date()
+				})
+			});
+			return null;
+		} catch (err) {
+			return saveError(err);
+		}
+	}
+
+	/** @param {Row} row @param {Draft} draft */
+	async function edit(row, draft) {
+		if (!handle) return 'Your list isn’t open yet.';
+		const { fields, quantity } = itemChanges(row, draft);
+		if (!fields && !quantity) return null;
+		try {
+			// One mutation, so the name, notes and count land together.
+			await handle.mutate.setItemFields({
+				id: row.id,
+				fields: { ...fields, ...(quantity && { value: quantity }) }
+			});
+			return null;
+		} catch (err) {
+			return saveError(err);
+		}
+	}
+
+	/** @param {Row} row @param {boolean} isReceived */
+	function setReceived(row, isReceived) {
+		if (!handle) return;
+		const { mutate } = handle;
+		const before = row.quantity;
+		void mutate.setItemQuantity({
+			itemId: row.id,
+			quantity: markReceived(before, isReceived)
+		});
+		showToast(
+			isReceived
+				? `Marked “${row.name}” received.`
+				: `“${row.name}” is back on your list.`,
+			() => mutate.setItemQuantity({ itemId: row.id, quantity: before })
+		);
+	}
+
+	/** @param {Row} row */
+	function remove(row) {
+		if (!handle) return;
+		const { mutate } = handle;
+		void mutate.archiveListItem({ id: row.id });
+		showToast(`Removed “${row.name}”.`, () =>
+			mutate.unarchiveListItem({ id: row.id })
+		);
+	}
 </script>
 
 <TabHeader title="My List" />
-<EmptyState title="Your list is empty">
-	Add the things you’d like. You keep one list all year round.
-</EmptyState>
+
+{#snippet itemRow(/** @type {Row} */ row)}
+	<ItemRow
+		{row}
+		onopen={() => (sheet = { mode: 'edit', id: row.id })}
+		onreceived={(r) => setReceived(row, r)}
+		onremove={() => remove(row)}
+	/>
+{/snippet}
+
+{#if failed}
+	<EmptyState title="Can’t open your list">
+		Check your connection, then
+		<button type="button" class="text-accent underline" onclick={load}
+			>try again</button
+		>.
+	</EmptyState>
+{:else if !loaded}
+	<p class="px-4 pt-16 text-center text-sm text-soft" role="status">
+		Opening your list…
+	</p>
+{:else if rows.length === 0}
+	<EmptyState title="Your list is empty">
+		Add the things you’d like. You keep one list all year round.
+	</EmptyState>
+{:else}
+	<ul aria-label="My List">
+		{#each wanted as row (row.id)}
+			{@render itemRow(row)}
+		{/each}
+	</ul>
+	{#if received.length}
+		<button
+			type="button"
+			class="w-full px-4 pt-5 pb-2 text-left text-xs tracking-wider text-soft uppercase"
+			aria-expanded={showReceived}
+			onclick={() => (showReceived = !showReceived)}
+		>
+			Received · {received.length}
+			<span aria-hidden="true">{showReceived ? '▴' : '▾'}</span>
+		</button>
+		{#if showReceived}
+			<ul aria-label="Received">
+				{#each received as row (row.id)}
+					{@render itemRow(row)}
+				{/each}
+			</ul>
+		{/if}
+	{/if}
+	<!-- Room to scroll the last row clear of the Add button. -->
+	<div class="h-20" aria-hidden="true"></div>
+{/if}
+
+<!-- The thumb zone: above the tab bar, Undo over Add. -->
+<div
+	class="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mx-auto flex max-w-md flex-col items-end gap-3 px-4"
+>
+	{#if toast}
+		{#key toast.key}
+			<div class="w-full">
+				<UndoToast
+					message={toast.message}
+					onundo={() => {
+						toast?.undo();
+						toast = null;
+					}}
+					ondismiss={() => (toast = null)}
+				/>
+			</div>
+		{/key}
+	{/if}
+	{#if loaded}
+		<button
+			type="button"
+			class="pointer-events-auto flex items-center gap-1.5 rounded-full bg-accent py-3 pr-5 pl-4 font-semibold text-white shadow-lg"
+			onclick={() => (sheet = { mode: 'add' })}
+		>
+			<IconPlus size={20} stroke={2.5} aria-hidden="true" />
+			Add an item
+		</button>
+	{/if}
+</div>
+
+{#if sheet?.mode === 'add'}
+	<ItemSheet
+		initial={null}
+		title="Add an item"
+		submitLabel="Add"
+		onsave={add}
+		onclose={() => (sheet = null)}
+	/>
+{:else if editing}
+	{#key editing.id}
+		<ItemSheet
+			initial={{
+				name: editing.name,
+				fields: editing.fields,
+				want: editing.want
+			}}
+			title="Edit item"
+			submitLabel="Save"
+			onsave={(draft) => edit(editing, draft)}
+			onclose={() => (sheet = null)}
+		/>
+	{/key}
+{/if}

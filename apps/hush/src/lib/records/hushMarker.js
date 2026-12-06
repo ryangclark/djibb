@@ -32,7 +32,9 @@ export function hasHushMarker(description, kind) {
  */
 export function withHushMarker(description, kind) {
 	const record = readRecord(description, recognise);
-	if (!record.fields.some((f) => f.value.toLowerCase() === kind.toLowerCase())) {
+	if (
+		!record.fields.some((f) => f.value.toLowerCase() === kind.toLowerCase())
+	) {
 		record.fields.push({ key: 'Hush', value: kind });
 	}
 	return writeRecord(record);

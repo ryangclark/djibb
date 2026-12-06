@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import { parseItemFields, formatItemFields, emptyItemFields } from './itemFields.js';
+import {
+	parseItemFields,
+	formatItemFields,
+	emptyItemFields
+} from './itemFields.js';
 
 describe('parseItemFields', () => {
 	it('reads the ADR 0001 example', () => {
@@ -26,7 +30,8 @@ describe('parseItemFields', () => {
 	});
 
 	it('survives a djibb.com hand edit: odd case, CRLF, unknown keys', () => {
-		const edited = 'Blue please\r\n\r\nlink:  https://a \r\nColour: navy\r\nPRICE : $5 \r\n';
+		const edited =
+			'Blue please\r\n\r\nlink:  https://a \r\nColour: navy\r\nPRICE : $5 \r\n';
 		const parsed = parseItemFields(edited);
 		expect(parsed).toEqual({
 			notes: 'Blue please\n\nColour: navy',
@@ -43,13 +48,23 @@ describe('parseItemFields', () => {
 describe('formatItemFields', () => {
 	it('writes notes, links in order, then price', () => {
 		expect(
-			formatItemFields({ notes: 'n', links: ['a', 'b'], price: '$3', extra: [] })
+			formatItemFields({
+				notes: 'n',
+				links: ['a', 'b'],
+				price: '$3',
+				extra: []
+			})
 		).toBe('n\n\nLink: a\nLink: b\nPrice: $3');
 	});
 
 	it('drops blank links and a blank price, and flattens line breaks in values', () => {
 		expect(
-			formatItemFields({ notes: '', links: ['  ', 'a\nb'], price: ' ', extra: [] })
+			formatItemFields({
+				notes: '',
+				links: ['  ', 'a\nb'],
+				price: ' ',
+				extra: []
+			})
 		).toBe('Link: a b');
 	});
 

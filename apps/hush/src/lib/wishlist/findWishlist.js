@@ -46,7 +46,12 @@ export function rememberWishlist(storage, accountId, listId) {
  * @returns {Promise<string | null>} The Wishlist's id, or `null` when the
  *   person has none yet.
  */
-export async function findWishlist({ accountId, storage, catalog, readDescription }) {
+export async function findWishlist({
+	accountId,
+	storage,
+	catalog,
+	readDescription
+}) {
 	const remembered = storage.getItem(storageKey(accountId));
 	if (remembered) {
 		/** @type {string | null} */
@@ -69,8 +74,12 @@ export async function findWishlist({ accountId, storage, catalog, readDescriptio
 	];
 	for (let i = 0; i < ordered.length; i += BATCH) {
 		const batch = ordered.slice(i, i + BATCH);
-		const descriptions = await Promise.all(batch.map((e) => readDescription(e.id)));
-		const hit = batch.find((_, j) => hasHushMarker(descriptions[j], WISHLIST_KIND));
+		const descriptions = await Promise.all(
+			batch.map((e) => readDescription(e.id))
+		);
+		const hit = batch.find((_, j) =>
+			hasHushMarker(descriptions[j], WISHLIST_KIND)
+		);
 		if (hit) {
 			rememberWishlist(storage, accountId, hit.id);
 			return hit.id;

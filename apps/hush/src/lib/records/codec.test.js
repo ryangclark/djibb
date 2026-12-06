@@ -4,12 +4,14 @@ import { readRecord, writeRecord } from './codec.js';
 
 /** Recognises `Link` and `Price`, any case, like ItemFields does. */
 const recognise = (/** @type {string} */ key) =>
-	/** @type {Record<string, string>} */ ({ link: 'Link', price: 'Price' })[key.toLowerCase()] ??
-	null;
+	/** @type {Record<string, string>} */ ({ link: 'Link', price: 'Price' })[
+		key.toLowerCase()
+	] ?? null;
 
 describe('readRecord', () => {
 	it('splits notes from a trailing run of recognised keys', () => {
-		const text = 'Size M, any colour but orange.\n\nLink: https://a.example\nPrice: about $30';
+		const text =
+			'Size M, any colour but orange.\n\nLink: https://a.example\nPrice: about $30';
 		expect(readRecord(text, recognise)).toEqual({
 			notes: 'Size M, any colour but orange.',
 			fields: [
@@ -39,7 +41,8 @@ describe('readRecord', () => {
 	});
 
 	it('tolerates CRLF, key case, extra blank lines and trailing spaces', () => {
-		const text = 'Notes here  \r\n\r\n\r\n  link :  https://a  \r\n\r\nPRICE:$5   \r\n\r\n';
+		const text =
+			'Notes here  \r\n\r\n\r\n  link :  https://a  \r\n\r\nPRICE:$5   \r\n\r\n';
 		expect(readRecord(text, recognise)).toEqual({
 			notes: 'Notes here',
 			fields: [
@@ -65,7 +68,8 @@ describe('readRecord', () => {
 	});
 
 	it('keeps a recognised key inside the notes when it is not part of the trailing run', () => {
-		const text = 'see Link: x for details\nLink: y\nthen more notes\n\nPrice: 3';
+		const text =
+			'see Link: x for details\nLink: y\nthen more notes\n\nPrice: 3';
 		expect(readRecord(text, recognise)).toEqual({
 			notes: 'see Link: x for details\nLink: y\nthen more notes',
 			fields: [{ key: 'Price', value: '3' }]
@@ -126,7 +130,9 @@ describe('writeRecord', () => {
 
 	it('writes just notes, or just keys', () => {
 		expect(writeRecord({ notes: 'n', fields: [] })).toBe('n');
-		expect(writeRecord({ notes: '', fields: [{ key: 'Link', value: 'a' }] })).toBe('Link: a');
+		expect(
+			writeRecord({ notes: '', fields: [{ key: 'Link', value: 'a' }] })
+		).toBe('Link: a');
 		expect(writeRecord({ notes: '', fields: [] })).toBe('');
 	});
 });
@@ -179,7 +185,16 @@ const handLine = fc.oneof(
 	fc.constant('   '),
 	fc
 		.tuple(
-			fc.constantFrom('Link', 'link', 'LINK', ' Price ', 'price', 'Colour', 'Size', 'Note'),
+			fc.constantFrom(
+				'Link',
+				'link',
+				'LINK',
+				' Price ',
+				'price',
+				'Colour',
+				'Size',
+				'Note'
+			),
 			fc.constantFrom(':', ' :', ':  '),
 			fc.string({ maxLength: 15 }),
 			fc.constantFrom('', ' ', '  \t')
@@ -223,7 +238,9 @@ describe('codec properties', () => {
 	it('loses nothing: every non-blank hand-edited line survives a read and write', () => {
 		fc.assert(
 			fc.property(handText, (text) => {
-				const out = writeRecord(readRecord(text, recognise)).split('\n').map(squash);
+				const out = writeRecord(readRecord(text, recognise))
+					.split('\n')
+					.map(squash);
 				for (const line of text.split(/\r?\n/)) {
 					const s = squash(line);
 					if (!s) continue;

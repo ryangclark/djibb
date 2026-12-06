@@ -1,0 +1,51 @@
+// @ts-check
+/**
+ * The browser binding of `findWishlist`: the owner's catalog and a one-shot
+ * read of a List's description, both over the Bearer token.
+ */
+
+import { pullEntity } from '@djibb/client/oneshot';
+import { api, DjibbHttpError } from '$lib/api/client';
+import { localStore } from '$lib/auth/browser.js';
+import { findWishlist } from './findWishlist.js';
+
+/** @returns {Promise<{ id: string, type: string, name: string | null }[]>} */
+async function catalog() {
+	const body =
+		/** @type {{ entities?: { id: string, type: string, name: string | null }[] }} */ (
+			await api.get('/entities')
+		);
+	return body.entities ?? [];
+}
+
+/**
+ * @param {string} id
+ * @returns {Promise<string | null>}
+ */
+async function readDescription(id) {
+	try {
+		const puts = await pullEntity(api, { entityId: id, profileID: 'hush' });
+		const root = puts.find((p) => p.key === id)?.value;
+		if (!root) return null;
+		return typeof root.description === 'string' ? root.description : '';
+	} catch (err) {
+		// Gone, or no longer ours: not the Wishlist. Anything else (offline,
+		// 5xx, 429, an expired sign-in) the caller handles.
+		if (
+			err instanceof DjibbHttpError &&
+			(err.status === 404 || err.status === 403)
+		)
+			return null;
+		throw err;
+	}
+}
+
+/** @param {string} accountId */
+export function findMyWishlist(accountId) {
+	return findWishlist({
+		accountId,
+		storage: localStore,
+		catalog,
+		readDescription
+	});
+}
