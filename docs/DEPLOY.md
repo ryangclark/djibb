@@ -47,10 +47,15 @@ Worker must exist before Pages binds to its DO.**
    cd packages/server-cf
    wrangler secret put AUTHORIZED_DOMAINS      # https://djibb.com   (frontend origin; NOT api.djibb.com)
    wrangler secret put API_ORIGIN              # https://api.djibb.com
-   wrangler secret put ENV                     # production
    wrangler secret put OAUTH_GOOGLE_CLIENT_ID
    wrangler secret put OAUTH_GOOGLE_CLIENT_SECRET
    ```
+   `ENV` is **not** a secret: it comes from `wrangler.toml` `[vars]`
+   (`ENV = "production"`, GH #38), so every deploy gets it, and
+   `.dev.vars` overrides it to `"dev"` for `wrangler dev`. Don't
+   `wrangler secret put ENV`; if an old `ENV` secret exists from before
+   GH #38, remove it (`wrangler secret delete ENV`) so the `[vars]` value
+   is the only source.
    `EMAIL_FROM` is already set as a `[vars]` default in `wrangler.toml`
    (`no-reply@djibb.com`); override via secret only if it should differ.
 
