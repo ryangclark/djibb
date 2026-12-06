@@ -415,6 +415,101 @@ describe('acceptInvitation (DO mutator)', () => {
         expect(d1Row?.status).toBe('accepted');
     });
 
+    it('an already-member accept still commits: tombstone, version bump, D1 accepted', async () => {
+        // The already-member path writes (tombstones the invite at
+        // nextVersion), so it must count as applied. Reporting it as a
+        // no-op would roll the version back and skip the post-commit fold
+        // that flips D1 to accepted.
+        const { listId, stub } = getListStub('acc_member');
+        const clientGroupID = 'cg_acc_m';
+        const clientID = 'c_acc_m';
+        const inviterId = newId('account');
+        const accepterId = newId('account');
+        const email = 'member@example.com';
+
+        await stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeInitListPush({ clientGroupID, clientID, listId }),
+        });
+        await stub.handlePush({
+            authorizedAccounts: [{ id: inviterId } as any],
+            authorizedRole: 'owner',
+            listId,
+            pushRequest: makePush({
+                clientGroupID,
+                clientID,
+                name: 'inviteByIdentity',
+                mutationId: 2,
+                accountId: inviterId,
+                body: {
+                    listId,
+                    identity_kind: 'email',
+                    identity_value: email,
+                    role: 'editor',
+                },
+            }),
+        });
+        // The invitee is already a member (viewer) before accepting.
+        await stub.handlePush({
+            authorizedAccounts: [{ id: inviterId } as any],
+            authorizedRole: 'owner',
+            listId,
+            pushRequest: makePush({
+                clientGroupID,
+                clientID,
+                name: 'changeMemberRole',
+                mutationId: 3,
+                accountId: inviterId,
+                body: { listId, targetAccountId: accepterId, role: 'viewer' },
+            }),
+        });
+
+        const versionOf = () =>
+            runInDurableObject(stub, async (_i, state) =>
+                Number(
+                    state.storage.sql
+                        .exec(`SELECT version FROM list_elements WHERE id = ?;`, listId)
+                        .one().version
+                )
+            );
+        const before = await versionOf();
+
+        const result = await stub.handlePush({
+            authorizedAccounts: [
+                { id: accepterId, email, email_verified: true } as any,
+            ],
+            authorizedRole: 'viewer',
+            listId,
+            pushRequest: makePush({
+                clientGroupID: 'cg_accepter_m',
+                clientID: 'c_accepter_m',
+                name: 'acceptInvitation',
+                mutationId: 1,
+                accountId: accepterId,
+                body: { listId, identity_kind: 'email', identity_value: email },
+            }),
+        });
+        expect(result.error).toBeNull();
+
+        expect(await versionOf()).toBeGreaterThan(before);
+        const status = await runInDurableObject(stub, async (_i, state) =>
+            state.storage.sql
+                .exec(
+                    `SELECT status FROM mutations WHERE name = 'acceptInvitation';`
+                )
+                .one().status
+        );
+        expect(status).toBe('succeeded');
+        const d1Row = await env.DJIBB_AUTH.prepare(
+            `SELECT status FROM entity_invitations_index WHERE target_id = ?`
+        )
+            .bind(listId)
+            .first<{ status: string }>();
+        expect(d1Row?.status).toBe('accepted');
+    });
+
     it('preflight skip-and-acks when the acceptor email does not match the invite', async () => {
         // ADR 0009 Slice 3 redo — the in-DO preflight runs identity-
         // ownership verification. A session whose verified email

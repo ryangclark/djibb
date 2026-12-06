@@ -519,6 +519,14 @@ export function relinquishOwnership(
     // Removing a non-owner member is the whole change.
     if (departing.role !== 'owner') return next;
 
+    // Another owner remains (rules that already had two owners): no
+    // succession. Promoting a successor would produce two owners again
+    // and the purge would be refused on every retry.
+    if (countOwners(next) >= 1) {
+        assertSingleOwner(next);
+        return next;
+    }
+
     const successor = pickSuccessorAccountId(next);
     if (successor) {
         next.authorized_accounts = {

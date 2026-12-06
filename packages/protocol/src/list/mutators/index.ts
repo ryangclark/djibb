@@ -256,7 +256,11 @@ export function parseMutationEnvelope(
  * server-side envelope-level diagnostic, not a per-mutation outcome.
  */
 export type ExecuteResult =
-    | { ok: true; status: 'succeeded'; outcome: 'applied' | 'stale' | 'gone' }
+    | {
+          ok: true;
+          status: 'succeeded';
+          outcome: 'applied' | 'stale' | 'gone';
+      }
     | {
           ok: false;
           status: 'refused';
@@ -265,6 +269,9 @@ export type ExecuteResult =
       }
     | { ok: false; status: 'skipped'; reason: string }
     | { ok: false; status: 'unauthorized'; reason: string };
+
+/** Log tag for a mutator that wrote and then returned a no-op. */
+export const MUTATOR_CONTRACT_LOG_TAG = '[mutator-contract]';
 
 export function executeServerMutation(
     mutation: Mutation,
@@ -324,6 +331,7 @@ export function executeServerMutation(
     if (!outcome || typeof outcome !== 'object' || !('status' in outcome)) {
         return { ok: true, status: 'succeeded', outcome: 'applied' };
     }
+
     // Permanent refusals carry a reason code; the DO skip-and-acks them.
     if (outcome.status === 'auth' || outcome.status === 'precondition') {
         return {

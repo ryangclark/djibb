@@ -120,6 +120,17 @@ describe('relinquishOwnership', () => {
         const input = rules({ owner: 'owner' });
         expect(relinquishOwnership(input, 'stranger')).toBe(input);
     });
+
+    it('skips succession when another owner remains (two-owner rules)', () => {
+        const out = relinquishOwnership(
+            rules({ a: 'owner', b: 'owner', c: 'admin' }),
+            'a',
+        );
+        expect(out.authorized_accounts.a).toBeUndefined();
+        expect(out.authorized_accounts.b?.role).toBe('owner');
+        expect(out.authorized_accounts.c?.role).toBe('admin');
+        expect(out.default_role).toBe('restricted');
+    });
 });
 
 // ─── DO round-trip helpers (mirror terminalMarker.test.ts) ───────────────────
@@ -536,24 +547,55 @@ describe('PurgeTombstonedAccounts', () => {
         expect(await membershipCount(ownerA)).toBe(0);
     });
 
-    it('does not mark a purge done when the relinquish was refused (two-owner rules)', async () => {
+    it('purging one of two owners succeeds: the other owner stays, no successor', async () => {
         const ownerA = await insertAccount({
-            email: 'owner2@example.com',
+            email: 'owner3@example.com',
             time_deleted: PAST_GRACE,
         });
         const ownerB = newId('account');
         const adminC = newId('account');
-        const { listId, stub } = await initOwnedList('purge_corrupt', ownerA, {
+        const { listId, stub } = await initOwnedList('purge_two', ownerA, {
             [adminC]: 'admin',
         });
-        // Corrupt the stored rules: B is a second owner. Relinquishing A
-        // promotes C, so the post-image would have two owners (B + C) and
-        // the mutator refuses with `single_owner`.
         await runInDurableObject(stub, async (_i, state) => {
             state.storage.sql.exec(
                 `UPDATE list_elements SET authorization_rules = ? WHERE id = ?;`,
                 JSON.stringify(
                     rules({ [ownerA]: 'owner', [ownerB]: 'owner', [adminC]: 'admin' }),
+                ),
+                listId,
+            );
+        });
+        await seedEntity(listId, 'list');
+        await seedMembership(ownerA, listId, 'owner');
+
+        const res = await PurgeTombstonedAccounts({
+            d1: env.DJIBB_AUTH,
+            listNs: env.DJIBB_LIST,
+            now: NOW,
+        });
+        expect(res.purged).toBe(1);
+        const after = await readRules(stub, listId);
+        expect(after.authorized_accounts[ownerA]).toBeUndefined();
+        expect(after.authorized_accounts[ownerB]?.role).toBe('owner');
+        expect(after.authorized_accounts[adminC]?.role).toBe('admin');
+    });
+
+    it('does not mark a purge done when the relinquish was refused (three-owner rules)', async () => {
+        const ownerA = await insertAccount({
+            email: 'owner2@example.com',
+            time_deleted: PAST_GRACE,
+        });
+        const ownerB = newId('account');
+        const ownerC = newId('account');
+        const { listId, stub } = await initOwnedList('purge_corrupt', ownerA);
+        // Corrupt the stored rules: three owners. Relinquishing A still
+        // leaves two (B + C), so the mutator refuses.
+        await runInDurableObject(stub, async (_i, state) => {
+            state.storage.sql.exec(
+                `UPDATE list_elements SET authorization_rules = ? WHERE id = ?;`,
+                JSON.stringify(
+                    rules({ [ownerA]: 'owner', [ownerB]: 'owner', [ownerC]: 'owner' }),
                 ),
                 listId,
             );

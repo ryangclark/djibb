@@ -182,11 +182,15 @@ export const capturePreState: CapturePreState<Args> = async (
  * Carries `expectedRole: null` (the target should still be absent), so an
  * undo after someone else re-added them comes back `stale` instead of
  * overwriting their grant.
+ *
+ * Removing an owner is not undoable (`null`): re-adding them as `owner`
+ * goes through the promote path, which demotes whoever owns it now.
+ * Matches `changeMemberRole`'s promote-to-owner inverse.
  */
 export const inverse: Inverse<Args> = (args, preState) => {
     const priorRole = (preState as { priorRole?: string | null } | undefined)
         ?.priorRole;
-    if (!priorRole) return null;
+    if (!priorRole || priorRole === 'owner') return null;
     return {
         name: 'changeMemberRole',
         args: {
