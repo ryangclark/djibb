@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { QuantitySchema } from '@djibb/protocol/list';
 import { NotFoundError } from '@djibb/protocol/errors';
 import { ID_LENGTH, IdTypes } from '@djibb/protocol/id';
-import { EDIT_ROLES, toStoredValue } from './_shared';
+import { CHECK_ROLES, toStoredValue } from './_shared';
 import type {
     CapturePreState,
     ClientMutator,
@@ -30,7 +30,9 @@ export const argsSchema = z.object({
 export type Args = z.infer<typeof argsSchema>;
 
 export const name = 'setItemQuantity' as const;
-export const requiredRole = EDIT_ROLES;
+// The check-off mutator: the one place `checker` is admitted besides
+// `createListItem` (GH #98, ADR 0021).
+export const requiredRole = CHECK_ROLES;
 
 export const server: ServerMutator<Args> = (
     { itemId, quantity, expected },

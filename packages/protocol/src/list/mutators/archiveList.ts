@@ -13,11 +13,12 @@ export type Args = z.infer<typeof argsSchema>;
 
 export const name = 'archiveList' as const;
 /**
- * Permissive on purpose — checker and editor can already mutate every
- * piece of list state; archiving is "this is done, hide it" which fits
+ * Permissive on purpose — an editor can already mutate every piece of
+ * list state; archiving is "this is done, hide it" which fits
  * the same trust model as toggling items off. If the project later
  * tightens this to OWNER_ROLES, the catalog and pull machinery don't
- * need to change; only the dispatch gate does.
+ * need to change; only the dispatch gate does. `checker` is excluded
+ * (GH #98): a giver on a Claims entity must not be able to archive it.
  */
 export const requiredRole = EDIT_ROLES;
 

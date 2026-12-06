@@ -3,7 +3,7 @@
 - **Status:** Accepted; not yet implemented. Supersedes the de-facto
   capability-URL read behavior of `handlePull`. Amends ADR 0011 (the
   `AuthorizationRoleEnum` "not widened" note and Decision C's capability-layer
-  deferral).
+  deferral). Amended by GH #98 (narrowed `checker`, below).
 - **Date:** 2026-06-18
 - **Layer:** protocol
 
@@ -59,7 +59,7 @@ appears.
    |---|---|---|
    | `owner` / `admin` | yes | full (admin = all but destroy/transfer) |
    | `editor` | yes | full structural edits |
-   | `checker` | yes | check-off only (`setItemQuantity`) |
+   | `checker` | yes | check off and append (`setItemQuantity`, `createListItem`) |
    | `submitter` | **no** | append only (`createListItem`) |
    | `viewer` | yes | none |
    | `restricted` | no | none |
@@ -123,3 +123,23 @@ appears.
   of decomposition (purchase-state as its own entity), which reuses the same
   role + view-floor mechanism and keeps CONTEXT.md's "no separate visibility
   field" invariant.
+
+## Amendment: `checker` narrowed to check off and append (GH #98)
+
+Built for the Hush client (Hush ADR 0003, GH #89), where givers are `checker`s
+on a hidden Claims entity and must be able to create their own claim rows, not
+only change counts.
+
+- `checker` is removed from `EDIT_ROLES`. It is admitted to exactly two
+  mutators: `setItemQuantity` (gate `CHECK_ROLES` = `EDIT_ROLES` + `checker`)
+  and `createListItem` (gate `APPEND_ROLES` = `EDIT_ROLES` + `checker` +
+  `submitter`). It keeps the every-role `leaveMember` and `acceptInvitation`,
+  and stays in `VIEW_ROLES`.
+- No text edits (`setItemFields`, `setItemsAtomic`, `renameList`,
+  `setDescription`, group edits), no archive/unarchive of items or the entity,
+  no reorder, no auth-rules or membership mutators.
+- Items carry no author, so a checker can change the count of any item, not
+  only rows it wrote. Clients that need "own rows only" repair it from the
+  audit log (Hush ADR 0003).
+- A created row's text is whatever the checker sends; there is no field-level
+  restriction on `createListItem`.

@@ -46,7 +46,7 @@ Every principal resolves to exactly one role per entity — `AuthorizationRules.
 |---|---|---|
 | `owner` / `admin` | yes | full (admin = everything but destroy/transfer) |
 | `editor` | yes | full structural edits |
-| `checker` | yes | check off items only (e.g. mark "purchased") |
+| `checker` | yes | check off and append: change any item's quantity (e.g. mark "purchased") and add new items; no text edits, archiving, reordering or sharing changes |
 | `submitter` | **no** | append new items only (blind submission) |
 | `viewer` | yes | none |
 | `restricted` | no | none |

@@ -15,28 +15,44 @@ import type { MutatorStore } from '@djibb/protocol/list/store';
 /**
  * Roles permitted to mutate list state. Anonymous (`ownerless`) lists
  * remain editable; explicit `viewer` and `restricted` cannot mutate.
+ * `checker` is deliberately absent (GH #98, ADR 0021): it is a narrowed
+ * writer that only appears in `CHECK_ROLES` and `APPEND_ROLES`.
  */
 export const EDIT_ROLES: readonly AuthorizationRole[] = [
     AuthorizationRoleEnum.enum.admin,
-    AuthorizationRoleEnum.enum.checker,
     AuthorizationRoleEnum.enum.editor,
     AuthorizationRoleEnum.enum.owner,
     AuthorizationRoleEnum.enum.ownerless,
 ] as const;
 
 /**
- * Roles permitted to *append* to a list — `EDIT_ROLES` plus
- * `submitter` (ADR 0021). `submitter` can add items (`createListItem`)
- * but is intentionally excluded from `EDIT_ROLES`, so every
- * structural/destructive mutator (rename, delete, reorder, set-fields,
- * auth-rules) stays closed to it. Append-only by construction: the only
- * mutator that widens its gate to `APPEND_ROLES` is `createListItem`.
- * Used by the operator-owned Contributed List (`default_role:
- * 'submitter'`) so anonymous `djibb contribute` can append without a
- * token while no passing stranger can vandalize existing contributions.
+ * Roles permitted to *check off* an item: change its quantity
+ * (`setItemQuantity`) — `EDIT_ROLES` plus the narrowed `checker`
+ * (GH #98, ADR 0021). A checker can change any item's count; items
+ * carry no author, so core cannot limit it to rows it wrote (Hush
+ * ADR 0003 repairs that from the audit log). `setItemQuantity` is the
+ * only mutator gated here.
+ */
+export const CHECK_ROLES: readonly AuthorizationRole[] = [
+    ...EDIT_ROLES,
+    AuthorizationRoleEnum.enum.checker,
+] as const;
+
+/**
+ * Roles permitted to *append* to a list — `EDIT_ROLES` plus `checker`
+ * (GH #98: "check off and append") plus `submitter` (ADR 0021). Both
+ * can add items (`createListItem`) but are intentionally excluded from
+ * `EDIT_ROLES`, so every structural/destructive mutator (rename,
+ * delete, reorder, set-fields, auth-rules) stays closed to them. The
+ * only mutator that widens its gate to `APPEND_ROLES` is
+ * `createListItem`. `submitter` is used by the operator-owned
+ * Contributed List (`default_role: 'submitter'`) so anonymous
+ * `djibb contribute` can append without a token while no passing
+ * stranger can vandalize existing contributions.
  */
 export const APPEND_ROLES: readonly AuthorizationRole[] = [
     ...EDIT_ROLES,
+    AuthorizationRoleEnum.enum.checker,
     AuthorizationRoleEnum.enum.submitter,
 ] as const;
 
@@ -62,7 +78,7 @@ export const SUBMITTER_APPEND_CEILING = 5000;
 
 /**
  * Roles permitted to change who can access the list. Tighter than
- * `EDIT_ROLES` — an editor or checker can mutate list state, but only
+ * `EDIT_ROLES` — an editor can mutate list state, but only
  * an admin or owner can re-grant access. `ownerless` is intentionally
  * excluded: an anonymous-edit list cannot be locked down by a passing
  * stranger; the path to claim ownership of an ownerless list goes
@@ -414,7 +430,10 @@ export function assertSingleOwner(rules: AuthorizationRules): void {
  *
  * Earlier entries are more senior. `admin` first (the co-principal with
  * full powers), then `editor`, then `checker` as the last collaborator
- * tier before orphaning.
+ * tier before orphaning. `checker` is no longer edit-capable (GH #98:
+ * check off and append only) but is kept here unchanged; whether a
+ * narrowed checker should still inherit ownership is an open question
+ * on that issue.
  */
 export const OWNER_SUCCESSION_ORDER: readonly AuthorizationRole[] = [
     AuthorizationRoleEnum.enum.admin,

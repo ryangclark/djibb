@@ -43,7 +43,7 @@ export type Args = z.infer<typeof argsSchema>;
 export const name = 'setListAuthRules' as const;
 /**
  * Tighter than EDIT_ROLES — only admin or owner can re-grant access.
- * Editors and checkers can mutate list state but cannot change who
+ * Editors (and narrowed checkers) can mutate list state but cannot change who
  * else gets in. `ownerless` is excluded by design; claim flow is
  * separate (and yet-unbuilt).
  */
