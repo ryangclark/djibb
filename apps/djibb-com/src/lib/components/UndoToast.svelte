@@ -103,15 +103,15 @@
 	/**
 	 * Copy for member-management refusal codes (changeMemberRole,
 	 * removeMember, transferOwnership, setListAuthRules).
-	 * @type {Record<string, string>}
+	 * A `Map`, so an unknown code can't hit `Object.prototype` members.
+	 * @type {Map<string, string>}
 	 */
-	const REASON_COPY = {
-		owner_protected: 'Only the owner can change the owner',
-		last_owner: 'Transfer ownership before changing the owner',
-		not_member: 'That person is no longer a member',
-		single_owner: 'A list can only have one owner',
-		corrupt_rules: 'Sharing settings need repair — please contact support'
-	};
+	const REASON_COPY = new Map([
+		['owner_protected', 'Only the owner can change or grant ownership'],
+		['last_owner', 'Transfer ownership before changing the owner'],
+		['single_owner', 'A list can only have one owner'],
+		['corrupt_rules', 'Sharing settings need repair — please contact support']
+	]);
 
 	/** @param {ToastEvent} e */
 	function outcomeLabel(e) {
@@ -125,7 +125,7 @@
 		// Reason codes are the protocol's stable refusal vocabulary (#161);
 		// the app owns the wording. Checked before `message`, which is
 		// developer-only for these codes.
-		const byReason = e.reason ? REASON_COPY[e.reason] : undefined;
+		const byReason = e.reason ? REASON_COPY.get(e.reason) : undefined;
 		if (byReason) return byReason;
 		if (e.message) return e.message;
 		switch (e.kind) {

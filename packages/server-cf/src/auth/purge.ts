@@ -97,8 +97,11 @@ async function relinquishOne(
     // DjibbError failure. Surface it as a throw so the sweep leaves the
     // account un-purged (retry next tick) instead of counting a failed
     // relinquish as done and scrubbing the still-dangling owner. A benign
-    // `gone` (entity truly absent) does not set `error`.
-    if (result.error) {
+    // `gone` (entity truly absent) does not set `error`. A refusal
+    // (`single_owner`, `corrupt_rules`, anything else) is a failure too:
+    // the DO fails `system` pushes that refuse, but check the refusals as
+    // well so a skip-and-acked refusal can never read as success.
+    if (result.error || (result.data?.refusals?.length ?? 0) > 0) {
         throw new UnexpectedError(
             `relinquishOwnershipOnPurge failed for entity "${entityId}"`,
         );

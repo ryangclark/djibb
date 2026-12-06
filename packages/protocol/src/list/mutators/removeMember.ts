@@ -29,7 +29,7 @@ import type {
  *
  * Preconditions (server-checked):
  *   - actor's role must be admin or owner (`requiredRole` gate).
- *   - target must exist in `authorized_accounts`.
+ *   - a target that isn't in `authorized_accounts` is a no-op success.
  *   - cannot remove the last owner (the single-owner invariant allows
  *     zero owners, but losing the principal silently strips the entity
  *     of any "claim ownership" path; we require an explicit
@@ -42,10 +42,11 @@ import type {
  *     check. Same contract as `changeMemberRole`'s `expectedRole`.
  *
  * Outcomes. Retry (re-read, recompute, re-send) ONLY on `stale`:
- *   - `stale`: `expectedRole` didn't match. The only retryable outcome.
+ *   - `stale`: `expectedRole` didn't match (including `expectedRole:
+ *     <role>` on a non-member). The only retryable outcome.
  *   - `gone`: the entity is missing.
- *   - `precondition` / `not_member`: the target isn't a member.
- *     Permanent.
+ *   - Removing a non-member (no `expectedRole`, or `null`) is a quiet
+ *     idempotent success.
  *   - `auth` / `owner_protected`: a non-owner tried to remove the owner.
  *     Permanent.
  *   - `precondition` / `last_owner`: removing the only owner. Use
@@ -83,11 +84,11 @@ export const server: ServerMutator<Args> = (
     if (!expectedRoleHolds(target?.role ?? null, expectedRole)) {
         return { status: 'stale' };
     }
-    if (!target) {
-        // Nothing to remove. Permanent, not `stale`: re-reading won't
-        // turn a non-member into a member.
-        return { status: 'precondition', reason: 'not_member' };
-    }
+    // Idempotent: removing a non-member succeeds quietly (double-clicks,
+    // two admins at once, CLI re-runs). `expectedRole: null` agrees with
+    // "not a member", so it lands here too; `expectedRole: <role>` on a
+    // non-member was already `stale` above.
+    if (!target) return;
 
     // Admins cannot remove owners; only an owner can demote the
     // principal (and only via `transferOwnership`, not removal).

@@ -422,8 +422,8 @@ describe('PurgeTombstonedAccounts', () => {
             time_deleted: PAST_GRACE,
         });
         // A non-owner membership row (shared-with) should be cleaned too.
-        await seedEntity('l/shared__aaaaaaaaaaa', 'list');
-        await seedMembership(id, 'l/shared__aaaaaaaaaaa', 'editor');
+        await seedEntity('l/shared__aaaaaaaaaaaaa', 'list');
+        await seedMembership(id, 'l/shared__aaaaaaaaaaaaa', 'editor');
 
         const res = await PurgeTombstonedAccounts({
             d1: env.DJIBB_AUTH,
@@ -534,6 +534,48 @@ describe('PurgeTombstonedAccounts', () => {
         // Account scrubbed + its membership rows gone.
         expect((await accountRow(ownerA))!.email).toBeNull();
         expect(await membershipCount(ownerA)).toBe(0);
+    });
+
+    it('does not mark a purge done when the relinquish was refused (two-owner rules)', async () => {
+        const ownerA = await insertAccount({
+            email: 'owner2@example.com',
+            time_deleted: PAST_GRACE,
+        });
+        const ownerB = newId('account');
+        const adminC = newId('account');
+        const { listId, stub } = await initOwnedList('purge_corrupt', ownerA, {
+            [adminC]: 'admin',
+        });
+        // Corrupt the stored rules: B is a second owner. Relinquishing A
+        // promotes C, so the post-image would have two owners (B + C) and
+        // the mutator refuses with `single_owner`.
+        await runInDurableObject(stub, async (_i, state) => {
+            state.storage.sql.exec(
+                `UPDATE list_elements SET authorization_rules = ? WHERE id = ?;`,
+                JSON.stringify(
+                    rules({ [ownerA]: 'owner', [ownerB]: 'owner', [adminC]: 'admin' }),
+                ),
+                listId,
+            );
+        });
+        await seedEntity(listId, 'list');
+        await seedMembership(ownerA, listId, 'owner');
+
+        // Two ticks: the retry must not be acked as an already-processed
+        // mutation and then counted as done.
+        for (let tick = 0; tick < 2; tick++) {
+            const res = await PurgeTombstonedAccounts({
+                d1: env.DJIBB_AUTH,
+                listNs: env.DJIBB_LIST,
+                now: NOW,
+            });
+            expect(res.purged).toBe(0);
+            expect((await accountRow(ownerA))!.email).toBe('owner2@example.com');
+            expect((await accountRow(ownerA))!.time_purged).toBeNull();
+            expect(
+                (await readRules(stub, listId)).authorized_accounts[ownerA]?.role,
+            ).toBe('owner');
+        }
     });
 });
 
