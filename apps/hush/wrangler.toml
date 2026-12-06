@@ -1,0 +1,13 @@
+name = "hush"
+compatibility_date = "2026-06-16"
+# SvelteKit's server runtime imports node:async_hooks. Same as djibb-com.
+compatibility_flags = [ "nodejs_compat" ]
+
+# Required for Pages to honor this file. Matches the
+# @sveltejs/adapter-cloudflare build output, so `wrangler pages deploy`
+# finds the assets with no positional dir arg.
+#
+# No bindings: Hush talks to djibb only over HTTP (api.djibb.com) with the
+# user's own Bearer token. The Hush service's routes (Hush ADR 0002) will
+# add a secret for the service token, never a D1 or DO binding.
+pages_build_output_dir = ".svelte-kit/cloudflare"
