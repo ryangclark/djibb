@@ -125,12 +125,21 @@ function isServiceAccountSql(accountId: string): string {
     );
 }
 
-/** Soft-revoke every live credential for `accountId` (rows kept for history). */
-function revokeSql(accountId: string, guard?: string): string {
+/**
+ * Soft-revoke every live credential for `accountId` (rows kept for
+ * history), except `keepCredentialId` — the token just minted.
+ */
+function revokeSql(
+    accountId: string,
+    opts: { guard?: string; keepCredentialId?: string } = {}
+): string {
     return (
         `UPDATE issued_credentials SET time_revoked = unixepoch() ` +
         `WHERE account_id = ${sqlString(accountId)} AND time_revoked IS NULL` +
-        (guard ? ` AND ${guard}` : '') +
+        (opts.keepCredentialId
+            ? ` AND credential_id <> ${sqlString(opts.keepCredentialId)}`
+            : '') +
+        (opts.guard ? ` AND ${opts.guard}` : '') +
         `;`
     );
 }
@@ -143,8 +152,11 @@ function revokeSql(accountId: string, guard?: string): string {
  *   so nobody can step up (sudo is proof-of-inbox) and delete it, and the
  *   purge sweep (tombstoned rows only) never reaches it. Epoch-int
  *   timestamps: `AccountSchema` does `new Date(value * 1000)`.
- * - Always revokes the account's live tokens first, so re-running *is*
- *   rotation and `credential: null` (`--revoke`) is revoke-only.
+ * - Inserts the new token, *then* revokes every other live token, so
+ *   re-running *is* rotation and `credential: null` (`--revoke`) is
+ *   revoke-only. The order matters: `wrangler d1 execute --file` is not
+ *   one transaction, and revoking first would leave the account with no
+ *   live token if the insert then failed.
  * - The new token is non-expiring (`time_expires` NULL) and unbound
  *   (`bound_entity_id` NULL).
  *
@@ -169,8 +181,6 @@ export function buildServiceSeedSql(args: {
         );
     }
 
-    statements.push(revokeSql(accountId, guard));
-
     if (args.credential) {
         const { credentialId, secretHash } = args.credential;
         statements.push(
@@ -181,6 +191,13 @@ export function buildServiceSeedSql(args: {
                 `WHERE ${guard};`
         );
     }
+
+    statements.push(
+        revokeSql(accountId, {
+            guard,
+            keepCredentialId: args.credential?.credentialId,
+        })
+    );
 
     return statements;
 }
@@ -198,14 +215,19 @@ export function buildOperatorSeedSql(args: {
         `INSERT OR IGNORE INTO accounts ` +
             `(id, display_name, email, email_verified, provider_name, provider_client_id, time_created, time_updated, user_name) ` +
             `VALUES ('${OPERATOR_ACCOUNT_ID}', 'djibb', 'operator@djibb.internal', 1, 'djibb', 'operator', unixepoch(), unixepoch(), 'djibb-operator');`,
-    ];
-    if (args.rotate) statements.push(revokeSql(OPERATOR_ACCOUNT_ID));
-    statements.push(
         `INSERT INTO issued_credentials ` +
             `(credential_id, secret_hash, account_id, label, time_created) ` +
             `VALUES (${sqlString(args.credential.credentialId)}, ${sqlString(args.credential.secretHash)}, ` +
-            `'${OPERATOR_ACCOUNT_ID}', 'djibb operator CLI', unixepoch());`
-    );
+            `'${OPERATOR_ACCOUNT_ID}', 'djibb operator CLI', unixepoch());`,
+    ];
+    // Insert first, then revoke the rest: same reason as the service path.
+    if (args.rotate) {
+        statements.push(
+            revokeSql(OPERATOR_ACCOUNT_ID, {
+                keepCredentialId: args.credential.credentialId,
+            })
+        );
+    }
     return statements;
 }
 

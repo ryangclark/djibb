@@ -57,7 +57,7 @@ async function seedService(
 async function credentialRows(accountId: string) {
     const { results } = await env.DJIBB_AUTH.prepare(
         `SELECT credential_id, time_expires, time_revoked, bound_entity_id, label
-         FROM issued_credentials WHERE account_id = ? ORDER BY time_created`,
+         FROM issued_credentials WHERE account_id = ? ORDER BY time_created, rowid`,
     )
         .bind(accountId)
         .all<{
@@ -172,6 +172,40 @@ describe('seed-service account', () => {
             `SELECT COUNT(*) AS count FROM accounts WHERE id = 'a/hush'`,
         ).first<{ count: number }>())!;
         expect(count).toBe(1);
+    });
+
+    it('rotation never leaves the account without a live token, whatever statement fails', async () => {
+        // `wrangler d1 execute --file` is not one transaction: a failure
+        // partway leaves the earlier statements applied. So every prefix
+        // of the rotation SQL must leave at least one working token.
+        const next = await mintBearerCredential();
+        const rotation = buildServiceSeedSql({
+            accountId: 'a/hush',
+            displayName: 'Hush',
+            label: 'hush service',
+            credential: next,
+        });
+
+        for (let applied = 0; applied <= rotation.length; applied++) {
+            await resetWorkspaceData();
+            const first = await seedService('a/hush');
+            await runSql(rotation.slice(0, applied));
+
+            const firstWorks =
+                (await VerifyBearerCredential(env.DJIBB_AUTH, first.token)) !==
+                null;
+            const nextWorks =
+                (await VerifyBearerCredential(env.DJIBB_AUTH, next.token)) !==
+                null;
+            expect(
+                firstWorks || nextWorks,
+                `no live token after ${applied}/${rotation.length} statements`,
+            ).toBe(true);
+            if (applied === rotation.length) {
+                expect(firstWorks).toBe(false);
+                expect(nextWorks).toBe(true);
+            }
+        }
     });
 
     it('--revoke revokes every live token and mints none', async () => {
