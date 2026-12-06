@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { verifyRequestOrigin } from './utils/origin';
+import { PUSH_OUTCOMES_HEADER } from '@djibb/protocol/websocket/constants';
 
 import { CatalogApp } from './catalog/fetch';
 import { list_app, template_app, workspace_app } from './list/fetch';
@@ -119,10 +120,17 @@ app.use(
         // Note that we have to call this function as the return because
         // we're faking things out here.
         return cors({
+            // Request headers a cross-origin client may send (GH #102).
+            // `X-Djibb-Active-Account` is set by `@djibb/client`'s
+            // transport; `X-Djibb-Push-Outcomes` is the one-shot push's
+            // opt-in *request* header (the refusals come back in the
+            // body, not a header, so nothing needs `exposeHeaders`).
             allowHeaders: [
                 'Authorization',
                 'Content-Type',
                 'x-replicache-requestid',
+                'X-Djibb-Active-Account',
+                PUSH_OUTCOMES_HEADER,
             ],
             credentials: originVerified,
             origin: originVerified ? originHeader : '*',
