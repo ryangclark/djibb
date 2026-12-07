@@ -45,11 +45,29 @@
  *   Exchange too; revoking everything at close is S18's.
  * - `planShare`: the roster write behind linking a list.
  *
+ * S6 (hidden claims, issue #134) adds Claims(W), for every Wishlist W a
+ * live roster line brings (Hush ADR 0003 §The shape):
+ *
+ * - `createOwned` Claims(W), with its Claims and Suggestions sections in
+ *   the one `initList`, at derived ids, while the Exchange is open.
+ * - `ensureRole` `checker` (`exact`, `grant: 'claims'`) for every live
+ *   giver who isn't one of W's giftees (the accounts bound to the lines
+ *   that bring W), whatever W's sharing state: linked is enough.
+ * - `ensureAbsent` (any role) for each of W's giftees who holds one. A
+ *   giftee never keeps a role on their own Claims, open or closed.
+ * - Revocation, owed by the roster exactly as for shared lists, and in the
+ *   same debts: a tombstoned W's Claims owes every account the roster has
+ *   bound, and a removed slot owes its account's `checker` on every Claims
+ *   this Exchange brings and its own W's Claims everyone. A debt is
+ *   written off only when the Claims entity was read and shows it paid.
+ *   Only this Exchange's roster is consulted, so a giver who also reaches
+ *   W through another active Exchange gets `checker` back when that one
+ *   reconciles (the same known limit as shared lists, GH #196).
+ *
  * Later slices add their cases here:
  *
- * - Claims: `createOwned` Claims(W), `ensureRole` checker (`exact`) for
- *   givers, `ensureAbsent` for giftees and departed givers, count repair
- *   (`ensureItemQuantity`) and `Signed:` removal (`ensureItemFields`).
+ * - Claims: count repair (`ensureItemQuantity`) and `Signed:` removal
+ *   (`ensureItemFields`) (S7); closing (S18).
  * - Draw slices: inboxes, assignments as inbox items (`ensureItem`), pending
  *   pairings, `ensureNotice` for names-drawn.
  * - Closing: the service's own `admin` → `viewer`, unbinding, revoking.
@@ -190,7 +208,8 @@ export function plan(snapshot, _now) {
 					entityId: snapshot.exchangeId,
 					accountId,
 					role: 'viewer',
-					mode: 'atLeast'
+					mode: 'atLeast',
+					grant: 'exchange'
 				})
 		),
 		...pointers(snapshot),
@@ -214,14 +233,94 @@ function participants(s) {
 	/** Shared list → the accounts who brought it (its giftees). */
 	/** @type {Map<string, Set<string>>} */
 	const brought = new Map();
+	/** Master Wishlist → its giftees, the same way (Claims are per W). */
+	/** @type {Map<string, Set<string>>} */
+	const giftees = new Map();
 	for (const r of rows) {
-		const list = sharedListOf(r);
-		if (!list) continue;
-		const by = brought.get(list) ?? new Set();
-		if (r.accountId) by.add(r.accountId);
-		brought.set(list, by);
+		for (const [map, list] of /** @type {const} */ ([
+			[brought, sharedListOf(r)],
+			[giftees, r.wishlistId]
+		])) {
+			if (!list) continue;
+			const by = map.get(list) ?? new Set();
+			if (r.accountId) by.add(r.accountId);
+			map.set(list, by);
+		}
 	}
-	return { givers, brought, lists: [...brought.keys()].sort(byId) };
+	// Accounts any line of this roster, live or removed, has brought W with
+	// (now, or as a tombstone): never made a giver on Claims(W), erring
+	// toward privacy where "the giftee follows the participant" is unclear
+	// (one of a couple stopping sharing the list the other still brings).
+	/** @type {Map<string, Set<string>>} */
+	const broughtBy = new Map();
+	for (const r of s.rosterSlots) {
+		if (!r.accountId) continue;
+		for (const w of [r.wishlistId, ...r.unshared]) {
+			if (!w) continue;
+			const by = broughtBy.get(w) ?? new Set();
+			by.add(r.accountId);
+			broughtBy.set(w, by);
+		}
+	}
+	return {
+		givers,
+		brought,
+		lists: [...brought.keys()].sort(byId),
+		giftees,
+		broughtBy,
+		wishlists: [...giftees.keys()].sort(byId)
+	};
+}
+
+/** @typedef {ReturnType<typeof participants>} Participants */
+
+/**
+ * Who should hold `checker` on Claims(W), as this Exchange's roster says:
+ * every live giver but W's giftees (and anyone a line of this roster has
+ * ever brought W with), while a live line brings W; nobody otherwise.
+ * Sorted.
+ *
+ * @param {Participants} p
+ * @param {string} wishlistId
+ * @returns {string[]}
+ */
+function claimers(p, wishlistId) {
+	const giftees = p.giftees.get(wishlistId);
+	if (!giftees) return [];
+	const ever = p.broughtBy.get(wishlistId) ?? new Set();
+	return p.givers.filter((g) => !giftees.has(g) && !ever.has(g));
+}
+
+/**
+ * Accounts that must hold no role on Claims(W): its giftees, and anyone
+ * this roster has brought W with. Sorted.
+ *
+ * @param {Participants} p
+ * @param {string} wishlistId
+ */
+function keptOut(p, wishlistId) {
+	return [
+		...new Set([
+			...(p.giftees.get(wishlistId) ?? []),
+			...(p.broughtBy.get(wishlistId) ?? [])
+		])
+	].sort(byId);
+}
+
+/**
+ * A grant's premise for Claims(W), as a fresh read says: the Exchange is
+ * open, a live line still brings W, and `account` is a live giver who isn't
+ * one of W's giftees. The executor asks this just before it grants, and
+ * again just after (`executePlan`): a giver who links W in between is
+ * W's giftee now, and must not keep the role.
+ *
+ * @param {Snapshot} s Read just now; the Exchange and its roster are enough.
+ * @param {string} wishlistId
+ * @param {string} account
+ */
+export function claimsGrantWanted(s, wishlistId, account) {
+	if (!isOpen(s)) return false;
+	return claimers(participants(s), wishlistId).includes(account);
 }
 
 /**
@@ -299,16 +398,18 @@ export function grantWanted(s, list, account) {
 }
 
 /**
- * Grants on the shared lists, and every revoke the roster says is owed,
- * with the roster writes that write a debt off once a snapshot reads it
- * paid. See the header.
+ * Grants on the shared lists and on Claims, and every revoke the roster
+ * says is owed on either, with the roster writes that write a debt off
+ * once a snapshot reads it paid. See the header.
  *
  * @param {Snapshot} s
- * @param {boolean} open Grants only while the Exchange is open.
+ * @param {boolean} open Grants (and Claims creation) only while the
+ *   Exchange is open.
  * @returns {Step[]}
  */
 function sharing(s, open) {
-	const { givers, brought, lists } = participants(s);
+	const p = participants(s);
+	const { givers, brought, lists } = p;
 	const live = liveSlots(s);
 
 	/** @param {string} list */
@@ -327,11 +428,108 @@ function sharing(s, open) {
 					entityId: list,
 					accountId: giver,
 					role: 'viewer',
-					mode: 'atLeast'
+					mode: 'atLeast',
+					grant: 'shared-list'
 				});
 			}
 		}
 	}
+
+	// Claims(W) for every W a live line brings: created while open, its
+	// giftees out of it always, its givers in while open.
+	/** @type {Step[]} */
+	const claimCreates = [];
+	/** @type {Step[]} */
+	const claimGrants = [];
+	/** @type {Map<string, EnsureAbsentStep>} */
+	const claimRevokes = new Map();
+	/** @param {import('./snapshot.js').ClaimsEntity} c @param {string} a */
+	const roleIn = (c, a) =>
+		c.entity?.rules.authorized_accounts[a]?.role ?? null;
+	/** @param {import('./snapshot.js').ClaimsEntity} c @param {string} a */
+	const takeOut = (c, a) => {
+		const role = roleIn(c, a);
+		// The owner is the service itself; never touched (never-do #3).
+		if (role === null || role === 'owner') return false;
+		claimRevokes.set(`${c.id} ${a}`, {
+			type: 'ensureAbsent',
+			entityId: c.id,
+			accountId: a
+		});
+		return true;
+	};
+	for (const w of p.wishlists) {
+		const c = s.claims[w];
+		// Not read (a call that loads no Claims): plan nothing on it.
+		if (!c) continue;
+		if (!c.entity) {
+			if (!open) continue;
+			claimCreates.push({
+				type: 'createOwned',
+				entityId: c.id,
+				olderIds: c.olderIds,
+				init: {
+					name: 'Hush claims',
+					// Names its source (ADR 0006 §Every entity names its source).
+					description: `Hush claims for: ${w}`,
+					sections: [
+						{ id: c.sections.claims, name: 'Claims' },
+						{ id: c.sections.suggestions, name: 'Suggestions' }
+					]
+				}
+			});
+		}
+		for (const a of keptOut(p, w)) takeOut(c, a);
+		if (!open) continue;
+		for (const giver of claimers(p, w)) {
+			if (roleIn(c, giver) === 'checker') continue;
+			claimGrants.push({
+				type: 'ensureRole',
+				entityId: c.id,
+				accountId: giver,
+				role: 'checker',
+				mode: 'exact',
+				grant: 'claims',
+				wishlistId: w
+			});
+		}
+	}
+
+	/**
+	 * Plan the revokes owed on Claims(W) to `accounts`: any role there held
+	 * by an account that this Exchange doesn't want on it (`claimers`).
+	 * Answers whether any are still owed, or `null` when Claims(W) wasn't
+	 * read (so nothing can be written off). The service alone grants on its
+	 * own Claims, so every role there is the service's to take back.
+	 *
+	 * @param {string} w
+	 * @param {string[]} accounts
+	 * @returns {boolean | null}
+	 */
+	const oweClaims = (w, accounts) => {
+		const c = s.claims[w];
+		if (!c) return null;
+		if (!c.entity) return false;
+		const keep = new Set(claimers(p, w));
+		let due = false;
+		for (const a of accounts) {
+			if (!keep.has(a) && takeOut(c, a)) due = true;
+		}
+		return due;
+	};
+	/**
+	 * Both debts on a list a line no longer brings: `viewer` on it, and
+	 * `checker` on its Claims (in v1 a shared list is its Wishlist). Both
+	 * are planned, and either keeps the debt open.
+	 *
+	 * @param {string} list
+	 * @param {string[]} accounts
+	 */
+	const oweBoth = (list, accounts) => {
+		const shared = owe(list, accounts);
+		const claimed = oweClaims(list, accounts);
+		return shared !== false || claimed !== false;
+	};
 
 	/** @type {Map<string, EnsureAbsentStep>} */
 	const revokes = new Map();
@@ -388,7 +586,7 @@ function sharing(s, open) {
 			unshared = row.unshared.filter((list) => {
 				// Brought again: the link's own rules govern it now.
 				if (brought.has(list)) return false;
-				return owe(list, everyone) !== false;
+				return oweBoth(list, everyone);
 			});
 			// A restored card starts afresh.
 			revoked = false;
@@ -401,10 +599,19 @@ function sharing(s, open) {
 				for (const list of [...lists, ...tombstoned]) {
 					if (owe(list, [account]) !== false) pending = true;
 				}
+				// And `checker` on every Claims this Exchange brings or owes.
+				for (const w of [...p.wishlists, ...tombstoned]) {
+					if (oweClaims(w, [account]) !== false) pending = true;
+				}
 			}
 			for (const list of [sharedListOf(row), ...row.unshared]) {
 				if (!list || brought.has(list)) continue;
 				if (owe(list, everyone) !== false) pending = true;
+			}
+			// Its own W's Claims, unless a live line still brings W.
+			for (const w of [row.wishlistId, ...row.unshared]) {
+				if (!w || p.giftees.has(w)) continue;
+				if (oweClaims(w, everyone) !== false) pending = true;
 			}
 			revoked = !pending;
 		}
@@ -418,11 +625,16 @@ function sharing(s, open) {
 		}
 	}
 
+	/** @param {EnsureAbsentStep} a @param {EnsureAbsentStep} b */
+	const byStep = (a, b) =>
+		byId(a.entityId, b.entityId) || byId(a.accountId, b.accountId);
 	return [
 		...grants,
-		...[...revokes.values()].sort(
-			(a, b) => byId(a.entityId, b.entityId) || byId(a.accountId, b.accountId)
-		),
+		...[...revokes.values()].sort(byStep),
+		// Claims: create, then take out (giftees first of all), then grant.
+		...claimCreates,
+		...[...claimRevokes.values()].sort(byStep),
+		...claimGrants,
 		...writes
 	];
 }

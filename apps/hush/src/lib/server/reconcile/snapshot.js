@@ -32,6 +32,14 @@ import { parseRosterSlot } from '$lib/records/rosterSlot.js';
  */
 
 /**
+ * Claims(W) (Hush ADR 0003), with the ids its two sections have or would
+ * be created at (ADR 0006 §Sections are derived too), so the planner can
+ * create it whole without touching the keyring.
+ *
+ * @typedef {AuditedEntity & { sections: { claims: string, suggestions: string } }} ClaimsEntity
+ */
+
+/**
  * A participant slot's verified binding, recorded in the roster after the
  * edit-access proof (ADR 0002 GH #112). The only source the service trusts
  * for who is in an Exchange.
@@ -133,7 +141,11 @@ export function roleLogOf(audit) {
  *   not); `null` when the service can't read it. A list that wasn't read has no key. Only the
  *   rules and the role log are kept: the service reads participants, never
  *   items (ADR 0002 never-do #2).
- * @property {Record<string, AuditedEntity>} claims Keyed by Wishlist id.
+ * @property {Record<string, ClaimsEntity>} claims Keyed by Wishlist id:
+ *   every Wishlist a roster line brings or owes a revoke on (`Unshared:`),
+ *   live slot or not. A Wishlist whose Claims wasn't read has no key, and
+ *   the planner then plans nothing on it and writes off no debt it might
+ *   owe there. The audit logs are read only on a full reconcile.
  * @property {Record<string, DerivedEntity>} inboxes Keyed by account id.
  */
 
@@ -221,13 +233,17 @@ async function findOwnedWithAudit(gateway, candidates) {
  * @param {{
  *   parseBindings?: (roster: EntitySnapshot | null) => Binding[],
  *   hidden?: boolean,
- *   shared?: boolean
+ *   shared?: boolean,
+ *   claims?: boolean
  * }} [opts]
  *   `parseBindings` overrides the bindings read from the roster (tests of
  *   the hidden side). `hidden: false` skips Claims, inboxes and every audit log, for the
  *   join and link calls, which need only the Exchange and its roster.
  *   `shared` reads the shared lists' rules (default: when `hidden` isn't
  *   `false`); the join preview, reachable without signing in, never does.
+ *   `claims` reads the Claims entities without their audit logs (default:
+ *   when `hidden` isn't `false`, with the logs), for the join and share
+ *   calls, whose reconcile grants and removes Claims roles at once.
  * @returns {Promise<Snapshot>}
  */
 export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
@@ -296,23 +312,41 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 		}
 	}
 
-	/** @type {Record<string, AuditedEntity>} */
+	/** @type {Record<string, ClaimsEntity>} */
 	const claims = {};
+	if (opts.claims ?? opts.hidden !== false) {
+		// Every Wishlist a line brings, and every one it owes a revoke on (a
+		// tombstone; in v1 a shared list is its Wishlist, until lenses).
+		const wishlists = [
+			...new Set([
+				...rosterSlots.flatMap((r) => [r.wishlistId, ...r.unshared]),
+				...bindings.map((b) => b.wishlistId)
+			])
+		]
+			.filter((id) => typeof id === 'string')
+			.sort(byId);
+		for (const w of wishlists) {
+			const candidates = await ids.acrossVersions('claims', w);
+			const found =
+				opts.hidden === false
+					? { ...(await findOwned(gateway, candidates)), audit: [] }
+					: await findOwnedWithAudit(gateway, candidates);
+			claims[w] = {
+				...found,
+				sections: {
+					claims: await ids.section(found.id, 'claims'),
+					suggestions: await ids.section(found.id, 'suggestions')
+				}
+			};
+		}
+	}
+
 	/** @type {Record<string, DerivedEntity>} */
 	const inboxes = {};
 	if (opts.hidden !== false) {
-		const wishlists = [
-			...new Set(bindings.flatMap((b) => (b.wishlistId ? [b.wishlistId] : [])))
-		];
 		const accounts = [
 			...new Set(bindings.flatMap((b) => (b.accountId ? [b.accountId] : [])))
 		];
-		for (const w of wishlists) {
-			claims[w] = await findOwnedWithAudit(
-				gateway,
-				await ids.acrossVersions('claims', w)
-			);
-		}
 		for (const a of accounts) {
 			inboxes[a] = await findOwned(
 				gateway,

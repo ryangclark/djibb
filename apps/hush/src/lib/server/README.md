@@ -73,8 +73,15 @@ enforcing place is named; the rest is on the reviewer.
       only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run
       time too), the gateway refuses a `changeMemberRole` to `admin` or
       `owner`, and role deltas never touch an owner's row (GH #127).
-      Giftees: the planner's job; `visibleTo` never hands a giftee their
-      own Claims id.
+      Giftees (S6): the planner never makes W's giftees, or anyone this
+      roster has brought W with, a `checker` on Claims(W) (`claimers`), and
+      takes any role they hold away (`keptOut`), open or closed. Every
+      Claims grant is `grant: 'claims'` and is re-checked against a fresh
+      roster read both before and after it lands (`claimsGrantWanted` in
+      `executePlan`), so a giver who links W mid-run is taken straight
+      back out. `visibleTo` never hands a giftee their own Claims id, and
+      hands out ids only for live lines. Known gap: Claims(W) is shared
+      across Exchanges, which this roster can't see (GH #204).
 - [ ] **4. File a hidden entity under a Workspace.** Enforced:
       `initListMutation` always sends `workspaceId: null`, and
       `assertAllowedMutation` refuses anything else.
@@ -110,6 +117,11 @@ And from ADR 0006 and the 2026-12-05 design review:
       (`changeMemberRole`/`removeMember`, djibb #164), each carrying
       `expectedRole` (the gateway refuses one without it), and confirmed by
       reading back.
+- [ ] **Every grant says what it grants** (GH #199). `ensureRole` carries
+      `grant: 'exchange' | 'shared-list' | 'claims'`; the executor refuses
+      one without it, and `executePlan` picks the premise by it, never by
+      the role or the entity. A Claims grant is always `checker`, `exact`,
+      and names its Wishlist.
 - [ ] **Never demote a human on a List people also edit.** Every
       `ensureRole` states its mode, and the executor has no default:
   - `atLeast` on the Exchange List and participants' shared lists. A role

@@ -244,6 +244,33 @@ export async function djibbSetRole(actor, entityId, targetAccountId, role) {
 }
 
 /**
+ * One raw mutation as `actor`'s own client would push it, outside any app's
+ * UI: for checking that djibb itself refuses something (a narrowed role's
+ * rename, say). Throws `PushRefusedError` when djibb reports a refusal.
+ *
+ * @param {{ token: string, accountId: string }} actor  e.g. `account.hush`
+ * @param {string} entityId
+ * @param {string} name  The mutator.
+ * @param {Record<string, unknown>} args
+ */
+export async function djibbPush(actor, entityId, name, args) {
+    const { urls } = stack();
+    const transport = createTransport({
+        baseUrl: urls.worker,
+        credential: bearerToken(actor.token, { origin: urls.hush }),
+    });
+    await pushMutation(transport, {
+        client: newOneShotClient(),
+        kind: 'list',
+        entityId,
+        name,
+        args,
+        accountId: actor.accountId,
+        profileID: 'e2e',
+    });
+}
+
+/**
  * Close every account's context. Failure artifacts need nothing extra:
  * with `trace: 'retain-on-failure'` and `screenshot: 'only-on-failure'`,
  * Playwright traces and screenshots every context made from `browser`.

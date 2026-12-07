@@ -24,7 +24,7 @@ import {
 	sameQuantity
 } from '../djibb/gateway.js';
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
-import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
+import { GRANT_KINDS, GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
 
 /** @typedef {import('./steps.js').Step} Step */
 /** @typedef {import('../djibb/gateway.js').DjibbGateway} DjibbGateway */
@@ -259,6 +259,26 @@ async function applyStep(gateway, step, opts) {
 					'guard',
 					step,
 					`ensureRole needs a mode (exact | atLeast), got ${step.mode}`
+				);
+			}
+			if (!GRANT_KINDS.includes(step.grant)) {
+				// Nor a default kind: the premise is chosen by it (GH #199).
+				throw new StepError(
+					'guard',
+					step,
+					`ensureRole needs a grant kind (${GRANT_KINDS.join(' | ')}), got ${step.grant}`
+				);
+			}
+			if (
+				step.grant === 'claims' &&
+				(step.role !== 'checker' || step.mode !== 'exact' || !step.wishlistId)
+			) {
+				// Givers on Claims are narrowed checkers and nothing else
+				// (Hush ADR 0003), set exactly on the service's own entity.
+				throw new StepError(
+					'guard',
+					step,
+					'a Claims grant is `checker`, `exact`, and names its Wishlist'
 				);
 			}
 			// Resolved against each read, including every re-read after a

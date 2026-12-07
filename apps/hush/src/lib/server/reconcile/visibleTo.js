@@ -5,18 +5,31 @@
  * - **Claims ids** for every *other* participant's Wishlist in the
  *   Exchange, never one the caller is a giftee of (ADR 0003 §Discovery,
  *   GH #112: W's giftees are the accounts bound to the participants who
- *   brought W).
+ *   brought W). Keyed by the shared list a giver browses (the lens, when
+ *   there is one; else W), with W beside it, so the client can find the
+ *   Claims for the list on screen.
  * - **The caller's own inbox** id, and nobody else's (ADR 0005).
  *
- * Only the roster's bindings count (ADR 0002 GH #112), and only entities
- * the service owns: an id is handed out only after its owner check passed,
- * so a giver never writes a claim into an entity someone else owns. A
- * caller with no binding gets nothing.
+ * Only the roster's lines on live slots count (ADR 0002 GH #112): a caller
+ * whose slot was removed gets nothing, and so does a Wishlist only a
+ * removed line brought. Only entities the service owns: an id is handed
+ * out only after its owner check passed, so a giver never writes a claim
+ * into an entity someone else owns. Erring toward privacy, a Wishlist any
+ * line of this roster has bound the caller to (live or removed, brought
+ * now or as a tombstone) is never handed to them.
+ */
+
+import { liveRows, sharedListOf } from './view.js';
+
+/**
+ * @typedef {object} VisibleClaims
+ * @property {string} claimsId Claims(W).
+ * @property {string} wishlistId W, the master Wishlist (claims point at its items).
  */
 
 /**
  * @typedef {object} Visible
- * @property {string[]} claims Claims entity ids, sorted.
+ * @property {Record<string, VisibleClaims>} claims Keyed by the shared list.
  * @property {string | null} inbox
  */
 
@@ -26,14 +39,16 @@
  * @returns {Visible}
  */
 export function visibleTo(snapshot, caller) {
-	const { bindings, claims, inboxes, serviceAccountId } = snapshot;
-	if (!bindings.some((b) => b.accountId === caller))
-		return { claims: [], inbox: null };
+	const { claims, inboxes, serviceAccountId } = snapshot;
+	const live = liveRows(snapshot);
+	if (!live.some((r) => r.accountId === caller)) {
+		return { claims: {}, inbox: null };
+	}
 
-	/** Wishlists the caller is a giftee of: they brought it. */
+	/** Wishlists the caller is (or was, here) a giftee of. */
 	const own = new Set(
-		bindings.flatMap((b) =>
-			b.accountId === caller && b.wishlistId ? [b.wishlistId] : []
+		snapshot.rosterSlots.flatMap((r) =>
+			r.accountId === caller ? [r.wishlistId, ...r.unshared] : []
 		)
 	);
 
@@ -43,12 +58,16 @@ export function visibleTo(snapshot, caller) {
 			? d.id
 			: null;
 
-	const ids = new Set();
-	for (const b of bindings) {
-		if (!b.wishlistId || own.has(b.wishlistId)) continue;
-		const id = owned(claims[b.wishlistId]);
-		if (id) ids.add(id);
+	/** @type {Record<string, VisibleClaims>} */
+	const out = {};
+	for (const r of live) {
+		const list = sharedListOf(r);
+		if (!r.wishlistId || !list || own.has(r.wishlistId) || own.has(list)) {
+			continue;
+		}
+		const id = owned(claims[r.wishlistId]);
+		if (id) out[list] = { claimsId: id, wishlistId: r.wishlistId };
 	}
 
-	return { claims: [...ids].sort(), inbox: owned(inboxes[caller]) };
+	return { claims: out, inbox: owned(inboxes[caller]) };
 }

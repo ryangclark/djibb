@@ -13,7 +13,8 @@
  * | `createOwned`        | ADR 0006: create at a derived id, then the owner check        |
  * | `ensureRole`         | ADR 0006 amendment: role delta, `exact` or `atLeast` (checker |
  * |                      | on Claims, viewer on an inbox or shared list, the service's   |
- * |                      | own admin → viewer on a closed Exchange)                      |
+ * |                      | own admin → viewer on a closed Exchange); tagged with what it |
+ * |                      | grants (`grant`), so its premise is checked by kind           |
  * | `ensureAbsent`       | ADR 0006 amendment: role delta (closing, unbind, giftees,     |
  * |                      | a shared list that's no longer linked)                        |
  * | `ensureItem`         | inbox copies, assignments, pending pairings (ADR 0003, 0005)  |
@@ -91,8 +92,31 @@ export const NOTICE_KINDS = ['names-drawn', 'reminder', 'reveal', 'inbox-new'];
  */
 
 /**
+ * What an `ensureRole` grants, so the executor's `premise` re-checks each
+ * kind against its own rule (GH #199). Every `ensureRole` states one; none
+ * is inferred from the role or the entity.
+ *
+ * - `exchange`: `viewer` on the Exchange List for a bound participant. No
+ *   premise: the plan's word stands.
+ * - `shared-list`: `viewer` on a participant's shared list for another
+ *   participant (S5). Re-checked by `grantWanted`.
+ * - `claims`: `checker` on Claims(W) for a giver who isn't one of W's
+ *   giftees (S6). Re-checked by `claimsGrantWanted`, and once more after
+ *   the write (see `executePlan`), because this one guards a secret.
+ *
+ * @typedef {'exchange' | 'shared-list' | 'claims'} GrantKind
+ */
+
+/** @type {readonly GrantKind[]} */
+export const GRANT_KINDS = ['exchange', 'shared-list', 'claims'];
+
+/**
  * @typedef {{ type: 'createOwned', entityId: string, olderIds: string[], init: import('../djibb/gateway.js').CreateInit }} CreateOwnedStep
- * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole, mode: RoleMode }} EnsureRoleStep
+ * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole, mode: RoleMode, grant: Exclude<GrantKind, 'claims'> }} EnsurePlainRoleStep
+ * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole, mode: RoleMode, grant: 'claims', wishlistId: string }} EnsureClaimsRoleStep
+ *   `wishlistId`: the W whose Claims entity this is, so the premise can ask
+ *   the roster about W without reversing a derived id.
+ * @typedef {EnsurePlainRoleStep | EnsureClaimsRoleStep} EnsureRoleStep
  * @typedef {{ type: 'ensureAbsent', entityId: string, accountId: string, onlyIf?: GrantableRole }} EnsureAbsentStep
  *   `onlyIf`: remove the member only while they hold exactly that role. Every
  *   `ensureAbsent` on a List people also edit (a participant's shared list)

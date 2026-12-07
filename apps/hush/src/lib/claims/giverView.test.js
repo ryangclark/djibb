@@ -1,0 +1,301 @@
+// @ts-check
+import { describe, expect, it } from 'vitest';
+import { claimLine, claimStatus, giverView } from './giverView.js';
+import { emptyClaimRecord } from '$lib/records/claimRecord.js';
+import { emptyItemFields } from '$lib/records/itemFields.js';
+
+const EX = 'l/ThisExchangeAAAAAAAAA';
+const OTHER = 'l/OtherExchangeAAAAAAAA';
+const NOW = new Date('2027-03-01T12:00:00Z');
+const exchange = { id: EX, dates: { [EX]: '2027-03-14', [OTHER]: '2026-12-25' } };
+
+/**
+ * @param {string} id
+ * @param {{ name?: string, count?: number | null, received?: boolean, link?: string, price?: string }} [o]
+ * @returns {import('$lib/wishlist/items.js').Row}
+ */
+function item(id, { name = id, count = 1, received = false, link, price = '' } = {}) {
+	const target = count ?? 1;
+	return {
+		id,
+		name,
+		description: '',
+		fields: { ...emptyItemFields(), links: link ? [link] : [], price },
+		want: { count },
+		quantity: {
+			target_value: target,
+			...(count === null ? {} : { max_value: count }),
+			value: received ? target : 0,
+			unit: ''
+		},
+		received
+	};
+}
+
+/**
+ * @param {string} id
+ * @param {string} itemId
+ * @param {{ count?: number, exchangeId?: string | null, note?: string, snapshot?: { name: string, link?: string, price?: string } }} [o]
+ * @returns {import('./giverView.js').ClaimRow}
+ */
+function claim(id, itemId, { count = 1, exchangeId = EX, note = '', snapshot } = {}) {
+	return {
+		id,
+		itemId,
+		count,
+		record: {
+			...emptyClaimRecord(),
+			notes: note,
+			exchangeId,
+			snapshot: snapshot
+				? { link: '', price: '', ...snapshot }
+				: { name: itemId, link: '', price: '' }
+		}
+	};
+}
+
+const none = new Set();
+
+describe('claimStatus', () => {
+	it('is claimed before its Exchange’s date, given after, retracted at 0', () => {
+		expect(claimStatus(claim('c', 'i'), exchange, NOW)).toBe('claimed');
+		expect(claimStatus(claim('c', 'i', { exchangeId: OTHER }), exchange, NOW)).toBe('given');
+		expect(claimStatus(claim('c', 'i', { count: 0 }), exchange, NOW)).toBe('retracted');
+	});
+
+	it('stays claimed on the day itself, and for an Exchange with no date or one the viewer doesn’t know', () => {
+		const onTheDay = new Date('2027-03-14T23:00:00Z');
+		expect(claimStatus(claim('c', 'i'), exchange, onTheDay)).toBe('claimed');
+		const standing = { id: EX, dates: { [EX]: null } };
+		expect(claimStatus(claim('c', 'i'), standing, NOW)).toBe('claimed');
+		expect(claimStatus(claim('c', 'i', { exchangeId: 'l/Unknown' }), exchange, NOW)).toBe('claimed');
+		expect(claimStatus(claim('c', 'i', { exchangeId: null }), exchange, NOW)).toBe('claimed');
+	});
+});
+
+describe('giverView', () => {
+	it('an unclaimed item is open', () => {
+		const [s] = giverView([item('i/a')], [], exchange, NOW, none);
+		expect(s).toMatchObject({
+			id: 'i/a',
+			want: 1,
+			claimed: 0,
+			taken: false,
+			overClaimed: false,
+			removed: false,
+			mine: []
+		});
+		expect(claimLine(s)).toBe('');
+	});
+
+	it('someone else’s claim on a one-off item makes it Taken', () => {
+		const [s] = giverView([item('i/a')], [claim('c1', 'i/a')], exchange, NOW, none);
+		expect(s).toMatchObject({ claimed: 1, taken: true, mine: [] });
+		expect(claimLine(s)).toBe('Taken');
+	});
+
+	it('the viewer’s own claim is theirs, and the item is taken', () => {
+		const [s] = giverView(
+			[item('i/a')],
+			[claim('c1', 'i/a', { note: 'blue' })],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(s.taken).toBe(true);
+		expect(s.mine).toEqual([
+			{ id: 'c1', count: 1, status: 'claimed', note: 'blue', changed: null }
+		]);
+		expect(claimLine(s)).toBe('You’re getting this');
+	});
+
+	it('a fixed count above 1 reads "1 of 2" until covered, then Taken', () => {
+		const want2 = item('i/a', { count: 2 });
+		const [one] = giverView([want2], [claim('c1', 'i/a')], exchange, NOW, none);
+		expect(one).toMatchObject({ want: 2, claimed: 1, taken: false });
+		expect(claimLine(one)).toBe('1 of 2 claimed');
+		const [two] = giverView(
+			[want2],
+			[claim('c1', 'i/a'), claim('c2', 'i/a')],
+			exchange,
+			NOW,
+			none
+		);
+		expect(two).toMatchObject({ claimed: 2, taken: true });
+		expect(claimLine(two)).toBe('Taken');
+		// One claim of 2 covers it too.
+		const [both] = giverView([want2], [claim('c1', 'i/a', { count: 2 })], exchange, NOW, none);
+		expect(both.taken).toBe(true);
+	});
+
+	it('over-claimed: more claimed than wanted, nothing retracted', () => {
+		const [s] = giverView(
+			[item('i/a')],
+			[claim('c1', 'i/a'), claim('c2', 'i/a')],
+			exchange,
+			NOW,
+			new Set(['c2'])
+		);
+		expect(s).toMatchObject({ claimed: 2, taken: true, overClaimed: true });
+		expect(s.mine.map((m) => m.status)).toEqual(['claimed']);
+		expect(claimLine(s)).toBe('More claimed than wanted (2 of 1)');
+	});
+
+	it('the owner’s received mark makes it Taken, with no claims at all', () => {
+		const [s] = giverView([item('i/a', { received: true })], [], exchange, NOW, none);
+		expect(s).toMatchObject({ received: true, taken: true });
+		expect(claimLine(s)).toBe('Taken');
+	});
+
+	it('an open-ended item is never taken by claims, only by its owner', () => {
+		const open = item('i/a', { count: null });
+		const [s] = giverView(
+			[open],
+			[claim('c1', 'i/a'), claim('c2', 'i/a', { count: 3 })],
+			exchange,
+			NOW,
+			none
+		);
+		expect(s).toMatchObject({ want: null, claimed: 4, taken: false, overClaimed: false });
+		expect(claimLine(s)).toBe('Still open · 4 so far');
+		const [marked] = giverView([item('i/a', { count: null, received: true })], [], exchange, NOW, none);
+		expect(marked.taken).toBe(true);
+	});
+
+	it('retracted claims count for nothing, and stay the viewer’s as retracted', () => {
+		const [s] = giverView(
+			[item('i/a')],
+			[claim('c1', 'i/a', { count: 0 })],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(s).toMatchObject({ claimed: 0, taken: false });
+		expect(s.mine).toEqual([
+			{ id: 'c1', count: 0, status: 'retracted', note: '', changed: null }
+		]);
+		expect(claimLine(s)).toBe('');
+	});
+
+	it('given claims (their Exchange’s date has passed) don’t make the item taken this year', () => {
+		const [s] = giverView(
+			[item('i/a')],
+			[claim('c1', 'i/a', { exchangeId: OTHER })],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(s).toMatchObject({ claimed: 0, taken: false });
+		expect(s.mine[0].status).toBe('given');
+	});
+
+	it('counts claims from every Exchange: Claims(W) is shared', () => {
+		const later = { id: EX, dates: { [EX]: '2027-03-14', [OTHER]: '2027-12-25' } };
+		const [s] = giverView(
+			[item('i/a', { count: 2 })],
+			[claim('c1', 'i/a'), claim('c2', 'i/a', { exchangeId: OTHER })],
+			later,
+			NOW,
+			none
+		);
+		expect(s).toMatchObject({ claimed: 2, taken: true });
+	});
+
+	it('changed since you claimed: lists what no longer matches, with the old value', () => {
+		const now = item('i/a', { name: 'Red scarf', link: 'https://b.test', price: '$30' });
+		const [s] = giverView(
+			[now],
+			[
+				claim('c1', 'i/a', {
+					snapshot: { name: 'Blue scarf', link: 'https://a.test', price: '$30' }
+				})
+			],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(s.mine[0].changed).toEqual({ name: 'Blue scarf', link: 'https://a.test' });
+		const [same] = giverView(
+			[now],
+			[
+				claim('c1', 'i/a', {
+					snapshot: { name: 'Red scarf', link: 'https://b.test', price: '$30' }
+				})
+			],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(same.mine[0].changed).toBeNull();
+	});
+
+	it('only the viewer’s own claims carry a "changed" check', () => {
+		const [s] = giverView(
+			[item('i/a', { name: 'New name' })],
+			[claim('c1', 'i/a', { snapshot: { name: 'Old name' } })],
+			exchange,
+			NOW,
+			none
+		);
+		expect(s.mine).toEqual([]);
+	});
+
+	it('removed: the viewer’s claim on an item gone from the list is listed after the items, named from its snapshot', () => {
+		const states = giverView(
+			[item('i/a')],
+			[
+				claim('c1', 'i/gone', { snapshot: { name: 'Lamp' } }),
+				claim('c2', 'i/other-gone')
+			],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(states.map((s) => [s.id, s.removed])).toEqual([
+			['i/a', false],
+			['i/gone', true]
+		]);
+		expect(states[1]).toMatchObject({ row: null, name: 'Lamp', taken: false });
+		expect(states[1].mine[0]).toMatchObject({ id: 'c1', status: 'claimed', changed: null });
+	});
+
+	it('a retracted claim on a removed item shows nothing', () => {
+		expect(
+			giverView([], [claim('c1', 'i/gone', { count: 0 })], exchange, NOW, new Set(['c1']))
+		).toEqual([]);
+	});
+
+	it('maps browsed items to their master ids (lenses, S14)', () => {
+		const [s] = giverView(
+			[item('i/lens-copy')],
+			[claim('c1', 'i/master')],
+			exchange,
+			NOW,
+			none,
+			(id) => (id === 'i/lens-copy' ? 'i/master' : id)
+		);
+		expect(s).toMatchObject({ id: 'i/master', taken: true });
+	});
+
+	it('keeps the list’s order', () => {
+		const states = giverView(
+			[item('i/b'), item('i/a'), item('i/c')],
+			[claim('c1', 'i/a')],
+			exchange,
+			NOW,
+			none
+		);
+		expect(states.map((s) => s.id)).toEqual(['i/b', 'i/a', 'i/c']);
+	});
+
+	it('says how many the viewer is getting when it’s more than one', () => {
+		const [s] = giverView(
+			[item('i/a', { count: 3 })],
+			[claim('c1', 'i/a', { count: 2 })],
+			exchange,
+			NOW,
+			new Set(['c1'])
+		);
+		expect(claimLine(s)).toBe('You’re getting 2');
+	});
+});

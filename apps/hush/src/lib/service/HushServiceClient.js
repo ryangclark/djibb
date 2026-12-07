@@ -35,6 +35,18 @@
  *   not, what for: `owner` (only its owner can share it) or `service` (Hush
  *   isn't an admin of it yet).
  * @property {{ slotId: string, joined: boolean }[] | null} slots Organizers only.
+ * @property {Visible} [visible] The hidden entities the caller may use
+ *   (reconcile only).
+ */
+
+/**
+ * What the service hands a caller from `reconcile` (Hush ADR 0003
+ * §Discovery): the Claims entity for every other participant's shared
+ * list, keyed by that list's id, never the caller's own; and their inbox.
+ *
+ * @typedef {object} Visible
+ * @property {Record<string, { claimsId: string, wishlistId: string }>} claims
+ * @property {string | null} inbox
  */
 
 /**

@@ -191,7 +191,7 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 					entityId: id,
 					accountId: 'a/viewer',
 					role: 'viewer',
-					mode: 'atLeast'
+					mode: 'atLeast', grant: 'exchange'
 				}
 			]
 		);
@@ -216,7 +216,7 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 					entityId: id,
 					accountId: 'a/viewer',
 					role: 'checker',
-					mode: 'atLeast'
+					mode: 'atLeast', grant: 'exchange'
 				}
 			]
 		);
@@ -237,14 +237,14 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 				entityId: id,
 				accountId: 'a/viewer',
 				role: 'viewer',
-				mode: 'exact'
+				mode: 'exact', grant: 'exchange'
 			},
 			{
 				type: 'ensureRole',
 				entityId: id,
 				accountId: 'a/mallory',
 				role: 'checker',
-				mode: 'exact'
+				mode: 'exact', grant: 'exchange'
 			}
 		]);
 		const seen = await viewer().readEntity(id);
@@ -273,14 +273,14 @@ describe.skipIf(!ready)('http gateway against local djibb', () => {
 				entityId,
 				accountId: 'a/viewer',
 				role: 'viewer',
-				mode: 'exact'
+				mode: 'exact', grant: 'exchange'
 			},
 			{
 				type: 'ensureRole',
 				entityId,
 				accountId: 'a/mallory',
 				role: 'checker',
-				mode: 'exact'
+				mode: 'exact', grant: 'exchange'
 			},
 			{ type: 'ensureAbsent', entityId, accountId: 'a/mallory' },
 			{

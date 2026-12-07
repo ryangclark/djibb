@@ -24,6 +24,27 @@ function serviceConfig() {
 }
 
 /**
+ * Claims(W) as the service sees it (its owner): its derived id, every
+ * member's role, its default role, and its live rows. Nobody else can read
+ * all of this; the giftee can read none of it.
+ *
+ * @param {string} wishlistId
+ * @returns {Promise<{ id: string, members: Record<string, string>, defaultRole: string | undefined, items: Record<string, any>[] }>}
+ */
+export async function hushClaims(wishlistId) {
+    const { token, keyring } = serviceConfig();
+    const id = await ids(keyring).claims(wishlistId);
+    const { root, items } = await djibbPull(token, id);
+    const accounts = root?.authorization_rules?.authorized_accounts ?? {};
+    return {
+        id,
+        members: Object.fromEntries(Object.entries(accounts).map(([a, v]) => [a, v?.role])),
+        defaultRole: root?.authorization_rules?.default_role,
+        items,
+    };
+}
+
+/**
  * `{ slotItemId: accountId | null }` for every slot line in the Exchange's
  * roster, read from djibb with the service's token. Only lines at the
  * derived ids count, as in the service's own `parseRoster`.
