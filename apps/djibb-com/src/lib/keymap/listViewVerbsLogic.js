@@ -92,3 +92,24 @@ export function stepQuantityValue(q, delta) {
     if (next > max) return max;
     return next;
 }
+
+/**
+ * Keys whose `event.key` is already the shifted character on common
+ * layouts (`?` is Shift+/, `+` is Shift+=). Holding Shift to type them
+ * must not disqualify them as single-key verbs (GH #190).
+ */
+const SHIFTED_VERBS = new Set(['?', '+']);
+
+/**
+ * The single-key verb a keydown names, or `null` when modifiers mean it
+ * belongs to another binding (or the cursor). Cmd/Ctrl/Alt always
+ * disqualify; Shift does only for keys that aren't typed with it.
+ *
+ * @param {{ key: string, shiftKey: boolean, metaKey: boolean, ctrlKey: boolean, altKey: boolean }} event
+ * @returns {string | null}
+ */
+export function singleKeyVerb(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return null;
+    if (event.shiftKey && !SHIFTED_VERBS.has(event.key)) return null;
+    return event.key;
+}

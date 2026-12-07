@@ -25,6 +25,7 @@ import { createListViewCursor } from './listView.svelte.js';
 import {
     computeSelectAtDepth,
     isSelectionEqualToSet,
+    singleKeyVerb,
     stepQuantityValue,
     toggleQuantityValue
 } from './listViewVerbsLogic.js';
@@ -456,13 +457,15 @@ export function createListViewVerbs({
             return;
         }
 
-        // From here on, no modifiers — single-key verbs.
-        if (mod || event.altKey || event.shiftKey) {
+        // From here on, single-key verbs: no modifiers, except Shift on
+        // keys typed with it (`?`, `+`; GH #190).
+        const verb = singleKeyVerb(event);
+        if (verb === null) {
             cursor.handleKeydown(event);
             return;
         }
 
-        switch (event.key) {
+        switch (verb) {
             case ' ': // Space
                 event.preventDefault();
                 if (selection.size > 0) {
