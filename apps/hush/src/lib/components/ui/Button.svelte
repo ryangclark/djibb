@@ -10,9 +10,13 @@
 	 *   `aria-label`.
 	 * - `danger`: the confirming step of something that can't be taken back.
 	 *
+	 * `tone: 'warn'` gives an `outline` button warn text, for a first step
+	 * toward something destructive (Sign out).
+	 *
 	 * @type {{
 	 *   variant?: 'primary' | 'outline' | 'icon' | 'danger',
 	 *   size?: 'sm' | 'md' | 'lg',
+	 *   tone?: 'ink' | 'warn',
 	 *   wide?: boolean,
 	 *   href?: string,
 	 *   class?: import('svelte/elements').ClassValue,
@@ -23,6 +27,7 @@
 	let {
 		variant = 'primary',
 		size = 'md',
+		tone = 'ink',
 		wide = false,
 		href,
 		class: extra,
@@ -37,8 +42,10 @@
 		variant === 'primary' && 'edge-chunky bg-ink text-sun shadow-pop',
 		variant === 'danger' && 'edge-chunky bg-warn text-white',
 		variant === 'icon' && 'edge-chunky bg-sun text-ink shadow-pop',
-		variant === 'outline' &&
-			(size === 'sm' ? 'edge-thin bg-card text-ink' : 'edge-chunky bg-card text-ink'),
+		variant === 'outline' && [
+			size === 'sm' ? 'edge-thin bg-card' : 'edge-chunky bg-card',
+			tone === 'warn' ? 'text-warn' : 'text-ink'
+		],
 		variant === 'icon'
 			? size === 'sm'
 				? 'size-9'

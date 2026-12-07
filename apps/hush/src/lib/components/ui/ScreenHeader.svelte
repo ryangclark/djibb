@@ -27,6 +27,13 @@
 		back,
 		trailing
 	} = $props();
+
+	// "Clark Christmas · 2026": a no-break space before each " · " (title
+	// and subtitle) keeps the dot with the word before it, so it never
+	// starts a line.
+	// (Accessible-name matching treats it as an ordinary space.)
+	/** @param {string} text */
+	const keepDots = (text) => text.split(' · ').join(' · ');
 </script>
 
 <header
@@ -53,9 +60,9 @@
 				back ? 'text-[22px]' : 'text-[28px]'
 			]}
 		>
-			{title}
+			{keepDots(title)}
 		</h1>
-		{#if subtitle}<p class="mt-1.5 text-sm font-semibold">{subtitle}</p>{/if}
+		{#if subtitle}<p class="mt-1.5 text-sm font-semibold">{keepDots(subtitle)}</p>{/if}
 	</div>
 	{@render trailing?.()}
 </header>

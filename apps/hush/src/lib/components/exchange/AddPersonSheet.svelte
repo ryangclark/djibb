@@ -66,7 +66,12 @@
 	{/if}
 
 	<div class="flex gap-3">
-		<Button variant="outline" class="flex-1" onclick={() => sheet?.close()}>Done</Button>
+		<Button
+			variant="outline"
+			class="flex-1"
+			disabled={saving}
+			onclick={() => sheet?.close()}>Done</Button
+		>
 		<Button type="submit" class="flex-1" disabled={saving}>Add</Button>
 	</div>
 </Sheet>

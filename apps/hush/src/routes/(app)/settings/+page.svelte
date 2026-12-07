@@ -48,8 +48,8 @@
 	{/if}
 	<Button
 		variant="outline"
+		tone="warn"
 		wide
-		class="text-warn"
 		onclick={onSignOut}
 		disabled={signingOut}
 	>

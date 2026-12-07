@@ -11,8 +11,11 @@
 <h2 class="mx-4 mt-4 mb-2 flex items-center gap-2 text-[17px] font-extrabold">
 	{title}
 	{#if count !== undefined}
-		<span class="rounded-full bg-ink px-2.5 py-px text-[12.5px] font-bold text-sun"
-			><span class="sr-only">(</span>{count}<span class="sr-only">)</span></span
+		<!-- Read as "Their list (6)": the pill is for the eye only. -->
+		<span
+			class="rounded-full bg-ink px-2.5 py-px text-[12.5px] font-bold text-sun"
+			aria-hidden="true">{count}</span
 		>
+		<span class="sr-only">({count})</span>
 	{/if}
 </h2>

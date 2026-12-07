@@ -16,8 +16,10 @@
 
 <span
 	class={[
-		'block text-base font-semibold break-words',
-		!full && 'line-clamp-2',
+		// Not `block` alongside the clamp: Tailwind emits `.block` later, and
+		// its display:block would undo line-clamp's -webkit-box.
+		'text-base font-semibold break-words',
+		full ? 'block' : 'line-clamp-2',
 		struck && 'text-soft line-through'
 	]}>{name}</span
 >

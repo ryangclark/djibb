@@ -12,7 +12,8 @@
  * pairs are warn on warn-wash (5.5:1) and warn on paper (6.1:1).
  *
  * `static`: every token is emitted, because person colours are set from
- * script (style="--block: var(--color-teal)") where Tailwind can't see them.
+ * script (style:background={personColour(slotId)}, which yields
+ * `var(--color-teal)` and the like) where Tailwind can't see them.
  */
 @theme static {
 	/* Ink and paper. */
