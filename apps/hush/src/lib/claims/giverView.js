@@ -13,9 +13,17 @@
  *   Exchange's occasion date has passed, and **claimed** until then. A
  *   claim whose Exchange (or date) the viewer doesn't know stays claimed.
  * - An item is **taken** when its owner marked it received, or when its
- *   claimed (not given, not retracted) counts cover a fixed want-count. An
- *   open-ended item is taken only when its owner marks it (GH #90). Claims
- *   from every Exchange count: Claims(W) is shared by all of them.
+ *   claimed counts, plus the given counts from the viewer's own Exchange,
+ *   cover a fixed want-count. So an item doesn't read as wanted again the
+ *   day after this Exchange's occasion, while a gift given in an older
+ *   Exchange still doesn't make it look taken this year (ADR 0003, GH
+ *   #112). An open-ended item is taken only when its owner marks it (GH
+ *   #90). Claims from every Exchange count: Claims(W) is shared by all.
+ * - **The viewer's own claim at 0** still reads as theirs and claimed
+ *   (`zeroed`). A `checker` can change any row's count (djibb can't tell
+ *   rows apart by author), so until S7 repairs it from the audit log, and
+ *   S8 gives the viewer their own Unclaim, a 0 on the viewer's own row is
+ *   someone else's doing, not theirs.
  * - **Over-claimed**: claimed counts above a fixed want-count (GH #118).
  *   Nothing is retracted; the givers sort it out.
  * - **Changed since you claimed**: the viewer's own claim saved the item's
@@ -60,6 +68,8 @@
  * @property {ClaimStatus} status
  * @property {string} note
  * @property {Changed | null} changed `null`: nothing changed, or no snapshot to tell.
+ * @property {boolean} zeroed The row reads 0, but it's the viewer's own:
+ *   counted as 1 and still claimed (see the header).
  */
 
 /**
@@ -69,6 +79,8 @@
  * @property {string} name The item's name, or its snapshot's when removed.
  * @property {number | null} want The fixed want-count; `null` is open-ended.
  * @property {number} claimed The sum of claimed counts, across Exchanges.
+ * @property {number} given The sum of given counts from the viewer's own
+ *   Exchange (its occasion has passed); they still count toward taken.
  * @property {boolean} received The owner marked it received.
  * @property {boolean} taken
  * @property {boolean} overClaimed
@@ -145,16 +157,23 @@ export function giverView(
 	mine,
 	resolveMaster = (id) => id
 ) {
-	/** @type {Map<string, ClaimRow[]>} */
+	// The viewer's own rows read at 0 count as 1 (see the header).
+	const rows = claimRows.map((c) =>
+		mine.has(c.id) && c.count <= 0 ? { ...c, count: 1, zeroed: true } : c
+	);
+	/** @param {ClaimRow & { zeroed?: boolean }} c */
+	const zeroedOf = (c) => c.zeroed === true;
+
+	/** @type {Map<string, (ClaimRow & { zeroed?: boolean })[]>} */
 	const byItem = new Map();
-	for (const c of claimRows) {
+	for (const c of rows) {
 		const list = byItem.get(c.itemId) ?? [];
 		list.push(c);
 		byItem.set(c.itemId, list);
 	}
 
 	/**
-	 * @param {ClaimRow[]} claims
+	 * @param {(ClaimRow & { zeroed?: boolean })[]} claims
 	 * @param {Row | null} row
 	 * @returns {MyClaim[]}
 	 */
@@ -169,7 +188,8 @@ export function giverView(
 					status,
 					note: c.record.notes,
 					changed:
-						row && status !== 'retracted' ? changedSince(c.record, row) : null
+						row && status !== 'retracted' ? changedSince(c.record, row) : null,
+					zeroed: zeroedOf(c)
 				};
 			});
 
@@ -178,6 +198,16 @@ export function giverView(
 		claims.reduce(
 			(n, c) =>
 				claimStatus(c, exchange, now) === 'claimed' ? n + c.count : n,
+			0
+		);
+	/** Given, in the viewer's own Exchange. @param {ClaimRow[]} claims */
+	const givenCount = (claims) =>
+		claims.reduce(
+			(n, c) =>
+				c.record.exchangeId === exchange.id &&
+				claimStatus(c, exchange, now) === 'given'
+					? n + c.count
+					: n,
 			0
 		);
 
@@ -190,15 +220,17 @@ export function giverView(
 		const claims = byItem.get(id) ?? [];
 		const want = row.want.count;
 		const claimed = claimedCount(claims);
+		const given = givenCount(claims);
 		out.push({
 			id,
 			row,
 			name: row.name,
 			want,
 			claimed,
+			given,
 			received: row.received,
-			taken: row.received || (want !== null && claimed >= want),
-			overClaimed: want !== null && claimed > want,
+			taken: row.received || (want !== null && claimed + given >= want),
+			overClaimed: want !== null && claimed + given > want,
 			removed: false,
 			mine: myClaims(claims, row)
 		});
@@ -216,6 +248,7 @@ export function giverView(
 			name: first?.record.snapshot?.name ?? '',
 			want: null,
 			claimed: claimedCount(claims),
+			given: givenCount(claims),
 			received: false,
 			taken: false,
 			overClaimed: false,
@@ -240,13 +273,14 @@ export function giverView(
  */
 export function claimLine(s) {
 	const live = s.mine.filter((m) => m.status === 'claimed');
-	if (s.overClaimed) return `More claimed than wanted (${s.claimed} of ${s.want})`;
+	const covered = s.claimed + s.given;
+	if (s.overClaimed) return `More claimed than wanted (${covered} of ${s.want})`;
 	if (live.length) {
 		const n = live.reduce((sum, m) => sum + m.count, 0);
 		return n > 1 ? `You’re getting ${n}` : 'You’re getting this';
 	}
 	if (s.taken) return 'Taken';
 	if (s.want === null) return s.claimed > 0 ? `Still open · ${s.claimed} so far` : '';
-	if (s.want > 1 && s.claimed > 0) return `${s.claimed} of ${s.want} claimed`;
+	if (s.want > 1 && covered > 0) return `${covered} of ${s.want} claimed`;
 	return '';
 }

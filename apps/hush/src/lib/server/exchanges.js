@@ -14,7 +14,7 @@
  */
 
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
-import { execute } from './reconcile/execute.js';
+import { ExecuteError, StepError, execute } from './reconcile/execute.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
 import {
 	claimsGrantWanted,
@@ -151,6 +151,10 @@ const run = (ctx, steps, exchangeId) => executePlan(ctx, exchangeId, steps);
  * Apply one Exchange's plan through the executor, re-checking each grant
  * by its kind (`step.grant`, GH #199) just before it is written:
  *
+ * A kind the executor doesn't know, an `exchange` grant on anything but
+ * this Exchange, or a `shared-list` grant of anything but `viewer` is a
+ * bug, refused as a `guard` failure, never quietly skipped.
+ *
  * - `exchange`: no premise; the plan's word stands.
  * - `shared-list`: `grantWanted`, over a fresh read of the Exchange, its
  *   roster and that list's rules. Reconciles aren't serialized: one that
@@ -158,9 +162,10 @@ const run = (ctx, steps, exchangeId) => executePlan(ctx, exchangeId, steps);
  *   after a later reconcile wrote the revokes off, and nothing would
  *   revoke again. The read is made once per list per run, so the window
  *   left is between that read and the run's last grant on the list.
- * - `claims`: `claimsGrantWanted`, over a fresh read of the Exchange and
- *   its roster (once per run), and then **again after the write**, on a
- *   read made after it. A giver who links W between the first read and
+ * - `claims`: `claimsGrantWanted`, over a fresh read of the Exchange, its
+ *   roster and W's rules (once per W per run; Claims follow W's sharing),
+ *   and then **again after the write**, on a read made after it, even when
+ *   a later step of the run failed. A giver who links W between the first read and
  *   the grant is W's giftee by then; if their own share call's reconcile
  *   read Claims(W) before the grant landed, it saw nothing to take away,
  *   but this second read (made after the grant, so after their roster
@@ -176,33 +181,93 @@ export async function executePlan(ctx, exchangeId, steps) {
 	if (steps.length === 0) return [];
 	/** @type {Map<string, Promise<import('./reconcile/snapshot.js').Snapshot>>} */
 	const fresh = new Map();
-	/** @type {Promise<import('./reconcile/snapshot.js').Snapshot> | null} */
-	let roster = null;
-	const done = await execute(ctx.gateway, steps, {
-		now: ctx.now,
-		async premise(step) {
-			switch (step.grant) {
-				case 'exchange':
-					return true;
-				case 'claims':
-					roster ??= readRoster(ctx, exchangeId);
-					return claimsGrantWanted(await roster, step.wishlistId, step.accountId);
-				case 'shared-list': {
-					let read = fresh.get(step.entityId);
-					if (!read) {
-						read = readPremise(ctx, exchangeId, step.entityId);
-						fresh.set(step.entityId, read);
-					}
-					return grantWanted(await read, step.entityId, step.accountId);
-				}
-				default:
-					// No kind, no grant: the executor refuses it as a guard
-					// anyway; never let it through on a missing premise.
-					return false;
-			}
+	/** Once per list per run. @param {string} listId */
+	const premiseFor = (listId) => {
+		let read = fresh.get(listId);
+		if (!read) {
+			read = readPremise(ctx, exchangeId, listId);
+			fresh.set(listId, read);
 		}
-	});
+		return read;
+	};
 
+	/** @type {import('./reconcile/execute.js').StepResult[]} */
+	let done;
+	/** @type {ExecuteError | null} */
+	let failure = null;
+	try {
+		done = await execute(ctx.gateway, steps, {
+			now: ctx.now,
+			async premise(step) {
+				switch (step.grant) {
+					case 'exchange':
+						// Only the Exchange List's own viewers keep the plan's word.
+						if (step.entityId !== exchangeId) {
+							throw new StepError(
+								'guard',
+								step,
+								`an 'exchange' grant on ${step.entityId}, not the Exchange`
+							);
+						}
+						return true;
+					case 'shared-list':
+						if (step.role !== 'viewer') {
+							throw new StepError(
+								'guard',
+								step,
+								`a 'shared-list' grant is viewer, got ${step.role}`
+							);
+						}
+						return grantWanted(
+							await premiseFor(step.entityId),
+							step.entityId,
+							step.accountId
+						);
+					case 'claims':
+						// W's own rules too: Claims follow W's sharing (in v1 a
+						// shared list is its Wishlist; lenses will name theirs).
+						return claimsGrantWanted(
+							await premiseFor(step.wishlistId),
+							step.wishlistId,
+							step.accountId
+						);
+					default:
+						// Never guessed: an unknown kind is a bug, not a skip.
+						throw new StepError(
+							'guard',
+							step,
+							`unknown grant kind ${/** @type {any} */ (step).grant}`
+						);
+				}
+			}
+		});
+	} catch (err) {
+		if (!(err instanceof ExecuteError)) throw err;
+		// A later step failed: the Claims grants that did land still get
+		// their second check before the failure goes up.
+		done = err.done;
+		failure = err;
+	}
+
+	const undone = await recheckClaimsGrants(ctx, exchangeId, done);
+	if (failure) throw failure;
+	return [...done, ...undone];
+}
+
+/**
+ * The second check on every Claims grant this run wrote: read the roster
+ * and W's rules again, after the write, and take back each grant whose
+ * premise no longer holds. If that read fails, every such grant is taken
+ * back anyway (the next reconcile re-grants what is still wanted), so a
+ * giftee is never left holding one. An undo that fails is logged loudly
+ * and the rest still run.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {import('./reconcile/execute.js').StepResult[]} done
+ * @returns {Promise<import('./reconcile/execute.js').StepResult[]>}
+ */
+async function recheckClaimsGrants(ctx, exchangeId, done) {
 	const granted = done.flatMap((d) =>
 		d.outcome === 'changed' &&
 		d.step.type === 'ensureRole' &&
@@ -210,16 +275,44 @@ export async function executePlan(ctx, exchangeId, steps) {
 			? [d.step]
 			: []
 	);
-	if (granted.length === 0) return done;
-	const after = await readRoster(ctx, exchangeId);
-	const undo = granted
-		.filter((st) => !claimsGrantWanted(after, st.wishlistId, st.accountId))
-		.map((st) => /** @type {import('./reconcile/steps.js').Step} */ ({
-			type: 'ensureAbsent',
-			entityId: st.entityId,
-			accountId: st.accountId
-		}));
-	return undo.length ? [...done, ...(await execute(ctx.gateway, undo))] : done;
+	if (granted.length === 0) return [];
+	/** @type {Map<string, import('./reconcile/snapshot.js').Snapshot | null>} */
+	const after = new Map();
+	for (const w of new Set(granted.map((st) => st.wishlistId))) {
+		after.set(
+			w,
+			await readPremise(ctx, exchangeId, w).catch((err) => {
+				console.error(
+					'hush: the check after a Claims grant could not read; taking the grants back',
+					{ wishlistId: w, error: String(err?.message ?? err) }
+				);
+				return null;
+			})
+		);
+	}
+	/** @type {import('./reconcile/execute.js').StepResult[]} */
+	const undone = [];
+	for (const st of granted) {
+		const read = after.get(st.wishlistId);
+		if (read && claimsGrantWanted(read, st.wishlistId, st.accountId)) continue;
+		try {
+			undone.push(
+				...(await execute(ctx.gateway, [
+					{ type: 'ensureAbsent', entityId: st.entityId, accountId: st.accountId }
+				]))
+			);
+		} catch (err) {
+			console.error(
+				'hush: ALERT a Claims grant that failed its check could not be taken back',
+				{
+					claimsId: st.entityId,
+					accountId: st.accountId,
+					error: String(/** @type {any} */ (err)?.message ?? err)
+				}
+			);
+		}
+	}
+	return undone;
 }
 
 /**

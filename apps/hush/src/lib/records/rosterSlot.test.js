@@ -1,6 +1,6 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
-import { formatRosterSlot, parseRosterSlot } from './rosterSlot.js';
+import { everBrought, formatRosterSlot, parseRosterSlot } from './rosterSlot.js';
 
 const ACCOUNT = 'a/AAAAAAAAAAAAAAAAAAAAA';
 const LIST = 'l/BBBBBBBBBBBBBBBBBBBBB';
@@ -13,7 +13,8 @@ const EMPTY = {
 	wishlistId: null,
 	lensId: null,
 	unshared: [],
-	revoked: false
+	revoked: false,
+	brought: []
 };
 
 describe('RosterSlot', () => {
@@ -66,5 +67,35 @@ describe('RosterSlot', () => {
 				.unshared
 		).toEqual([OLD]);
 		expect(parseRosterSlot('Revoked: no').revoked).toBe(false);
+	});
+
+	it('keeps every Brought: list, once each, and never drops it for a tombstone', () => {
+		const slot = {
+			...EMPTY,
+			accountId: ACCOUNT,
+			wishlistId: LIST,
+			brought: [OLD, LIST]
+		};
+		const text = formatRosterSlot(slot);
+		expect(text).toBe(
+			`Link: 1\nAccount: ${ACCOUNT}\nWishlist: ${LIST}\nBrought: ${OLD}\nBrought: ${LIST}`
+		);
+		expect(parseRosterSlot(text)).toEqual(slot);
+		expect(
+			parseRosterSlot(`Brought: ${OLD}\nBrought: ${OLD}\nBrought: junk`).brought
+		).toEqual([OLD]);
+	});
+
+	it('everBrought: what a line brings now, owes as a tombstone, or has ever brought', () => {
+		expect(
+			everBrought({
+				...EMPTY,
+				wishlistId: LIST,
+				lensId: OLDER,
+				unshared: [OLD],
+				brought: [OLD, 'l/QQQQQQQQQQQQQQQQQQQQQ']
+			})
+		).toEqual([LIST, OLDER, OLD, 'l/QQQQQQQQQQQQQQQQQQQQQ']);
+		expect(everBrought(EMPTY)).toEqual([]);
 	});
 });

@@ -320,6 +320,7 @@
 	{#key item.id}
 		<ClaimSheet
 			{item}
+			giftee={person?.name || 'them'}
 			onclaim={(input) => claim(item, input)}
 			onclose={() => (claiming = null)}
 		/>

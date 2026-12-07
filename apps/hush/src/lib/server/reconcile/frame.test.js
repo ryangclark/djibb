@@ -185,6 +185,18 @@ async function rosteredWorld(ring, { world, removed = [] } = {}) {
 		await w.plant('a/grandma', EXCHANGE, 'Sherman Holiday Exchange');
 	}
 	w.setRole(EXCHANGE, SERVICE_ACCOUNT_ID, 'viewer');
+	// Each list exists, owned by the one who brings it, with the service
+	// its admin (S5): shared, where a line with an account brings it. The
+	// kid's line has no account, so W3 is shared with nobody yet (S11).
+	for (const [owner, list] of [
+		['a/grandma', 'l/W1'],
+		['a/mom', 'l/W2'],
+		['a/mom', 'l/W3']
+	]) {
+		if (!w.entities.get(list)) await w.plant(owner, list, 'Wishlist');
+		w.setRole(list, SERVICE_ACCOUNT_ID, 'admin');
+	}
+	w.setRole('l/W2', 'a/dad', 'admin');
 	const live = BINDINGS.filter((b) => !removed.includes(b.slotId));
 	await w
 		.gateway('a/grandma')
@@ -222,13 +234,12 @@ const loadRostered = (world, ring) =>
 	loadSnapshot(world.gateway(SERVICE_ACCOUNT_ID), EXCHANGE, ids(ring));
 
 describe('visibleTo', () => {
-	it("gives a giver the Claims of every other participant's Wishlist, never their own, keyed by the list they browse", async () => {
+	it("gives a giver the Claims of every other participant's shared Wishlist, never their own, keyed by the list they browse", async () => {
 		const i = ids(ringA);
 		const s = await loadRostered(await rosteredWorld(ringA), ringA);
 		expect(visibleTo(s, 'a/grandma')).toEqual({
 			claims: {
-				'l/W2': { claimsId: await i.claims('l/W2'), wishlistId: 'l/W2' },
-				'l/W3': { claimsId: await i.claims('l/W3'), wishlistId: 'l/W3' }
+				'l/W2': { claimsId: await i.claims('l/W2'), wishlistId: 'l/W2' }
 			},
 			inbox: await i.inbox('a/grandma')
 		});
@@ -237,11 +248,19 @@ describe('visibleTo', () => {
 	it('leaves both of a couple out of the Claims of the Wishlist they both bring', async () => {
 		const s = await loadRostered(await rosteredWorld(ringA), ringA);
 		for (const who of ['a/mom', 'a/dad']) {
-			expect(Object.keys(visibleTo(s, who).claims).sort()).toEqual([
-				'l/W1',
-				'l/W3'
-			]);
+			expect(Object.keys(visibleTo(s, who).claims)).toEqual(['l/W1']);
 		}
+	});
+
+	it('hands out no Claims for a list that isn’t shared: the service not admin, or a linker who isn’t admin or owner', async () => {
+		const world = await rosteredWorld(ringA);
+		world.setRole('l/W2', SERVICE_ACCOUNT_ID, 'viewer');
+		world.setRole('l/W1', 'a/grandma', null);
+		world.setRole('l/W1', 'a/someone', 'owner');
+		world.setRole('l/W1', 'a/grandma', 'editor');
+		const s = await loadRostered(world, ringA);
+		expect(visibleTo(s, 'a/grandma').claims).toEqual({});
+		expect(visibleTo(s, 'a/mom').claims).toEqual({});
 	});
 
 	it('gives each caller only their own inbox', async () => {
@@ -263,24 +282,26 @@ describe('visibleTo', () => {
 		const world = await rosteredWorld(ringA, { removed: ['i/grandma'] });
 		const s = await loadRostered(world, ringA);
 		expect(visibleTo(s, 'a/grandma')).toEqual({ claims: {}, inbox: null });
-		expect(Object.keys(visibleTo(s, 'a/mom').claims)).toEqual(['l/W3']);
+		// W1 was grandma's: only her removed line brought it.
+		expect(visibleTo(s, 'a/mom').claims['l/W1']).toBeUndefined();
 	});
 
 	it('never hands out an id the service does not own', async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
 		const i = ids(ringA);
-		await world.plant('a/mallory', await i.claims('l/W2'));
-		await hush.createOwned(await i.claims('l/W3'), { name: 'Claims' });
+		await world.plant('a/mallory', await i.claims('l/W1'));
+		await hush.createOwned(await i.claims('l/W2'), { name: 'Claims' });
 		const s = await loadRostered(
 			await rosteredWorld(ringA, { world }),
 			ringA
 		);
 		expect(visibleTo(s, 'a/grandma')).toEqual({
 			claims: {
-				'l/W3': { claimsId: await i.claims('l/W3'), wishlistId: 'l/W3' }
+				'l/W2': { claimsId: await i.claims('l/W2'), wishlistId: 'l/W2' }
 			},
 			inbox: null
 		});
+		expect(visibleTo(s, 'a/mom').claims).toEqual({});
 	});
 });

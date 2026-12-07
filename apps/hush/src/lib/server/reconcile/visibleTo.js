@@ -10,6 +10,11 @@
  *   Claims for the list on screen.
  * - **The caller's own inbox** id, and nobody else's (ADR 0005).
  *
+ * Only while the list is shared: the service is `admin` there and a live
+ * line that brings it is by an account that is `admin` or `owner` there
+ * now (S5's rule). Claims rows copy the list's content, so they need the
+ * owner's say just as the list does.
+ *
  * Only the roster's lines on live slots count (ADR 0002 GH #112): a caller
  * whose slot was removed gets nothing, and so does a Wishlist only a
  * removed line brought. Only entities the service owns: an id is handed
@@ -19,7 +24,8 @@
  * now or as a tombstone) is never handed to them.
  */
 
-import { liveRows, sharedListOf } from './view.js';
+import { everBrought } from '$lib/records/rosterSlot.js';
+import { canShare, linkerMayShare, liveRows, sharedListOf } from './view.js';
 
 /**
  * @typedef {object} VisibleClaims
@@ -45,10 +51,10 @@ export function visibleTo(snapshot, caller) {
 		return { claims: {}, inbox: null };
 	}
 
-	/** Wishlists the caller is (or was, here) a giftee of. */
+	/** Lists the caller is (or was, here) a giftee of (GH #205). */
 	const own = new Set(
 		snapshot.rosterSlots.flatMap((r) =>
-			r.accountId === caller ? [r.wishlistId, ...r.unshared] : []
+			r.accountId === caller ? everBrought(r) : []
 		)
 	);
 
@@ -58,6 +64,19 @@ export function visibleTo(snapshot, caller) {
 			? d.id
 			: null;
 
+	/**
+	 * The owner's say (S5's live rule): Claims rows copy W's content, so a
+	 * list's Claims are handed out only while the list itself is shared.
+	 *
+	 * @param {string} list
+	 */
+	const shared = (list) =>
+		canShare(snapshot, list) &&
+		live.some(
+			(l) =>
+				sharedListOf(l) === list && linkerMayShare(snapshot, list, l.accountId)
+		);
+
 	/** @type {Record<string, VisibleClaims>} */
 	const out = {};
 	for (const r of live) {
@@ -65,6 +84,7 @@ export function visibleTo(snapshot, caller) {
 		if (!r.wishlistId || !list || own.has(r.wishlistId) || own.has(list)) {
 			continue;
 		}
+		if (!shared(list)) continue;
 		const id = owned(claims[r.wishlistId]);
 		if (id) out[list] = { claimsId: id, wishlistId: r.wishlistId };
 	}

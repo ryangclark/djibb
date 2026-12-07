@@ -13,15 +13,17 @@
 	 * something you already have.
 	 *
 	 * The note can't be changed later (a giver can't edit a claim's text),
-	 * so the sheet says so.
+	 * so the sheet says so, and says plainly who reads it: every giver on
+	 * this list's Claims, in any Exchange that brings it, never its giftee.
 	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState,
+	 *   giftee: string,
 	 *   onclaim: (claim: { count: number, note: string }) => Promise<string | null>,
 	 *   onclose: () => void
 	 * }}
 	 */
-	let { item, onclaim, onclose } = $props();
+	let { item, giftee, onclaim, onclose } = $props();
 
 	/** @type {Sheet | undefined} */
 	let sheet = $state();
@@ -29,7 +31,8 @@
 	// svelte-ignore state_referenced_locally
 	const start = item;
 	const want = start.want;
-	const remaining = want === null ? 99 : Math.max(1, want - start.claimed);
+	const covered = start.claimed + start.given;
+	const remaining = want === null ? 99 : Math.max(1, want - covered);
 	let count = $state(1);
 	let note = $state('');
 	/** @type {string | null} */
@@ -90,7 +93,7 @@
 			<div>
 				<p class="text-[13px] font-bold">How many you’re getting</p>
 				<p class="text-sm font-medium text-soft">
-					{item.claimed} of {want} claimed so far
+					{covered} of {want} claimed so far
 				</p>
 			</div>
 			<div class="flex items-center gap-1">
@@ -129,7 +132,8 @@
 			class="field"
 		></textarea>
 		<span class="text-xs font-medium text-soft">
-			The others giving here can read it. You can’t change it later.
+			Anyone else giving to {giftee}, here or in another exchange, can read
+			it. {giftee} can’t. You can’t change it later.
 		</span>
 	</label>
 	{#if links.length}

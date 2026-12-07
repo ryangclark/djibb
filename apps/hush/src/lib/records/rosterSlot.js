@@ -28,6 +28,12 @@
  *   by the next reconcile. Cleared once a reconcile reads the list clean.
  * - `Revoked:` on a line whose slot was removed from the Exchange List:
  *   everything it reached has been revoked, so it is planned no more.
+ * - `Brought:` (repeatable) every list this line has ever brought (S6). A
+ *   lasting record, never cleared, unlike `Unshared:`, which is a debt and
+ *   is written off. Its account is kept out of each such list's Claims for
+ *   the life of the Exchange, so one of a couple who stops sharing (or
+ *   relinks to another list) never becomes a giver on the list they
+ *   brought (GH #205).
  *
  * Trust rules (in this reader): the roster has no members, so only the
  * service can write it, and `loadSnapshot` reads it only from an entity the
@@ -46,6 +52,8 @@ import { readRecord, writeRecord } from './codec.js';
  * @property {string | null} lensId
  * @property {string[]} unshared Lists still owed a revoke, in order, once each.
  * @property {boolean} revoked A removed slot's revokes are done.
+ * @property {string[]} [brought] Every list this line has ever brought, in
+ *   order, once each. Never cleared. Read it through `everBrought`.
  */
 
 /** @type {Record<string, string>} */
@@ -55,7 +63,8 @@ const KEYS = {
 	wishlist: 'Wishlist',
 	lens: 'Lens',
 	unshared: 'Unshared',
-	revoked: 'Revoked'
+	revoked: 'Revoked',
+	brought: 'Brought'
 };
 
 /** @param {string} key */
@@ -77,20 +86,41 @@ export function parseRosterSlot(description) {
 	const first = {};
 	for (const f of fields) if (!(f.key in first)) first[f.key] = f.value;
 	const link = /^[1-9]\d{0,5}$/.test(first.Link ?? '') ? Number(first.Link) : 1;
+	/** @param {string} key */
+	const lists = (key) => [
+		...new Set(
+			fields
+				.filter((f) => f.key === key && LIST_RE.test(f.value))
+				.map((f) => f.value)
+		)
+	];
 	return {
 		link,
 		accountId: idOrNull(first.Account, ACCOUNT_RE),
 		wishlistId: idOrNull(first.Wishlist, LIST_RE),
 		lensId: idOrNull(first.Lens, LIST_RE),
-		unshared: [
-			...new Set(
-				fields
-					.filter((f) => f.key === 'Unshared' && LIST_RE.test(f.value))
-					.map((f) => f.value)
-			)
-		],
-		revoked: (first.Revoked ?? '').toLowerCase() === 'yes'
+		unshared: lists('Unshared'),
+		revoked: (first.Revoked ?? '').toLowerCase() === 'yes',
+		brought: lists('Brought')
 	};
+}
+
+/**
+ * Every list this line brings now, owes a revoke on, or has ever brought,
+ * once each: the lists its account is a giftee of, for as long as the
+ * Exchange lasts (GH #205).
+ *
+ * @param {RosterSlot} slot
+ * @returns {string[]}
+ */
+export function everBrought(slot) {
+	return [
+		...new Set(
+			[slot.wishlistId, slot.lensId, ...slot.unshared, ...(slot.brought ?? [])].filter(
+				(id) => typeof id === 'string'
+			)
+		)
+	];
 }
 
 /**
@@ -103,7 +133,8 @@ export function formatRosterSlot({
 	wishlistId,
 	lensId,
 	unshared = [],
-	revoked = false
+	revoked = false,
+	brought = []
 }) {
 	const fields = [{ key: 'Link', value: String(link) }];
 	if (accountId) fields.push({ key: 'Account', value: accountId });
@@ -111,5 +142,6 @@ export function formatRosterSlot({
 	if (lensId) fields.push({ key: 'Lens', value: lensId });
 	for (const id of new Set(unshared)) fields.push({ key: 'Unshared', value: id });
 	if (revoked) fields.push({ key: 'Revoked', value: 'yes' });
+	for (const id of new Set(brought)) fields.push({ key: 'Brought', value: id });
 	return writeRecord({ notes: '', fields }, recognise);
 }

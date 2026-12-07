@@ -28,7 +28,7 @@ import {
 } from './exchanges.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
 import { plan, planShare } from './reconcile/plan.js';
-import { execute } from './reconcile/execute.js';
+import { ExecuteError, execute } from './reconcile/execute.js';
 
 const ring = { current: 'A', keys: { A: 'test-key-A-0123456789abcdef' } };
 
@@ -1136,19 +1136,148 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
 		});
 
-		it('only shared-list grants get the shared-list premise: a Claims grant on an unshared list still goes through', async () => {
+		it('Claims follow W’s sharing: none while the list waits for the service, then givers once it is shared', async () => {
 			const { world, ctx } = await joinedThree();
-			// May links her list, but Hush isn't admin on it, so it isn't
-			// shared; Claims(W.may) is made and the others are checkers anyway.
 			world.setRole(W.may, SERVICE_ACCOUNT_ID, null);
 			expect(await share(ctx, MAY, W.may)).toMatchObject({
 				visible: false,
 				waitingFor: 'service'
 			});
 			const claimsMay = await claimsOf(W.may);
+			expect(world.entities.get(claimsMay)).toBeUndefined();
+			expect((await reconcileExchange(ctx, EX, ORG)).visible.claims[W.may]).toBeUndefined();
+
+			world.setRole(W.may, SERVICE_ACCOUNT_ID, 'admin');
+			await share(ctx, MAY, W.may);
 			expect(roleOnClaims(world, claimsMay, ORG)).toBe('checker');
 			expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
 			expect(roleOnClaims(world, claimsMay, MAY)).toBeNull();
+		});
+
+		it('an editor’s link gives nobody Claims(W); a linker demoted below admin loses them for the others at the next reconcile', async () => {
+			const { world, ctx } = await joinedThree();
+			// Joe owns W.joe2 (service admin there) and makes May an editor.
+			world.setRole(W.joe2, MAY, 'editor');
+			await share(ctx, MAY, W.joe2);
+			const claimsJoe2 = await claimsOf(W.joe2);
+			expect(world.entities.get(claimsJoe2)).toBeUndefined();
+
+			// Promoted to admin: shared, so Claims(W.joe2) and its givers.
+			world.setRole(W.joe2, MAY, 'admin');
+			await reconcileExchange(ctx, EX, ORG);
+			expect(roleOnClaims(world, claimsJoe2, ORG)).toBe('checker');
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBe('checker');
+
+			// Demoted again: viewer on the list and checker on its Claims go.
+			world.setRole(W.joe2, MAY, 'editor');
+			await reconcileExchange(ctx, EX, ORG);
+			expect(roleOnList(world, W.joe2, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe2, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBeNull();
+			expect((await reconcileExchange(ctx, EX, ORG)).visible.claims[W.joe2]).toBeUndefined();
+		});
+
+		it('one of a couple who stops sharing stays out of the Claims for good, even after the tombstone is gone (GH #205)', async () => {
+			const { world, ctx } = await sharedThree();
+			// Joe brings May's list too (they're a couple), then stops.
+			world.setRole(W.may, JOE, 'admin');
+			await share(ctx, JOE, W.may);
+			await share(ctx, JOE, null);
+			for (let i = 0; i < 3; i++) await reconcileExchange(ctx, EX, ORG);
+			const line = await lineOf(ctx, SLOT.joe);
+			expect(line?.unshared).toEqual([]);
+			expect(line?.brought).toEqual(expect.arrayContaining([W.joe, W.may]));
+			expect(roleOnClaims(world, await claimsOf(W.may), JOE)).toBeNull();
+			expect((await reconcileExchange(ctx, EX, JOE)).visible.claims[W.may]).toBeUndefined();
+		});
+
+		it('a Claims grant still gets its second check when a later step of the run fails, and the failure still goes up', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsMay = await claimsOf(W.may);
+			world.setRole(claimsMay, ORG, null);
+			const lineId = await ids(ring).rosterSlot(EX, SLOT.ryan);
+			const roster = world.entities.get(await ids(ring).roster(EX));
+			world.interleave(() => {
+				const line = /** @type {any} */ (roster?.elements.get(lineId));
+				line.description = line.description.replace(W.ryan, W.may);
+			});
+			const err = await executePlan(ctx, EX, [
+				{
+					type: 'ensureRole',
+					entityId: claimsMay,
+					accountId: ORG,
+					role: 'checker',
+					mode: 'exact',
+					grant: 'claims',
+					wishlistId: W.may
+				},
+				{ type: 'ensureArchived', entityId: 'l/NoSuchEntityAAAAAAAA', itemId: 'i/x' }
+			]).catch((e) => e);
+			expect(err).toBeInstanceOf(ExecuteError);
+			expect(err.failure.code).toBe('missing');
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+		});
+
+		it('if the second check can’t read, the grant is taken back anyway', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsMay = await claimsOf(W.may);
+			world.setRole(claimsMay, ORG, null);
+			let reads = 0;
+			const flaky = {
+				...ctx,
+				gateway: {
+					...ctx.gateway,
+					/** @param {string} id */
+					readEntity: (id) => {
+						// The Exchange's first read is the premise; its second
+						// is the check after the write: that one fails.
+						if (id === EX && ++reads === 2) {
+							return Promise.reject(new GatewayError('transport', 'down'));
+						}
+						return ctx.gateway.readEntity(id);
+					}
+				}
+			};
+			const errors = [];
+			const log = console.error;
+			console.error = (...args) => errors.push(args);
+			try {
+				await executePlan(flaky, EX, [
+					{
+						type: 'ensureRole',
+						entityId: claimsMay,
+						accountId: ORG,
+						role: 'checker',
+						mode: 'exact',
+						grant: 'claims',
+						wishlistId: W.may
+					}
+				]);
+			} finally {
+				console.error = log;
+			}
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			expect(errors.length).toBeGreaterThan(0);
+		});
+
+		it('refuses an unknown or mis-tagged grant kind as a guard, never as a quiet skip', async () => {
+			const { ctx } = await sharedThree();
+			const base = {
+				type: /** @type {const} */ ('ensureRole'),
+				accountId: MAY,
+				mode: /** @type {const} */ ('atLeast')
+			};
+			for (const step of [
+				{ ...base, entityId: EX, role: 'viewer', grant: 'mystery' },
+				{ ...base, entityId: W.ryan, role: 'viewer', grant: 'exchange' },
+				{ ...base, entityId: W.ryan, role: 'editor', grant: 'shared-list' }
+			]) {
+				const err = await executePlan(ctx, EX, [/** @type {any} */ (step)]).catch(
+					(e) => e
+				);
+				expect(err).toBeInstanceOf(ExecuteError);
+				expect(err.failure.code).toBe('guard');
+			}
 		});
 
 		it('stopping sharing takes checker on that W’s Claims back from everyone', async () => {

@@ -48,13 +48,17 @@
  * S6 (hidden claims, issue #134) adds Claims(W), for every Wishlist W a
  * live roster line brings (Hush ADR 0003 §The shape):
  *
+ * - Only while W is shared here, by S5's live rule (`claimsShared`): claim
+ *   rows copy W's content, so Claims(W) needs the owner's say as W does.
  * - `createOwned` Claims(W), with its Claims and Suggestions sections in
  *   the one `initList`, at derived ids, while the Exchange is open.
  * - `ensureRole` `checker` (`exact`, `grant: 'claims'`) for every live
  *   giver who isn't one of W's giftees (the accounts bound to the lines
- *   that bring W), whatever W's sharing state: linked is enough.
- * - `ensureAbsent` (any role) for each of W's giftees who holds one. A
- *   giftee never keeps a role on their own Claims, open or closed.
+ *   that bring W), nor anyone a line of this roster ever brought W with
+ *   (`Brought:`, GH #205).
+ * - `ensureAbsent` (any role) for each of those left out who holds one,
+ *   open or closed; and, once W stops being shared here (an editor's link,
+ *   a demoted linker), for this Exchange's givers.
  * - Revocation, owed by the roster exactly as for shared lists, and in the
  *   same debts: a tombstoned W's Claims owes every account the roster has
  *   bound, and a removed slot owes its account's `checker` on every Claims
@@ -73,7 +77,7 @@
  * - Closing: the service's own `admin` → `viewer`, unbinding, revoking.
  */
 
-import { formatRosterSlot } from '$lib/records/rosterSlot.js';
+import { everBrought, formatRosterSlot } from '$lib/records/rosterSlot.js';
 import {
 	canShare,
 	grantedByService,
@@ -247,20 +251,31 @@ function participants(s) {
 			map.set(list, by);
 		}
 	}
-	// Accounts any line of this roster, live or removed, has brought W with
-	// (now, or as a tombstone): never made a giver on Claims(W), erring
-	// toward privacy where "the giftee follows the participant" is unclear
-	// (one of a couple stopping sharing the list the other still brings).
+	// Accounts any line of this roster, live or removed, has ever brought W
+	// with (now, as a tombstone, or in its lasting `Brought:` set): never
+	// made a giver on Claims(W) while this Exchange lasts. So one of a
+	// couple who stops sharing the list the other still brings, or who
+	// relinks to another list, stays out of it (GH #205).
 	/** @type {Map<string, Set<string>>} */
 	const broughtBy = new Map();
 	for (const r of s.rosterSlots) {
 		if (!r.accountId) continue;
-		for (const w of [r.wishlistId, ...r.unshared]) {
+		for (const w of everBrought(r)) {
 			if (!w) continue;
 			const by = broughtBy.get(w) ?? new Set();
 			by.add(r.accountId);
 			broughtBy.set(w, by);
 		}
+	}
+	/** Master Wishlist → the shared lists live lines bring it as. */
+	/** @type {Map<string, Set<string>>} */
+	const sharedAs = new Map();
+	for (const r of rows) {
+		const list = sharedListOf(r);
+		if (!r.wishlistId || !list) continue;
+		const as = sharedAs.get(r.wishlistId) ?? new Set();
+		as.add(list);
+		sharedAs.set(r.wishlistId, as);
 	}
 	return {
 		givers,
@@ -268,6 +283,7 @@ function participants(s) {
 		lists: [...brought.keys()].sort(byId),
 		giftees,
 		broughtBy,
+		sharedAs,
 		wishlists: [...giftees.keys()].sort(byId)
 	};
 }
@@ -275,18 +291,36 @@ function participants(s) {
 /** @typedef {ReturnType<typeof participants>} Participants */
 
 /**
+ * Is W shared here, by S5's live rule? Some list a live line brings W as
+ * may be shared (`mayShare`: the service is `admin` there and its linker is
+ * `admin` or `owner` there now). Claims rows copy W's content (the item's
+ * name, link and price, and the givers' notes), so Claims(W) is a partial
+ * copy of W and needs the same owner's say.
+ *
+ * @param {Snapshot} s
+ * @param {Participants} p
+ * @param {string} wishlistId
+ */
+function claimsShared(s, p, wishlistId) {
+	return [...(p.sharedAs.get(wishlistId) ?? [])].some((list) =>
+		mayShare(s, p.brought, list)
+	);
+}
+
+/**
  * Who should hold `checker` on Claims(W), as this Exchange's roster says:
  * every live giver but W's giftees (and anyone a line of this roster has
- * ever brought W with), while a live line brings W; nobody otherwise.
- * Sorted.
+ * ever brought W with), while a live line brings W and W is shared here
+ * (`claimsShared`); nobody otherwise. Sorted.
  *
+ * @param {Snapshot} s
  * @param {Participants} p
  * @param {string} wishlistId
  * @returns {string[]}
  */
-function claimers(p, wishlistId) {
+function claimers(s, p, wishlistId) {
 	const giftees = p.giftees.get(wishlistId);
-	if (!giftees) return [];
+	if (!giftees || !claimsShared(s, p, wishlistId)) return [];
 	const ever = p.broughtBy.get(wishlistId) ?? new Set();
 	return p.givers.filter((g) => !giftees.has(g) && !ever.has(g));
 }
@@ -309,18 +343,20 @@ function keptOut(p, wishlistId) {
 
 /**
  * A grant's premise for Claims(W), as a fresh read says: the Exchange is
- * open, a live line still brings W, and `account` is a live giver who isn't
- * one of W's giftees. The executor asks this just before it grants, and
- * again just after (`executePlan`): a giver who links W in between is
- * W's giftee now, and must not keep the role.
+ * open, a live line still brings W and W is still shared here, and
+ * `account` is a live giver who isn't (and wasn't, here) one of W's
+ * giftees. The executor asks this just before it grants, and again just
+ * after (`executePlan`): a giver who links W in between is W's giftee now,
+ * and must not keep the role.
  *
- * @param {Snapshot} s Read just now; the Exchange and its roster are enough.
+ * @param {Snapshot} s Read just now, with `sharedLists` holding the rules
+ *   of the list W is shared as (in v1, W itself).
  * @param {string} wishlistId
  * @param {string} account
  */
 export function claimsGrantWanted(s, wishlistId, account) {
 	if (!isOpen(s)) return false;
-	return claimers(participants(s), wishlistId).includes(account);
+	return claimers(s, participants(s), wishlistId).includes(account);
 }
 
 /**
@@ -462,8 +498,11 @@ function sharing(s, open) {
 		const c = s.claims[w];
 		// Not read (a call that loads no Claims): plan nothing on it.
 		if (!c) continue;
+		const shared = claimsShared(s, p, w);
 		if (!c.entity) {
-			if (!open) continue;
+			// Made only once W is shared here: before that it would hold
+			// nothing anyone may read.
+			if (!open || !shared) continue;
 			claimCreates.push({
 				type: 'createOwned',
 				entityId: c.id,
@@ -480,8 +519,20 @@ function sharing(s, open) {
 			});
 		}
 		for (const a of keptOut(p, w)) takeOut(c, a);
+		const wanted = claimers(s, p, w);
+		// W no longer shared here (an editor's link, a demoted linker, the
+		// service no longer admin): this Exchange's givers give it back,
+		// as S5 takes `viewer` on the list back. Read live every reconcile.
+		// Only on a read that saw the list's rules: a list not read says
+		// nothing about its sharing, so nothing is taken back on it.
+		const readRules = [...(p.sharedAs.get(w) ?? [])].every(
+			(l) => l in s.sharedLists
+		);
+		if (!shared && readRules) {
+			for (const g of p.givers) if (!wanted.includes(g)) takeOut(c, g);
+		}
 		if (!open) continue;
-		for (const giver of claimers(p, w)) {
+		for (const giver of wanted) {
 			if (roleIn(c, giver) === 'checker') continue;
 			claimGrants.push({
 				type: 'ensureRole',
@@ -510,7 +561,7 @@ function sharing(s, open) {
 		const c = s.claims[w];
 		if (!c) return null;
 		if (!c.entity) return false;
-		const keep = new Set(claimers(p, w));
+		const keep = new Set(claimers(s, p, w));
 		let due = false;
 		for (const a of accounts) {
 			if (!keep.has(a) && takeOut(c, a)) due = true;
@@ -665,10 +716,15 @@ export function planShare(s, slotId, wishlistId) {
 		steps: writeLine(s, slotId, (line) => {
 			const old = sharedListOf(line);
 			const unshared = line.unshared.filter((id) => id !== wishlistId);
-			if (old && old !== wishlistId && !unshared.includes(old)) {
-				unshared.push(old);
+			// The list it leaves is remembered for good (`Brought:`, GH
+			// #205): the tombstone is a debt and gets written off, but this
+			// account stays out of that list's Claims.
+			const brought = [...(line.brought ?? [])];
+			if (old && old !== wishlistId) {
+				if (!unshared.includes(old)) unshared.push(old);
+				if (!brought.includes(old)) brought.push(old);
 			}
-			return { ...line, wishlistId, lensId: null, unshared };
+			return { ...line, wishlistId, lensId: null, unshared, brought };
 		})
 	};
 }
