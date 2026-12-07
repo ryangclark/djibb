@@ -36,6 +36,9 @@ export const LIMITS = /** @type {const} */ ({
 	reissue: { by: 'account', limit: 5, periodSeconds: 60 },
 	// Linking a list writes the roster and one role per participant.
 	share: { by: 'account', limit: 10, periodSeconds: 60 },
+	// Opting in or out of seeing a list's claims: a roster write, an owner
+	// proof and a few Claims roles (GH #204). Like `share`.
+	'see-claims': { by: 'account', limit: 10, periodSeconds: 60 },
 	preview: { by: 'address', limit: 30, periodSeconds: 60 }
 });
 

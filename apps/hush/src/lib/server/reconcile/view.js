@@ -214,6 +214,8 @@ export function grantedByService(s, listId, accountId) {
  * @property {{ slotId: string, joined: boolean }[] | null} slots Each live
  *   slot's join status, sorted by slot id; for Organizers only. Never says
  *   *who* joined (an account id), only whether someone did.
+ * @property {string[]} seesClaims The lists whose claims the caller opted
+ *   in to see here (`Sees claims:` on their own line, GH #204).
  */
 
 /**
@@ -240,6 +242,9 @@ export function exchangeView(s, caller) {
 			? [...liveSlots(s)]
 					.sort()
 					.map((slotId) => ({ slotId, joined: bound.has(slotId) }))
-			: null
+			: null,
+		seesClaims: mine
+			? [...(s.rosterSlots.find((r) => r.slotId === mine.slotId)?.seesClaims ?? [])]
+			: []
 	};
 }

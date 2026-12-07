@@ -13,7 +13,8 @@ server/
                       also join-link secrets (never stored)
   joinCode.js         join codes: format, parse, constant-time check (S4)
   exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me",
-                      share (bring a shared list, S5)
+                      share (bring a shared list, S5), see-claims (a keeper's
+                      opt-in, GH #204)
   respond.js          JSON route shape: body parsing, Refusal → status, no request logging
   rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
@@ -80,8 +81,14 @@ enforcing place is named; the rest is on the reviewer.
       roster read both before and after it lands (`claimsGrantWanted` in
       `executePlan`), so a giver who links W mid-run is taken straight
       back out. `visibleTo` never hands a giftee their own Claims id, and
-      hands out ids only for live lines. Known gap: Claims(W) is shared
-      across Exchanges, which this roster can't see (GH #204).
+      hands out ids only for live lines, under the same rule as the
+      planner (`claimsAudience`). Keepers (GH #204): no Exchange grants
+      anything on Claims(W) to an `owner` or `admin` of W (read live from
+      W's rules) unless they opted in here (`Sees claims:`, through
+      `/api/exchange/see-claims`, with a fresh owner proof by their own
+      token); never for anyone who brought W. An unreadable W, or one
+      filed under a Workspace, grants nothing. Known gap: editor-only
+      giftees across Exchanges (GH #196).
 - [ ] **4. File a hidden entity under a Workspace.** Enforced:
       `initListMutation` always sends `workspaceId: null`, and
       `assertAllowedMutation` refuses anything else.

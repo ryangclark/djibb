@@ -21,8 +21,13 @@
 //      no "Taken", no note, no Claim button, the scarf still wanted.
 //   7. Joe renaming (or archiving) May's claim with a raw push is refused by
 //      djibb (`auth`: a checker can't edit text), and the row is unchanged.
+//   8. GH #204: May, a co-admin of Joe's Wishlist, brings it here. Joe (its
+//      owner, and a giver here) is kept out of its Claims and sees no claims
+//      on May's card, only a note. Ryan claims an item; Joe taps "See what's
+//      claimed", confirms, and sees it Taken; then stops. May, who brought
+//      it, is refused (`giftee`).
 import { test, expect } from '@playwright/test';
-import { newAccount, djibbPull, djibbPush, closeAccounts } from '../lib/accounts.mjs';
+import { newAccount, djibbPull, djibbPush, djibbSetRole, closeAccounts } from '../lib/accounts.mjs';
 import { hushClaims } from '../lib/hushRoster.mjs';
 import { stack } from '../lib/stack.mjs';
 
@@ -260,4 +265,104 @@ test('Joe’s rename (or archive) of May’s claim is refused by djibb', async (
     const [row] = (await djibbPull(b.hush.token, claimsId)).items;
     expect(row).toMatchObject({ id: claimId, name: itemId });
     expect(row.description).toContain(NOTE);
+});
+
+// GH #204: owners and admins of a list are kept out of its claims unless
+// they opt in. Joe owns a Wishlist; May, his co-admin, brings it here as
+// hers (a parent and a child, reversed). Joe gives here too.
+const KITE = 'A red kite';
+let joesList = '';
+let joesClaims = '';
+
+/** Open Aunt May's card (which shows Joe's list), as `account`. */
+async function openMaysCard(account) {
+    const page = account.page;
+    await page.goto(`${stack().urls.hush}${exchangePath()}`);
+    await page.getByRole('link', { name: 'See Aunt May’s list' }).click();
+    await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+    await expect(page.getByRole('heading', { name: 'Aunt May' })).toBeVisible();
+}
+
+test('May, a co-admin of Joe’s list, brings it here; Joe (its owner, a giver here) is kept out of its Claims', async () => {
+    const page = c.page;
+    await page.goto(`${stack().urls.hush}/my-list`);
+    await page.getByRole('button', { name: 'Add an item' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Add an item' });
+    await sheet.getByLabel('Name', { exact: true }).fill(KITE);
+    await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'My List' }).getByText(KITE)).toBeVisible();
+    joesList = await page.evaluate(acct => localStorage.getItem(`hush:wishlist:${acct}`), c.hush.accountId);
+    await expect
+        .poll(async () => (await djibbPull(c.hush.token, joesList)).items.map(i => i.name), { timeout: 30_000 })
+        .toContain(KITE);
+
+    // Joe makes May an admin of his list, and Hush its admin, as owner.
+    await djibbSetRole(c.hush, joesList, b.hush.accountId, 'admin');
+    await djibbSetRole(c.hush, joesList, 'a/hush', 'admin');
+    const res = await b.page.request.post(`${stack().urls.hush}/api/exchange/share`, {
+        headers: { Authorization: `Bearer ${b.hush.token}` },
+        data: { exchangeId, wishlistId: joesList },
+    });
+    expect(res.status()).toBe(200);
+    expect(await res.json()).toMatchObject({ listId: joesList, visible: true });
+
+    const claims = await hushClaims(joesList);
+    joesClaims = claims.id;
+    expect(claims.members).toEqual({ 'a/hush': 'owner', [org.hush.accountId]: 'checker' });
+    expect((await reconcileAs(c)).visible.claims[joesList]).toBeUndefined();
+});
+
+test('Ryan claims the kite on May’s card', async () => {
+    const page = org.page;
+    await openMaysCard(org);
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(KITE)).toBeVisible({ timeout: 30_000 });
+    await page.getByRole('button', { name: `Claim ${KITE}` }).click();
+    const sheet = page.getByRole('dialog', { name: 'Claim it' });
+    await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: `Claimed “${KITE}”.` })).toBeVisible();
+    await expect
+        .poll(async () => (await hushClaims(joesList)).items.length, { timeout: 30_000 })
+        .toBe(1);
+});
+
+test('Joe sees no claims on his own list by default, opts in, then sees it Taken; then stops', async () => {
+    const page = c.page;
+    await openMaysCard(c);
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(KITE)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('This is a list you look after.', { exact: false })).toBeVisible();
+    await expect(page.getByText(/Taken/)).toHaveCount(0);
+    expect(await djibbPull(c.hush.token, joesClaims)).toEqual({ root: undefined, items: [] });
+    await page.screenshot({ path: test.info().outputPath('joe-keeper-note.png') });
+
+    await page.getByRole('button', { name: 'See what’s claimed' }).click();
+    const confirm = page.getByRole('dialog', { name: 'See what’s claimed?' });
+    const answered = page.waitForResponse(
+        r => r.url() === `${stack().urls.hush}/api/exchange/see-claims` && r.request().method() === 'POST',
+    );
+    await confirm.getByRole('button', { name: 'Yes, show me' }).click();
+    const res = await answered;
+    expect(res.status()).toBe(200);
+    expect(await res.json()).toEqual({ exchangeId, wishlistId: joesList, seesClaims: true });
+    await expect(page.getByRole('button', { name: 'Taken (1)' })).toBeVisible({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Taken (1)' }).click();
+    await expect(page.getByRole('list', { name: 'Taken' }).getByText('Taken', { exact: true })).toBeVisible();
+    expect((await hushClaims(joesList)).members[c.hush.accountId]).toBe('checker');
+    await page.screenshot({ path: test.info().outputPath('joe-sees-taken-after-opt-in.png') });
+
+    // Stop: the role goes, and the reconcile no longer names the Claims.
+    await page.getByRole('button', { name: 'Stop seeing claims' }).click();
+    await expect(page.getByText('This is a list you look after.', { exact: false })).toBeVisible();
+    expect((await hushClaims(joesList)).members[c.hush.accountId]).toBeUndefined();
+    expect((await reconcileAs(c)).visible.claims[joesList]).toBeUndefined();
+});
+
+test('May, who brought the list, can never opt in, though she admins it', async () => {
+    const res = await b.page.request.post(`${stack().urls.hush}/api/exchange/see-claims`, {
+        headers: { Authorization: `Bearer ${b.hush.token}` },
+        data: { exchangeId, wishlistId: joesList, on: true },
+    });
+    expect(res.status()).toBe(403);
+    expect(await res.json()).toEqual({ error: 'giftee' });
+    expect((await hushClaims(joesList)).members[b.hush.accountId]).toBeUndefined();
+    expect(await djibbPull(b.hush.token, joesClaims)).toEqual({ root: undefined, items: [] });
 });

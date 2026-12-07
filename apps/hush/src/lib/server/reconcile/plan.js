@@ -277,6 +277,15 @@ function participants(s) {
 		as.add(list);
 		sharedAs.set(r.wishlistId, as);
 	}
+	/** Live account → the lists whose Claims it opted in to see (GH #204). */
+	/** @type {Map<string, Set<string>>} */
+	const seesClaims = new Map();
+	for (const r of rows) {
+		if (!r.accountId || !r.seesClaims?.length) continue;
+		const sees = seesClaims.get(r.accountId) ?? new Set();
+		for (const w of r.seesClaims) sees.add(w);
+		seesClaims.set(r.accountId, sees);
+	}
 	return {
 		givers,
 		brought,
@@ -284,8 +293,30 @@ function participants(s) {
 		giftees,
 		broughtBy,
 		sharedAs,
+		seesClaims,
 		wishlists: [...giftees.keys()].sort(byId)
 	};
+}
+
+/**
+ * The accounts holding `owner` or `admin` on W now, as the snapshot read
+ * W's rules (never the service itself). Kept out of Claims(W) unless they
+ * opt in (GH #204): a list's keeper is usually its giftee, or close to
+ * them. In v1 the shared list is W itself, so its rules are W's.
+ *
+ * @param {Snapshot} s
+ * @param {string} wishlistId
+ * @returns {Set<string>}
+ */
+export function keepersOf(s, wishlistId) {
+	const rules = s.sharedLists[wishlistId]?.rules;
+	return new Set(
+		Object.entries(rules?.authorized_accounts ?? {}).flatMap(([a, r]) =>
+			a !== s.serviceAccountId && (r.role === 'owner' || r.role === 'admin')
+				? [a]
+				: []
+		)
+	);
 }
 
 /** @typedef {ReturnType<typeof participants>} Participants */
@@ -302,6 +333,10 @@ function participants(s) {
  * @param {string} wishlistId
  */
 function claimsShared(s, p, wishlistId) {
+	// A W filed under a Workspace fails closed: Workspace members hold
+	// roles on it (djibb's resolver: explicit, then Workspace membership)
+	// that the service can't read, so it can't tell who keeps W (GH #204).
+	if (s.sharedLists[wishlistId]?.workspaceId) return false;
 	return [...(p.sharedAs.get(wishlistId) ?? [])].some((list) =>
 		mayShare(s, p.brought, list)
 	);
@@ -322,21 +357,50 @@ function claimers(s, p, wishlistId) {
 	const giftees = p.giftees.get(wishlistId);
 	if (!giftees || !claimsShared(s, p, wishlistId)) return [];
 	const ever = p.broughtBy.get(wishlistId) ?? new Set();
-	return p.givers.filter((g) => !giftees.has(g) && !ever.has(g));
+	const keepers = keepersOf(s, wishlistId);
+	return p.givers.filter(
+		(g) =>
+			!giftees.has(g) &&
+			!ever.has(g) &&
+			(!keepers.has(g) || optedIn(p, g, wishlistId))
+	);
 }
 
 /**
- * Accounts that must hold no role on Claims(W): its giftees, and anyone
- * this roster has brought W with. Sorted.
+ * Has `account` asked, on its live line here, to see W's claims?
  *
+ * @param {Participants} p
+ * @param {string} account
+ * @param {string} wishlistId
+ */
+function optedIn(p, account, wishlistId) {
+	return p.seesClaims.get(account)?.has(wishlistId) ?? false;
+}
+
+/**
+ * Accounts that must hold no role on Claims(W): its giftees, anyone this
+ * roster has brought W with, and every owner or admin of W who is a giver
+ * here and hasn't opted in here (GH #204). Sorted.
+ *
+ * A keeper who isn't in this Exchange is left to the Exchanges they are
+ * in: each one grants them only with their opt-in there, and takes the
+ * role back without it. (A keeper who opted in to W in one Exchange but
+ * not in another they also give in is granted by the first and taken out
+ * by the second: the cross-Exchange limit, GH #196.)
+ *
+ * @param {Snapshot} s
  * @param {Participants} p
  * @param {string} wishlistId
  */
-function keptOut(p, wishlistId) {
+function keptOut(s, p, wishlistId) {
+	const ever = p.broughtBy.get(wishlistId) ?? new Set();
 	return [
 		...new Set([
 			...(p.giftees.get(wishlistId) ?? []),
-			...(p.broughtBy.get(wishlistId) ?? [])
+			...ever,
+			...[...keepersOf(s, wishlistId)].filter(
+				(k) => p.givers.includes(k) && !optedIn(p, k, wishlistId)
+			)
 		])
 	].sort(byId);
 }
@@ -356,7 +420,18 @@ function keptOut(p, wishlistId) {
  */
 export function claimsGrantWanted(s, wishlistId, account) {
 	if (!isOpen(s)) return false;
-	return claimers(s, participants(s), wishlistId).includes(account);
+	return claimsAudience(s, wishlistId).includes(account);
+}
+
+/**
+ * Who this Exchange wants on Claims(W) (`claimers`), for `visibleTo`, so
+ * the ids handed out and the roles granted follow one rule.
+ *
+ * @param {Snapshot} s
+ * @param {string} wishlistId
+ */
+export function claimsAudience(s, wishlistId) {
+	return claimers(s, participants(s), wishlistId);
 }
 
 /**
@@ -518,7 +593,7 @@ function sharing(s, open) {
 				}
 			});
 		}
-		for (const a of keptOut(p, w)) takeOut(c, a);
+		for (const a of keptOut(s, p, w)) takeOut(c, a);
 		const wanted = claimers(s, p, w);
 		// W no longer shared here (an editor's link, a demoted linker, the
 		// service no longer admin): this Exchange's givers give it back,
@@ -725,6 +800,31 @@ export function planShare(s, slotId, wishlistId) {
 				if (!brought.includes(old)) brought.push(old);
 			}
 			return { ...line, wishlistId, lensId: null, unshared, brought };
+		})
+	};
+}
+
+/**
+ * Record (or clear) a keeper's opt-in to see W's claims on their own
+ * roster line (`Sees claims:`, GH #204). The caller has already been
+ * checked: not one of W's bringers, and (to turn it on) `owner` or `admin`
+ * of W by their own token. Turning it off is allowed on a closed Exchange;
+ * turning it on is not.
+ *
+ * @param {Snapshot} s
+ * @param {string} slotId The caller's own slot.
+ * @param {string} wishlistId
+ * @param {boolean} on
+ * @returns {Planned}
+ */
+export function planSeeClaims(s, slotId, wishlistId, on) {
+	if (!isExchange(s) || (on && !isOpen(s))) return { ok: false, reason: 'closed' };
+	if (!liveSlots(s).has(slotId)) return { ok: false, reason: 'gone' };
+	return {
+		ok: true,
+		steps: writeLine(s, slotId, (line) => {
+			const sees = (line.seesClaims ?? []).filter((w) => w !== wishlistId);
+			return { ...line, seesClaims: on ? [...sees, wishlistId] : sees };
 		})
 	};
 }

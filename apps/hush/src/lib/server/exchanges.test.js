@@ -24,6 +24,7 @@ import {
 	previewJoin,
 	reconcileExchange,
 	redeemJoin,
+	seeClaims,
 	shareList
 } from './exchanges.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
@@ -1166,7 +1167,8 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			world.setRole(W.joe2, MAY, 'admin');
 			await reconcileExchange(ctx, EX, ORG);
 			expect(roleOnClaims(world, claimsJoe2, ORG)).toBe('checker');
-			expect(roleOnClaims(world, claimsJoe2, JOE)).toBe('checker');
+			// Joe owns W.joe2: its keeper stays out unless he opts in (GH #204).
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBeNull();
 
 			// Demoted again: viewer on the list and checker on its Claims go.
 			world.setRole(W.joe2, MAY, 'editor');
@@ -1258,6 +1260,119 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			}
 			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
 			expect(errors.length).toBeGreaterThan(0);
+		});
+
+		describe('owners and admins of W (GH #204)', () => {
+			/**
+			 * The opt-in call as the route makes it: the caller's own token
+			 * proves their role on W, once.
+			 *
+			 * @param {import('./exchanges.js').ServiceContext} ctx
+			 * @param {string} caller
+			 * @param {string} wishlistId
+			 * @param {boolean} on
+			 */
+			function see(ctx, caller, wishlistId, on) {
+				/** @type {string[]} */
+				const proved = [];
+				const call = seeClaims(ctx, EX, caller, {
+					wishlistId,
+					on,
+					proveList: (id) => {
+						proved.push(id);
+						return ctx.gateway.callerView(TOKEN_OF[caller], caller, id);
+					}
+				});
+				return Object.assign(call, { proved });
+			}
+
+			/** May shares her list; Ryan co-admins it (a parent, say). */
+			async function parentOfMay() {
+				const { world, ctx } = await joinedThree();
+				world.setRole(W.may, ORG, 'admin');
+				await share(ctx, MAY, W.may);
+				return { world, ctx, claimsMay: await claimsOf(W.may) };
+			}
+
+			it('keeps an admin of W who gives here out of Claims(W) by default, and doesn’t hand them its id', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				const view = await reconcileExchange(ctx, EX, ORG);
+				expect(view.visible.claims[W.may]).toBeUndefined();
+				expect(view.seesClaims).toEqual([]);
+			});
+
+			it('opting in records it on their line, proves their role with their own token, and grants checker', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				const call = see(ctx, ORG, W.may, true);
+				expect(await call).toEqual({ exchangeId: EX, wishlistId: W.may, seesClaims: true });
+				expect(call.proved).toEqual([W.may]);
+				expect((await lineOf(ctx, SLOT.ryan))?.seesClaims).toEqual([W.may]);
+				expect(roleOnClaims(world, claimsMay, ORG)).toBe('checker');
+				const view = await reconcileExchange(ctx, EX, ORG);
+				expect(view.visible.claims[W.may]?.claimsId).toBe(claimsMay);
+				expect(view.seesClaims).toEqual([W.may]);
+			});
+
+			it('opting out takes the role back', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				await see(ctx, ORG, W.may, true);
+				const off = see(ctx, ORG, W.may, false);
+				expect(await off).toEqual({ exchangeId: EX, wishlistId: W.may, seesClaims: false });
+				// Turning it off proves nothing: there's nothing to prove.
+				expect(off.proved).toEqual([]);
+				expect((await lineOf(ctx, SLOT.ryan))?.seesClaims).toEqual([]);
+				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			});
+
+			it('refuses the person who brought W, even as its owner, and anyone who brought it before', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				const call = see(ctx, MAY, W.may, true);
+				expect((await refused(call)).reason).toBe('giftee');
+				expect(call.proved).toEqual([]);
+				expect(roleOnClaims(world, claimsMay, MAY)).toBeNull();
+
+				// Joe co-brings May's list, then stops: still refused.
+				world.setRole(W.may, JOE, 'admin');
+				await share(ctx, JOE, W.may);
+				await share(ctx, JOE, null);
+				expect((await refused(see(ctx, JOE, W.may, true))).reason).toBe('giftee');
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('refuses someone who doesn’t keep W (an ordinary giver), a W nobody brings here, a closed Exchange, and an outsider', async () => {
+				const { world, ctx } = await parentOfMay();
+				expect((await refused(see(ctx, JOE, W.may, true))).reason).toBe('not-keeper');
+				expect((await refused(see(ctx, ORG, W.joe2, true))).reason).toBe('not-linked');
+				expect((await refused(see(ctx, OUTSIDER, W.may, true))).reason).toBe('not-member');
+				world.setRole(EX, SERVICE_ACCOUNT_ID, 'viewer');
+				expect((await refused(see(ctx, ORG, W.may, true))).reason).toBe('closed');
+			});
+
+			it('a giver promoted to admin on W loses checker at the next reconcile', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				world.setRole(W.may, JOE, 'admin');
+				await reconcileExchange(ctx, EX, ORG);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				expect((await reconcileExchange(ctx, EX, JOE)).visible.claims[W.may]).toBeUndefined();
+			});
+
+			it('a W the service can no longer read grants nothing, and this Exchange’s givers give theirs back', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				world.setRole(W.may, SERVICE_ACCOUNT_ID, null);
+				await reconcileExchange(ctx, EX, ORG);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			});
+
+			it('a W filed under a Workspace fails closed', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
+				await reconcileExchange(ctx, EX, ORG);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
 		});
 
 		it('refuses an unknown or mis-tagged grant kind as a guard, never as a quiet skip', async () => {

@@ -34,6 +34,11 @@
  *   the life of the Exchange, so one of a couple who stops sharing (or
  *   relinks to another list) never becomes a giver on the list they
  *   brought (GH #205).
+ * - `Sees claims:` (repeatable) a list whose Claims this line's account
+ *   asked to see (GH #204). Owners and admins of a list are kept out of its
+ *   Claims unless they opt in here, per Exchange and per list (a parent
+ *   helping choose for a child's list). Never honoured for anyone who
+ *   brought that list (`everBrought`).
  *
  * Trust rules (in this reader): the roster has no members, so only the
  * service can write it, and `loadSnapshot` reads it only from an entity the
@@ -54,6 +59,8 @@ import { readRecord, writeRecord } from './codec.js';
  * @property {boolean} revoked A removed slot's revokes are done.
  * @property {string[]} [brought] Every list this line has ever brought, in
  *   order, once each. Never cleared. Read it through `everBrought`.
+ * @property {string[]} [seesClaims] Lists whose Claims this account opted
+ *   in to see, in order, once each.
  */
 
 /** @type {Record<string, string>} */
@@ -64,11 +71,12 @@ const KEYS = {
 	lens: 'Lens',
 	unshared: 'Unshared',
 	revoked: 'Revoked',
-	brought: 'Brought'
+	brought: 'Brought',
+	'sees claims': 'Sees claims'
 };
 
 /** @param {string} key */
-const recognise = (key) => KEYS[key.toLowerCase()] ?? null;
+const recognise = (key) => KEYS[key.toLowerCase().replace(/\s+/g, ' ')] ?? null;
 
 const ACCOUNT_RE = /^a\/[A-Za-z0-9_-]{1,64}$/;
 const LIST_RE = /^l\/[A-Za-z0-9_-]{1,64}$/;
@@ -101,7 +109,8 @@ export function parseRosterSlot(description) {
 		lensId: idOrNull(first.Lens, LIST_RE),
 		unshared: lists('Unshared'),
 		revoked: (first.Revoked ?? '').toLowerCase() === 'yes',
-		brought: lists('Brought')
+		brought: lists('Brought'),
+		seesClaims: lists('Sees claims')
 	};
 }
 
@@ -134,7 +143,8 @@ export function formatRosterSlot({
 	lensId,
 	unshared = [],
 	revoked = false,
-	brought = []
+	brought = [],
+	seesClaims = []
 }) {
 	const fields = [{ key: 'Link', value: String(link) }];
 	if (accountId) fields.push({ key: 'Account', value: accountId });
@@ -143,5 +153,8 @@ export function formatRosterSlot({
 	for (const id of new Set(unshared)) fields.push({ key: 'Unshared', value: id });
 	if (revoked) fields.push({ key: 'Revoked', value: 'yes' });
 	for (const id of new Set(brought)) fields.push({ key: 'Brought', value: id });
+	for (const id of new Set(seesClaims)) {
+		fields.push({ key: 'Sees claims', value: id });
+	}
 	return writeRecord({ notes: '', fields }, recognise);
 }

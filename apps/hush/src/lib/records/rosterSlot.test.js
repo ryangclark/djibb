@@ -14,7 +14,8 @@ const EMPTY = {
 	lensId: null,
 	unshared: [],
 	revoked: false,
-	brought: []
+	brought: [],
+	seesClaims: []
 };
 
 describe('RosterSlot', () => {
@@ -83,6 +84,18 @@ describe('RosterSlot', () => {
 		expect(parseRosterSlot(text)).toEqual(slot);
 		expect(
 			parseRosterSlot(`Brought: ${OLD}\nBrought: ${OLD}\nBrought: junk`).brought
+		).toEqual([OLD]);
+	});
+
+	it('keeps every Sees claims: opt-in, once each, after the rest', () => {
+		const slot = { ...EMPTY, accountId: ACCOUNT, seesClaims: [LIST, OLD] };
+		const text = formatRosterSlot(slot);
+		expect(text).toBe(
+			`Link: 1\nAccount: ${ACCOUNT}\nSees claims: ${LIST}\nSees claims: ${OLD}`
+		);
+		expect(parseRosterSlot(text)).toEqual(slot);
+		expect(
+			parseRosterSlot(`sees  claims: ${OLD}\nSees claims: ${OLD}\nSees claims: x`).seesClaims
 		).toEqual([OLD]);
 	});
 

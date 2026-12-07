@@ -58,7 +58,10 @@ import { parseRosterSlot } from '$lib/records/rosterSlot.js';
  * who linked it may share it (`admin` or `owner`); and its role log, so a
  * revoke takes back only a `viewer` the service granted.
  *
- * @typedef {{ rules: import('../djibb/gateway.js').AuthorizationRules, roleLog: RoleEvent[] }} SharedList
+ * Its `workspaceId` too: a list filed under a Workspace has keepers the
+ * service can't see, so its Claims fail closed (GH #204).
+ *
+ * @typedef {{ rules: import('../djibb/gateway.js').AuthorizationRules, roleLog: RoleEvent[], workspaceId?: string | null }} SharedList
  */
 
 /**
@@ -308,7 +311,11 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 			const audit = admin
 				? ((await gateway.readAudit(id).catch(unreadable)) ?? [])
 				: [];
-			sharedLists[id] = { rules: entity.rules, roleLog: roleLogOf(audit) };
+			sharedLists[id] = {
+				rules: entity.rules,
+				roleLog: roleLogOf(audit),
+				workspaceId: entity.workspaceId ?? null
+			};
 		}
 	}
 

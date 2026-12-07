@@ -49,6 +49,9 @@ export { SERVICE_ACCOUNT_ID } from '../../serviceAccount.js';
  * @property {string} name
  * @property {string} description
  * @property {AuthorizationRules} rules
+ * @property {string | null} [workspaceId] The Workspace it is filed under:
+ *   its members hold roles on it that aren't in `rules` (djibb resolves
+ *   explicit, then Workspace membership, then the floor).
  * @property {string[]} childIds
  * @property {GroupRow[]} groups
  * @property {ItemRow[]} items
@@ -404,6 +407,8 @@ export function snapshotFromPuts(id, puts) {
 		name: entity.name,
 		description: entity.description ?? '',
 		rules: entity.authorization_rules,
+		workspaceId:
+			typeof entity.workspace_id === 'string' ? entity.workspace_id : null,
 		childIds: entity.child_element_refs ?? [],
 		groups,
 		items

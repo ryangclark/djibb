@@ -15,7 +15,10 @@
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { localStore, tokenStore } from '$lib/auth/browser.js';
 	import { hushService } from '$lib/service/browser.js';
-	import { personOf } from '$lib/exchange/exchange.js';
+	import { personOf, refusalMessage } from '$lib/exchange/exchange.js';
+	import Button from '$lib/components/ui/Button.svelte';
+	import Note from '$lib/components/ui/Note.svelte';
+	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { wishlistRows } from '$lib/wishlist/items.js';
 	import { giverView } from '$lib/claims/giverView.js';
 	import {
@@ -171,6 +174,50 @@
 	const claimable = (s) =>
 		canClaim && !s.mine.some((m) => m.status === 'claimed');
 
+	// Owners and admins of a list are kept out of its claims unless they ask
+	// (GH #204): a parent helping choose for a child's list, say. Never on
+	// your own card: what's claimed for you stays hidden from you.
+	const myRole = $derived(
+		list && theirListId && accountId
+			? (/** @type {any} */ (list.data[theirListId])?.authorization_rules
+					?.authorized_accounts?.[accountId]?.role ?? null)
+			: null
+	);
+	const keeper = $derived(myRole === 'owner' || myRole === 'admin');
+	const ownCard = $derived(view?.mySlotId === slotId);
+	const seesClaims = $derived(
+		Boolean(theirListId && view?.seesClaims?.includes(theirListId))
+	);
+	const offerClaims = $derived(
+		Boolean(view) && keeper && !ownCard && !seesClaims && !visibleClaims
+	);
+
+	let confirmingSee = $state(false);
+	let seeBusy = $state(false);
+	/** @type {string | null} */
+	let seeError = $state(null);
+
+	/** @param {boolean} on */
+	async function setSeesClaims(on) {
+		if (!theirListId) return;
+		seeBusy = true;
+		seeError = null;
+		try {
+			await hushService.seeClaims(exchangeId, theirListId, on);
+			view = await hushService.reconcile(exchangeId);
+			confirmingSee = false;
+			toast = {
+				key: ++toastKey,
+				message: on ? 'You can see what’s claimed now.' : 'Claims are hidden from you again.'
+			};
+		} catch (err) {
+			const e = /** @type {any} */ (err);
+			seeError = refusalMessage(e?.reason ?? null, e?.detail ?? {});
+		} finally {
+			seeBusy = false;
+		}
+	}
+
 	let claiming = $state.raw(/** @type {ItemState | null} */ (null));
 
 	let toast = $state(/** @type {{ key: number, message: string } | null} */ (null));
@@ -273,6 +320,40 @@
 		</p>
 	{/if}
 {:else}
+	{#if offerClaims}
+		<div class="mx-4 mt-3.5">
+			<Note>
+				<p>
+					This is a list you look after. What others have claimed is hidden
+					from you, so nothing gets spoiled. If you’re helping choose gifts for
+					it, you can see the claims.
+				</p>
+				<Button
+					variant="outline"
+					size="sm"
+					class="mt-2"
+					onclick={() => {
+						seeError = null;
+						confirmingSee = true;
+					}}>See what’s claimed</Button
+				>
+			</Note>
+		</div>
+	{:else if seesClaims && !ownCard}
+		<div class="mx-4 mt-3.5 flex items-center justify-between gap-3 text-sm font-medium text-soft">
+			<span>You can see what’s claimed on this list.</span>
+			<Button
+				variant="outline"
+				size="sm"
+				class="flex-none"
+				disabled={seeBusy}
+				onclick={() => setSeesClaims(false)}>Stop seeing claims</Button
+			>
+		</div>
+		{#if seeError}
+			<p class="mx-4 mt-2 text-sm font-semibold text-warn" role="alert">{seeError}</p>
+		{/if}
+	{/if}
 	<SectionTitle title="Their list" count={rows.length} />
 	{#if rows.length === 0}
 		<EmptyState title="Nothing on it yet">
@@ -314,6 +395,31 @@
 		{/key}
 	{/if}
 </div>
+
+{#if confirmingSee}
+	<Sheet
+		title="See what’s claimed?"
+		busy={seeBusy}
+		onclose={() => (confirmingSee = false)}
+	>
+		<p class="text-[15px] font-medium">
+			You’ll see what everyone giving to {person?.name || 'them'} has claimed
+			from this list, and their notes. You can hide it again any time.
+		</p>
+		{#if seeError}
+			<p class="text-sm font-semibold text-warn" role="alert">{seeError}</p>
+		{/if}
+		<Button size="lg" wide disabled={seeBusy} onclick={() => setSeesClaims(true)}>
+			Yes, show me
+		</Button>
+		<Button
+			variant="outline"
+			wide
+			disabled={seeBusy}
+			onclick={() => (confirmingSee = false)}>Not now</Button
+		>
+	</Sheet>
+{/if}
 
 {#if claiming}
 	{@const item = claiming}

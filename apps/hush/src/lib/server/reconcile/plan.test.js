@@ -25,13 +25,14 @@ const SVC = 'a/hush';
  * @property {Record<string, string | null>} [members] Roles to set (`null` removes).
  * @property {string[]} [granted] Accounts the service made `viewer` (in the role log).
  * @property {import('./snapshot.js').RoleEvent[]} [log] Role-log entries after those.
+ * @property {string} [workspace] The Workspace the list is filed under.
  */
 
 /**
  * @param {object} [o]
  * @param {string} [o.serviceRole]
  * @param {boolean} [o.roster] Whether the roster exists.
- * @param {{ slotId: string, link?: number, accountId?: string | null, wishlistId?: string | null, lensId?: string | null, unshared?: string[], revoked?: boolean, brought?: string[] }[]} [o.rows]
+ * @param {{ slotId: string, link?: number, accountId?: string | null, wishlistId?: string | null, lensId?: string | null, unshared?: string[], revoked?: boolean, brought?: string[], seesClaims?: string[] }[]} [o.rows]
  * @param {string[]} [o.slots] Live slot item ids on the Exchange List.
  * @param {string} [o.description]
  * @param {Record<string, string>} [o.pointers] Slot id → the display
@@ -65,7 +66,8 @@ function snap({
 			lensId: r.lensId ?? null,
 			unshared: r.unshared ?? [],
 			revoked: r.revoked ?? false,
-			...(r.brought ? { brought: r.brought } : {})
+			...(r.brought ? { brought: r.brought } : {}),
+			...(r.seesClaims ? { seesClaims: r.seesClaims } : {})
 		};
 		return {
 			slotId: r.slotId,
@@ -165,7 +167,8 @@ function snap({
 								role: 'viewer'
 							})),
 							...(o.log ?? [])
-						]
+						],
+						workspaceId: o.workspace ?? null
 					}
 				];
 			})
@@ -185,7 +188,7 @@ function snap({
 const claimsId = (w) => `l/claims-${w}`;
 
 /**
- * @param {{ slotId: string, accountId?: string | null, wishlistId?: string | null, unshared?: string[], brought?: string[] }[]} rows
+ * @param {{ slotId: string, accountId?: string | null, wishlistId?: string | null, unshared?: string[], brought?: string[], seesClaims?: string[] }[]} rows
  * @param {string[]} slots
  * @param {Record<string, ClaimsSpec | null | 'unread'>} specs
  * @param {Record<string, string | null | SharedSpec>} shared As `snap` takes it.
@@ -230,7 +233,15 @@ function claimsOf(rows, slots, specs, shared) {
 				)
 			);
 			if (liveRows.some((r) => r.wishlistId === w) && isShared(w)) {
-				for (const g of givers) if (!ever.has(g)) members[g] = 'checker';
+				const spec = shared[w];
+				const o = typeof spec === 'string' || !spec ? {} : spec;
+				/** Owners and admins of W stay out unless they opted in (GH #204). @param {string} g */
+				const keeps = (g) =>
+					!['owner', 'admin'].includes(o.members?.[g] ?? '') ||
+					rows.some((r) => r.accountId === g && r.seesClaims?.includes(w));
+				for (const g of givers) {
+					if (!ever.has(g) && keeps(g)) members[g] = 'checker';
+				}
 			}
 		} else if (spec) members = spec.members ?? {};
 		const id = claimsId(w);
@@ -1157,6 +1168,114 @@ describe('plan (Claims, S6)', () => {
 	});
 });
 
+describe('plan (Claims: owners and admins of W, GH #204)', () => {
+	/** @param {string} w @param {string} accountId @returns {import('./steps.js').Step} */
+	const checker = (w, accountId) => ({
+		type: 'ensureRole',
+		entityId: claimsId(w),
+		accountId,
+		role: 'checker',
+		mode: 'exact',
+		grant: 'claims',
+		wishlistId: w
+	});
+	/** @param {string} w @param {string} accountId @returns {import('./steps.js').Step} */
+	const out = (w, accountId) => ({
+		type: 'ensureAbsent',
+		entityId: claimsId(w),
+		accountId
+	});
+	/** @param {import('./steps.js').Step[]} steps */
+	const onClaims = (steps) =>
+		steps.filter((st) => 'entityId' in st && st.entityId.startsWith('l/claims-'));
+
+	// a/a brings WA (its owner); a/c is a co-admin of WA (a parent, say)
+	// and a giver here; a/b is an ordinary giver.
+	/**
+	 * @param {{ cOpts?: { seesClaims?: string[], brought?: string[] }, members?: Record<string, string | null>, workspace?: string, claimed?: Record<string, string>, wa?: null }} [o]
+	 */
+	const parent = ({ cOpts = {}, members = {}, workspace, claimed = {}, wa } = {}) =>
+		snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA' },
+				{ slotId: 'i/b', accountId: 'a/b' },
+				{ slotId: 'i/c', accountId: 'a/c', ...cOpts }
+			],
+			shared: {
+				'l/WA':
+					wa === null
+						? null
+						: {
+								service: 'admin',
+								granted: ['a/b', 'a/c'],
+								members: { 'a/c': 'admin', ...members },
+								...(workspace ? { workspace } : {})
+							}
+			},
+			claims: { 'l/WA': { members: claimed } }
+		});
+
+	it('keeps an owner or admin of W out of Claims(W) by default, and takes a role they hold away', () => {
+		expect(onClaims(plan(parent(), NOW))).toEqual([checker('l/WA', 'a/b')]);
+		expect(
+			onClaims(plan(parent({ claimed: { 'a/b': 'checker', 'a/c': 'checker' } }), NOW))
+		).toEqual([out('l/WA', 'a/c')]);
+		expect(claimsGrantWanted(parent(), 'l/WA', 'a/c')).toBe(false);
+	});
+
+	it('grants an owner or admin who opted in here (`Sees claims:`)', () => {
+		const s = parent({ cOpts: { seesClaims: ['l/WA'] }, claimed: { 'a/b': 'checker' } });
+		expect(onClaims(plan(s, NOW))).toEqual([checker('l/WA', 'a/c')]);
+		expect(claimsGrantWanted(s, 'l/WA', 'a/c')).toBe(true);
+	});
+
+	it('an opt-in for another list counts for nothing', () => {
+		const s = parent({ cOpts: { seesClaims: ['l/OTHER'] }, claimed: { 'a/b': 'checker' } });
+		expect(onClaims(plan(s, NOW))).toEqual([]);
+	});
+
+	it('opting out takes the role back at the next reconcile', () => {
+		const s = parent({ claimed: { 'a/b': 'checker', 'a/c': 'checker' } });
+		expect(onClaims(plan(s, NOW))).toEqual([out('l/WA', 'a/c')]);
+	});
+
+	it('a giver promoted to admin on W after their grant loses it at the next reconcile', () => {
+		const s = parent({ members: { 'a/b': 'admin' }, claimed: { 'a/b': 'checker' } });
+		expect(onClaims(plan(s, NOW))).toEqual([out('l/WA', 'a/b')]);
+		const owner = parent({ members: { 'a/b': 'owner' }, claimed: { 'a/b': 'checker' } });
+		expect(onClaims(plan(owner, NOW))).toEqual([out('l/WA', 'a/b')]);
+	});
+
+	it('never honours an opt-in by someone who brought W, here or before', () => {
+		const bringer = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA', seesClaims: ['l/WA'] },
+				{ slotId: 'i/b', accountId: 'a/b' }
+			],
+			shared: { 'l/WA': { service: 'admin', granted: ['a/b'] } },
+			claims: { 'l/WA': { members: { 'a/b': 'checker' } } }
+		});
+		expect(onClaims(plan(bringer, NOW))).toEqual([]);
+		expect(claimsGrantWanted(bringer, 'l/WA', 'a/a')).toBe(false);
+		const before = parent({
+			cOpts: { seesClaims: ['l/WA'], brought: ['l/WA'] },
+			claimed: { 'a/b': 'checker' }
+		});
+		expect(onClaims(plan(before, NOW))).toEqual([]);
+	});
+
+	it('grants nothing on Claims(W) when W’s rules can’t be read', () => {
+		expect(onClaims(plan(parent({ wa: null, claimed: {} }), NOW))).toEqual([]);
+		expect(claimsGrantWanted(parent({ wa: null }), 'l/WA', 'a/b')).toBe(false);
+	});
+
+	it('fails closed for a W filed under a Workspace, whose admins the service can’t see, and takes back what this Exchange’s givers hold', () => {
+		const s = parent({ workspace: 'w/Family', claimed: { 'a/b': 'checker' } });
+		expect(onClaims(plan(s, NOW))).toEqual([out('l/WA', 'a/b')]);
+		expect(claimsGrantWanted(s, 'l/WA', 'a/b')).toBe(false);
+	});
+});
+
 describe('claimsGrantWanted', () => {
 	const rows = [
 		{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA' },
@@ -1447,7 +1566,8 @@ describe('exchangeView', () => {
 				{ slotId: 'i/a', joined: true },
 				{ slotId: 'i/b', joined: false },
 				{ slotId: 'i/c', joined: false }
-			]
+			],
+			seesClaims: []
 		});
 		expect(exchangeView(s, 'a/a')).toEqual({
 			exchangeId: EX,
@@ -1455,8 +1575,21 @@ describe('exchangeView', () => {
 			organizer: false,
 			mySlotId: 'i/a',
 			myList: null,
-			slots: null
+			slots: null,
+			seesClaims: []
 		});
+	});
+
+	it('tells a participant which lists’ claims they opted in to see, and nobody else', () => {
+		const opted = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', seesClaims: ['l/WB'] },
+				{ slotId: 'i/b', accountId: 'a/b', wishlistId: 'l/WB' }
+			]
+		});
+		expect(exchangeView(opted, 'a/a').seesClaims).toEqual(['l/WB']);
+		expect(exchangeView(opted, 'a/b').seesClaims).toEqual([]);
+		expect(exchangeView(opted, 'a/org').seesClaims).toEqual([]);
 	});
 
 	it("tells a participant their own shared list, and whether the others can see it yet", () => {

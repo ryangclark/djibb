@@ -213,6 +213,12 @@ export function refusalMessage(reason, detail, { organizer } = {}) {
 			return 'Take your place in this exchange first, then share your list.';
 		case 'not-shareable':
 			return 'That isn’t a wishlist, so it can’t be shared here.';
+		case 'giftee':
+			return 'This is your own list here, so what’s claimed on it stays hidden from you.';
+		case 'not-keeper':
+			return 'Only someone who looks after this list can ask to see what’s claimed.';
+		case 'not-linked':
+			return 'This list isn’t part of this exchange any more.';
 		default:
 			return 'Something went wrong. Check your connection and try again.';
 	}

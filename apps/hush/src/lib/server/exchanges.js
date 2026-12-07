@@ -23,8 +23,10 @@ import {
 	planBind,
 	planRelease,
 	planReissue,
+	planSeeClaims,
 	planShare
 } from './reconcile/plan.js';
+import { everBrought } from '$lib/records/rosterSlot.js';
 import { hushMarkerKinds } from '$lib/records/hushMarker.js';
 import {
 	shareState,
@@ -33,6 +35,7 @@ import {
 	isOpen,
 	isOrganizer,
 	liveBindings,
+	liveRows,
 	liveSlots,
 	roleOn,
 	sharedListOf
@@ -73,8 +76,13 @@ import {
  *   list they tried to bring.
  * - `not-shareable` (422): that's a Hush-managed entity (an Exchange, the
  *   roster, Claims), not a person's list.
+ * - `giftee` (403): the caller brought that list here (now or before), so
+ *   its claims are about them; they can never see them (GH #204).
+ * - `not-keeper` (403): only an owner or admin of that list can ask to see
+ *   its claims; everyone else who gives here already can.
+ * - `not-linked` (404): nobody brings that list to this Exchange.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable' | 'giftee' | 'not-keeper' | 'not-linked'} RefusalReason
  */
 
 /** @type {Record<RefusalReason, number>} */
@@ -92,7 +100,10 @@ const STATUS = {
 	'slow-down': 429,
 	'not-joined': 403,
 	'cant-edit': 403,
-	'not-shareable': 422
+	'not-shareable': 422,
+	giftee: 403,
+	'not-keeper': 403,
+	'not-linked': 404
 };
 
 export class Refusal extends Error {
@@ -343,7 +354,13 @@ async function readPremise(ctx, exchangeId, listId) {
 	return {
 		...s,
 		sharedLists: {
-			[listId]: entity ? { rules: entity.rules, roleLog: [] } : null
+			[listId]: entity
+				? {
+						rules: entity.rules,
+						roleLog: [],
+						workspaceId: entity.workspaceId ?? null
+					}
+				: null
 		}
 	};
 }
@@ -695,6 +712,84 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList
 				)
 			: { visible: false, waitingFor: null })
 	};
+}
+
+/**
+ * "Show me what's claimed" (GH #204): an owner or admin of a list someone
+ * brings here asks to see its claims, or stops (`on: false`). Owners and
+ * admins of W are kept out of Claims(W) by default, because a list's
+ * keeper is usually its giftee or close to them; a parent helping choose
+ * for a child's list can opt in, per Exchange and per list.
+ *
+ * 1. The caller must hold a live slot. Turning it on needs an open
+ *    Exchange; turning it off doesn't.
+ * 2. Turning it on: a live line here must bring W (`not-linked`); the
+ *    caller must never have brought W here (`giftee`, checked from the
+ *    roster before their token is used); and **owner proof**: `proveList`
+ *    reads W once with the caller's own token, and they must hold `owner`
+ *    or `admin` there (`not-keeper`).
+ * 3. The opt-in is recorded on the caller's roster line (`Sees claims:`)
+ *    and confirmed by reading it back.
+ * 4. A reconcile (with the Claims and W's rules) grants or takes back
+ *    `checker` on Claims(W) at once. The planner honours the opt-in only
+ *    while the caller is still not a bringer, so a giftee never gets there.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} caller
+ * @param {{
+ *   wishlistId: string,
+ *   on: boolean,
+ *   proveList: (listId: string) => Promise<import('./djibb/gateway.js').CallerView | null>
+ * }} input
+ * @returns {Promise<{ exchangeId: string, wishlistId: string, seesClaims: boolean }>}
+ */
+export async function seeClaims(ctx, exchangeId, caller, { wishlistId, on, proveList }) {
+	const opts = { hidden: false, shared: true, claims: true };
+	const s = await load(ctx, exchangeId, opts);
+	if (!isExchange(s)) throw new Refusal('not-found');
+	const mine = liveBindings(s).find((b) => b.accountId === caller);
+	if (!mine) {
+		throw new Refusal(roleOn(s, caller) === null ? 'not-member' : 'not-joined');
+	}
+	if (on) {
+		if (!isOpen(s)) throw new Refusal('closed');
+		if (!liveRows(s).some((r) => r.wishlistId === wishlistId)) {
+			throw new Refusal('not-linked');
+		}
+		const bringer = s.rosterSlots.some(
+			(r) => r.accountId === caller && everBrought(r).includes(wishlistId)
+		);
+		if (bringer) throw new Refusal('giftee');
+		const view = await proveList(wishlistId);
+		if (!view || (view.role !== 'owner' && view.role !== 'admin')) {
+			throw new Refusal('not-keeper');
+		}
+	}
+
+	const planned = planSeeClaims(s, mine.slotId, wishlistId, on);
+	if (!planned.ok) {
+		throw new Refusal(planned.reason === 'elsewhere' ? 'busy' : planned.reason);
+	}
+	await run(ctx, planned.steps, exchangeId);
+
+	const after = await load(ctx, exchangeId, opts);
+	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
+	// Confirmed by reading back.
+	if (
+		!line ||
+		line.accountId !== caller ||
+		(line.seesClaims ?? []).includes(wishlistId) !== on
+	) {
+		throw new Refusal('busy');
+	}
+	// Grant or take back now; roster write-offs are left to a later
+	// reconcile, as in `shareList`.
+	const steps = plan(after, (ctx.now ?? (() => new Date()))()).filter(
+		(st) => !(st.type === 'ensureItemFields' && st.entityId === after.roster.id)
+	);
+	await run(ctx, steps, exchangeId);
+	return { exchangeId, wishlistId, seesClaims: on };
 }
 
 /**

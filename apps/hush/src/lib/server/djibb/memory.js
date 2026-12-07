@@ -148,6 +148,8 @@ const refuse = (status, reason) => ({ status, reason });
  * @property {string} name
  * @property {string} description
  * @property {import('./gateway.js').AuthorizationRules} rules
+ * @property {string | null} [workspaceId] Set directly by a test; nothing
+ *   here files an entity (Workspace roles aren't modelled).
  * @property {string[]} childIds
  * @property {Map<string, MemoryElement>} elements
  * @property {import('./gateway.js').AuditEntry[]} audit
@@ -420,6 +422,7 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 					name: e.name,
 					description: e.description,
 					rules: e.rules,
+					workspaceId: e.workspaceId ?? null,
 					childIds: e.childIds,
 					groups: live
 						.filter((el) => el.type === 'group')
