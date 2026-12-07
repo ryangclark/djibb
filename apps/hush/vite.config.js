@@ -5,6 +5,9 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [sveltekit(), tailwindcss()],
+	// Same as `kit.env.dir` in svelte.config.js: the e2e harness's generated
+	// config when set, this directory otherwise.
+	envDir: process.env.DJIBB_ENV_DIR || undefined,
 	server: {
 		// Not 5173: djibb-com's dev server owns that port, and both run
 		// against the same local worker. This origin must be listed in

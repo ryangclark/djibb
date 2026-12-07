@@ -294,7 +294,14 @@ export function classifyExistingAccount(
 }
 
 /** `seed-service` flags that take a value. */
-const SEED_SERVICE_VALUE_FLAGS = new Set(['--account', '--name', '--label']);
+const SEED_SERVICE_VALUE_FLAGS = new Set([
+    '--account',
+    '--name',
+    '--label',
+    // Local D1 state directory, passed to `wrangler d1 execute --persist-to`
+    // (the e2e harness's isolated state; `--local` only).
+    '--persist-to',
+]);
 /** `seed-service` flags that stand alone. */
 const SEED_SERVICE_SWITCHES = new Set([
     '--revoke',

@@ -40,16 +40,32 @@ export function parseScope(
 }
 
 /**
+ * `--persist-to <dir>` for a local run against a non-default state directory
+ * (the e2e harness's isolated wrangler state, docs/agents/local-e2e.md).
+ * Refused with `--remote`: there is no remote persistence to point at.
+ */
+function persistArgs(scope: D1Scope, persistTo: string | undefined): string[] {
+    if (persistTo === undefined) return [];
+    if (scope !== '--local') throw new Error('--persist-to needs --local');
+    return ['--persist-to', resolve(persistTo)];
+}
+
+/**
  * Run a SQL file's worth of statements; output streams to the terminal.
  * The temp file is deleted afterwards, even when wrangler fails.
  */
-export function executeD1File(scope: D1Scope, statements: string[], tag: string): void {
+export function executeD1File(
+    scope: D1Scope,
+    statements: string[],
+    tag: string,
+    persistTo?: string
+): void {
     const sqlFile = join(tmpdir(), `djibb-${tag}-${Date.now()}.sql`);
     writeFileSync(sqlFile, statements.join('\n') + '\n', 'utf8');
     try {
         execFileSync(
             'npx',
-            ['wrangler', 'd1', 'execute', D1_DATABASE, scope, '--file', sqlFile],
+            ['wrangler', 'd1', 'execute', D1_DATABASE, scope, ...persistArgs(scope, persistTo), '--file', sqlFile],
             { cwd: SERVER_DIR, stdio: 'inherit' }
         );
     } finally {
@@ -58,10 +74,10 @@ export function executeD1File(scope: D1Scope, statements: string[], tag: string)
 }
 
 /** Run one read query and return its rows (`wrangler … --json`). */
-export function queryD1<T>(scope: D1Scope, sql: string): T[] {
+export function queryD1<T>(scope: D1Scope, sql: string, persistTo?: string): T[] {
     const out = execFileSync(
         'npx',
-        ['wrangler', 'd1', 'execute', D1_DATABASE, scope, '--json', '--command', sql],
+        ['wrangler', 'd1', 'execute', D1_DATABASE, scope, ...persistArgs(scope, persistTo), '--json', '--command', sql],
         { cwd: SERVER_DIR, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' }
     );
     const parsed = JSON.parse(out) as Array<{ results?: T[] }>;

@@ -29,3 +29,7 @@ vite.config.ts.timestamp-*
 # .ts sources are authoritative; keep the hand-written env.d.ts).
 packages/server-cf/src/**/*.d.ts
 !packages/server-cf/src/**/env.d.ts
+
+# Agent e2e harness (scripts/e2e): isolated wrangler state, generated
+# config with throwaway secrets, logs and failure artifacts.
+/.e2e/

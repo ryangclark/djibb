@@ -6,7 +6,13 @@
     "scripts": {
         "start": "node npmrundev.mjs",
         "djibb": "node packages/server-cf/bin/djibb.ts",
-        "licenses:check": "node scripts/check-licenses.mjs"
+        "licenses:check": "node scripts/check-licenses.mjs",
+        "e2e": "node scripts/e2e/run.mjs",
+        "e2e:stack": "node scripts/e2e/stack.mjs",
+        "e2e:test": "playwright test -c scripts/e2e/playwright.config.mjs"
+    },
+    "devDependencies": {
+        "@playwright/test": "^1.43.1"
     },
     "bin": {
         "djibb": "./djibb"
