@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
     computeSelectAtDepth,
     isSelectionEqualToSet,
+    singleKeyVerb,
     stepQuantityValue,
     toggleQuantityValue,
 } from '../../../apps/djibb-com/src/lib/keymap/listViewVerbsLogic.js';
@@ -145,5 +146,34 @@ describe('isSelectionEqualToSet', () => {
 
     it('both empty → true', () => {
         expect(isSelectionEqualToSet(new Set(), [])).toBe(true);
+    });
+});
+
+// GH #190: `?` and `+` are Shift+/ and Shift+= on US layouts, so the
+// single-key verbs must not drop them for holding Shift.
+describe('singleKeyVerb', () => {
+    const k = (key: string, mods: Partial<Record<'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey', boolean>> = {}) =>
+        ({ key, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...mods });
+
+    it('plain keys pass through', () => {
+        expect(singleKeyVerb(k('n'))).toBe('n');
+        expect(singleKeyVerb(k(' '))).toBe(' ');
+    });
+
+    it('shifted punctuation verbs fire: ? and +', () => {
+        expect(singleKeyVerb(k('?', { shiftKey: true }))).toBe('?');
+        expect(singleKeyVerb(k('+', { shiftKey: true }))).toBe('+');
+    });
+
+    it('shift on other keys is not a single-key verb', () => {
+        expect(singleKeyVerb(k('N', { shiftKey: true }))).toBeNull();
+        expect(singleKeyVerb(k(' ', { shiftKey: true }))).toBeNull();
+        expect(singleKeyVerb(k('Enter', { shiftKey: true }))).toBeNull();
+    });
+
+    it('cmd, ctrl or alt always disqualify', () => {
+        expect(singleKeyVerb(k('?', { shiftKey: true, metaKey: true }))).toBeNull();
+        expect(singleKeyVerb(k('n', { ctrlKey: true }))).toBeNull();
+        expect(singleKeyVerb(k('?', { shiftKey: true, altKey: true }))).toBeNull();
     });
 });
