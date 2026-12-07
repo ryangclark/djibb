@@ -37,6 +37,10 @@ process.on('uncaughtException', err => {
     finish(1);
 });
 
+// `npm run e2e -- --headed` launches full Chromium, not the headless shell:
+// tell the doctor (and the config, via the env) so it checks that one.
+if (process.argv.includes('--headed')) process.env.E2E_HEADED = '1';
+
 // Fail up front, with a fix per problem, rather than mid-run. The trial
 // migration is skipped: the stack's first step applies them anyway.
 if (!(await runDoctor({ only: ['deps', 'wrangler', 'browser', 'ports'] }))) {

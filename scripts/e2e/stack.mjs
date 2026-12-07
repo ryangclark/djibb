@@ -303,12 +303,15 @@ const ENV_DENY = [/^VITE_/, /^PUBLIC_/, /^DJIBB_/, /^HUSH_/, /^CLOUDFLARE_/, /^W
 /**
  * The inherited NODE_OPTIONS plus one flag that silences only Node's
  * DEP0205 deprecation warning, which every Node child here would otherwise
- * print. Other warnings still show.
+ * print. Other warnings still show. Added only on a Node that knows the
+ * flag: an unknown flag in NODE_OPTIONS stops every child from starting.
  *
  * @param {string | undefined} inherited
  */
 export const quietNodeOptions = inherited =>
-    [inherited, '--disable-warning=DEP0205'].filter(Boolean).join(' ');
+    [inherited, process.allowedNodeEnvironmentFlags.has('--disable-warning') && '--disable-warning=DEP0205']
+        .filter(Boolean)
+        .join(' ');
 
 /**
  * Set on every child on purpose (WRANGLER_* is otherwise denied):

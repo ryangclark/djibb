@@ -68,7 +68,7 @@ check, with a fix for each failure:
 | `node_modules` | every dependency of the root, `packages/server-cf`, `apps/djibb-com` and `apps/hush` resolves, and `playwright`, `wrangler` and `vite` are in `node_modules/.bin` |
 | `wrangler` | `wrangler --version` runs |
 | `browser` | the browser the suites will use (same channel and headless setting) launches and closes |
-| `port …` | each stack port is free, or held by the harness: a live stack (use `npm run e2e:test`) or a crashed run's leftovers (the next start reaps them). Uses `lsof` to name the holder |
+| `port …` | each stack port is free, or held by the harness: a live stack (use `npm run e2e:test`) or a crashed run's leftovers (the next start reaps them). `lsof` finds every listener, and all of them must be the harness's; if `lsof` can't see a listener, the check fails |
 | `D1 migrations` | every migration applies to a scratch local D1 in a temp dir (about 3 s; `.e2e/state` is untouched) |
 
 `npm run e2e` runs the same checks first and won't start the stack if any

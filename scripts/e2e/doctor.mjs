@@ -80,7 +80,7 @@ function checkWrangler() {
     });
     const version = (res.stdout ?? '').trim().split('\n').pop();
     if (res.status === 0 && version) return { ok: true, detail: `wrangler ${version}` };
-    const why = res.error?.message ?? (res.stderr ?? '').trim().split('\n').pop() ?? `exit ${res.status}`;
+    const why = res.error?.message || (res.stderr ?? '').trim().split('\n').pop() || `exit ${res.status}`;
     return { ok: false, detail: `node_modules/.bin/wrangler does not run (${why})`, fix: 'npm install (at the repo root)' };
 }
 
@@ -116,16 +116,25 @@ async function checkBrowser() {
     }
 }
 
-/** `pid command` of whatever listens on `p`, via lsof; '' if lsof can't say. */
-function listener(p) {
+/**
+ * Every process listening on `p` (any address: 127.0.0.1 and [::1] can be
+ * held by different processes), via lsof: `{ pid, command }[]`. Empty if
+ * lsof is missing or can't see the holder (e.g. another user's process).
+ */
+function listeners(p) {
+    let out = '';
     try {
-        const out = execFileSync('lsof', ['-nP', `-iTCP:${p}`, '-sTCP:LISTEN', '-Fpc'], { encoding: 'utf8' });
-        const pid = out.match(/^p(\d+)$/m)?.[1];
-        const cmd = out.match(/^c(.+)$/m)?.[1];
-        return pid ? { pid: Number(pid), command: cmd ?? '?' } : null;
+        out = execFileSync('lsof', ['-nP', `-iTCP:${p}`, '-sTCP:LISTEN', '-Fpc'], { encoding: 'utf8' });
     } catch {
-        return null;
+        return [];
     }
+    // -F output: a `p<pid>` line starts each process, its `c<command>` follows.
+    const found = [];
+    for (const line of out.split('\n')) {
+        if (line.startsWith('p')) found.push({ pid: Number(line.slice(1)), command: '?' });
+        else if (line.startsWith('c') && found.length) found[found.length - 1].command = line.slice(1);
+    }
+    return found;
 }
 
 function pgidOf(pid) {
@@ -155,19 +164,29 @@ async function checkPorts() {
             results.push({ label, ok: true, detail: 'free' });
             continue;
         }
-        const who = listener(p);
-        const ours = who ? ourGroups.has(pgidOf(who.pid)) : ourGroups.size > 0;
-        if (ours && owner.live) {
-            results.push({ label, ok: true, detail: `held by the running e2e stack (pid ${owner.live}); use npm run e2e:test, or stop it before npm run e2e` });
-        } else if (ours) {
-            results.push({ label, ok: true, detail: 'held by leftovers of a crashed e2e run; the next start reaps them' });
-        } else {
+        const held = listeners(p);
+        if (!held.length) {
             results.push({
                 label,
                 ok: false,
-                detail: `in use by ${who ? `pid ${who.pid} (${who.command})` : 'another process'}`,
-                fix: `stop that process, or set ${portEnvVar(name)}=<free port>`,
+                detail: "in use; couldn't identify the listener (lsof missing, or another user's process)",
+                fix: `find what holds it (lsof -nP -iTCP:${p}), stop it, or set ${portEnvVar(name)}=<free port>`,
             });
+            continue;
+        }
+        // Ours only if every listener is in a harness group.
+        const foreign = held.filter(h => !ourGroups.has(pgidOf(h.pid)));
+        if (foreign.length) {
+            results.push({
+                label,
+                ok: false,
+                detail: `in use by ${foreign.map(h => `pid ${h.pid} (${h.command})`).join(', ')}`,
+                fix: `stop ${foreign.length > 1 ? 'those processes' : 'that process'}, or set ${portEnvVar(name)}=<free port>`,
+            });
+        } else if (owner.live) {
+            results.push({ label, ok: true, detail: `held by the running e2e stack (pid ${owner.live}); use npm run e2e:test, or stop it before npm run e2e` });
+        } else {
+            results.push({ label, ok: true, detail: 'held by leftovers of a crashed e2e run; the next start reaps them' });
         }
     }
     return results;
@@ -249,7 +268,12 @@ export async function runDoctor({ only = Object.keys(CHECKS) } = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const i = process.argv.indexOf('--only');
-    const only = i > 0 ? process.argv[i + 1].split(',') : undefined;
+    const value = i > 0 ? process.argv[i + 1] : undefined;
+    if (i > 0 && (!value || value.startsWith('-'))) {
+        console.error(`--only needs a comma-separated list of checks: ${Object.keys(CHECKS).join(', ')}`);
+        process.exit(2);
+    }
+    const only = value?.split(',');
     const unknown = (only ?? []).filter(n => !(n in CHECKS));
     if (unknown.length) {
         console.error(`unknown check(s): ${unknown.join(', ')}; known: ${Object.keys(CHECKS).join(', ')}`);
