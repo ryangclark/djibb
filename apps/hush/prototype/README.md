@@ -1,0 +1,1 @@
+PROTOTYPE, throwaway (GH #200, look and feel): `npm --prefix apps/hush run prototype:look`, then open http://localhost:5199/prototype-look?variant=A (A–D, or ←/→). Code: `src/routes/prototype-look/`. Fixture data only; no sign-in, no djibb, dev builds only.
