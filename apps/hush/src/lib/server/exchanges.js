@@ -17,6 +17,7 @@ import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { execute } from './reconcile/execute.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
 import {
+	grantWanted,
 	plan,
 	planBind,
 	planRelease,
@@ -141,9 +142,65 @@ const UNREADABLE = 'not-found';
 /**
  * @param {ServiceContext} ctx
  * @param {import('./reconcile/steps.js').Step[]} steps
+ * @param {string} exchangeId
  */
-const run = (ctx, steps) =>
-	steps.length ? execute(ctx.gateway, steps, { now: ctx.now }) : [];
+const run = (ctx, steps, exchangeId) => executePlan(ctx, exchangeId, steps);
+
+/**
+ * Apply one Exchange's plan through the executor, re-checking each
+ * `viewer` grant on a shared list just before it is written
+ * (`grantWanted` over a fresh read of the Exchange, its roster and that
+ * list's rules). Reconciles aren't serialized: one that read the roster
+ * before an unshare or a removal would otherwise grant after a later
+ * reconcile wrote the revokes off, and nothing would revoke again. The
+ * read is made once per list per run, so the window left is between that
+ * read and the run's last grant on the list.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {import('./reconcile/steps.js').Step[]} steps
+ */
+export async function executePlan(ctx, exchangeId, steps) {
+	if (steps.length === 0) return [];
+	/** @type {Map<string, Promise<import('./reconcile/snapshot.js').Snapshot>>} */
+	const fresh = new Map();
+	return execute(ctx.gateway, steps, {
+		now: ctx.now,
+		async premise(step) {
+			// The Exchange's own viewers and anything but a shared-list
+			// viewer grant keep the plan's word.
+			if (step.entityId === exchangeId || step.role !== 'viewer') return true;
+			let read = fresh.get(step.entityId);
+			if (!read) {
+				read = readPremise(ctx, exchangeId, step.entityId);
+				fresh.set(step.entityId, read);
+			}
+			return grantWanted(await read, step.entityId, step.accountId);
+		}
+	});
+}
+
+/**
+ * The Exchange and its roster as djibb has them now, with one shared
+ * list's rules: everything `grantWanted` needs.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} listId
+ */
+async function readPremise(ctx, exchangeId, listId) {
+	const s = await loadSnapshot(ctx.gateway, exchangeId, ctx.ids, {
+		hidden: false,
+		shared: false
+	});
+	const entity = await ctx.gateway.readEntity(listId).catch(() => null);
+	return {
+		...s,
+		sharedLists: {
+			[listId]: entity ? { rules: entity.rules, roleLog: [] } : null
+		}
+	};
+}
 
 /**
  * A slot's display name on the Exchange List.
@@ -170,7 +227,7 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 		roleOn(s, caller) !== null ||
 		s.bindings.some((b) => b.accountId === caller);
 	if (!member) throw new Refusal('not-member');
-	await run(ctx, plan(s, (ctx.now ?? (() => new Date()))()));
+	await run(ctx, plan(s, (ctx.now ?? (() => new Date()))()), exchangeId);
 	return { ...exchangeView(s, caller), visible: visibleTo(s, caller) };
 }
 
@@ -204,7 +261,7 @@ export async function linkForSlot(
 		const planned = planReissue(s, slotId);
 		if (!planned.ok) throw new Refusal(planned.reason);
 		const before = generationOf(s, slotId);
-		await run(ctx, planned.steps);
+		await run(ctx, planned.steps, exchangeId);
 		s = await load(ctx, exchangeId);
 		// Confirmed by reading back: the link moved on (ours or a racing
 		// reissue's), so the old one is dead either way.
@@ -342,7 +399,7 @@ async function bind(ctx, s, slotId, caller) {
 					planned.reason === 'gone' ? 'invalid-link' : planned.reason
 				);
 	}
-	await run(ctx, planned.steps);
+	await run(ctx, planned.steps, s.exchangeId);
 
 	// With the shared lists' rules, so the reconcile below grants the joiner
 	// `viewer` on the lists already shared at once.
@@ -360,7 +417,7 @@ async function bind(ctx, s, slotId, caller) {
 		(b) => b.accountId === caller && b.slotId !== slotId
 	);
 	if (other) {
-		await run(ctx, planRelease(after, slotId, caller));
+		await run(ctx, planRelease(after, slotId, caller), s.exchangeId);
 		// If the other join backed out too, the account holds no slot, and
 		// "you already joined as …" would be false: say try again instead.
 		const settled = await load(ctx, s.exchangeId);
@@ -369,7 +426,7 @@ async function bind(ctx, s, slotId, caller) {
 		throw new Refusal('elsewhere', { slot: slotName(settled, kept.slotId) });
 	}
 
-	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()));
+	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()), s.exchangeId);
 	after = await load(ctx, s.exchangeId);
 	if (roleOn(after, caller) === null) throw new Refusal('busy');
 	return { exchangeId: s.exchangeId, slotId };
@@ -426,7 +483,7 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList
 	if (!planned.ok) {
 		throw new Refusal(planned.reason === 'elsewhere' ? 'busy' : planned.reason);
 	}
-	await run(ctx, planned.steps);
+	await run(ctx, planned.steps, exchangeId);
 
 	const after = await load(ctx, exchangeId, { hidden: false, shared: true });
 	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
@@ -447,7 +504,7 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList
 	const steps = plan(after, (ctx.now ?? (() => new Date()))()).filter(
 		(st) => !(st.type === 'ensureItemFields' && st.entityId === after.roster.id)
 	);
-	await run(ctx, steps);
+	await run(ctx, steps, exchangeId);
 	const listId = sharedListOf(line);
 	return {
 		exchangeId,

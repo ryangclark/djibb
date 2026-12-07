@@ -264,6 +264,41 @@ function pointers(s) {
 }
 
 /**
+ * May this Exchange's link make `list` readable? The service must be
+ * `admin` there, and some live line that brings it must be by an account
+ * that is `admin` or `owner` there now.
+ *
+ * @param {Snapshot} s
+ * @param {Map<string, Set<string>>} brought
+ * @param {string} list
+ */
+function mayShare(s, brought, list) {
+	return (
+		canShare(s, list) &&
+		[...(brought.get(list) ?? [])].some((a) => linkerMayShare(s, list, a))
+	);
+}
+
+/**
+ * A grant's premise, as a fresh read says: the Exchange is open, `list` is
+ * still brought by a live line whose linker may share it, and `account` is
+ * a live giver who didn't bring it. The executor asks this just before it
+ * writes a `viewer` grant planned from an older snapshot (`premise`), so a
+ * reconcile that read the roster before an unshare or a removal can't
+ * grant after the revokes were written off.
+ *
+ * @param {Snapshot} s Read just now, with `sharedLists[list]` (rules only is enough).
+ * @param {string} list
+ * @param {string} account
+ */
+export function grantWanted(s, list, account) {
+	if (!isOpen(s)) return false;
+	const { givers, brought } = participants(s);
+	if (!givers.includes(account) || brought.get(list)?.has(account)) return false;
+	return mayShare(s, brought, list);
+}
+
+/**
  * Grants on the shared lists, and every revoke the roster says is owed,
  * with the roster writes that write a debt off once a snapshot reads it
  * paid. See the header.
@@ -277,9 +312,7 @@ function sharing(s, open) {
 	const live = liveSlots(s);
 
 	/** @param {string} list */
-	const shareable = (list) =>
-		canShare(s, list) &&
-		[...(brought.get(list) ?? [])].some((a) => linkerMayShare(s, list, a));
+	const shareable = (list) => mayShare(s, brought, list);
 
 	/** @type {Step[]} */
 	const grants = [];
@@ -331,6 +364,21 @@ function sharing(s, open) {
 		owe(list, givers.filter((g) => !giftees.has(g)));
 	}
 
+	// Everyone the roster has ever bound, live slot or removed: a tombstone
+	// is owed to all of them, so a giver whose slot was removed in the same
+	// window as the unshare is never missed (their line may be written off
+	// first).
+	const everyone = [
+		...new Set(s.rosterSlots.flatMap((r) => (r.accountId ? [r.accountId] : [])))
+	].sort(byId);
+	const tombstoned = [
+		...new Set(
+			s.rosterSlots.flatMap((r) =>
+				live.has(r.slotId) ? r.unshared.filter((l) => !brought.has(l)) : []
+			)
+		)
+	].sort(byId);
+
 	/** @type {Step[]} */
 	const writes = [];
 	for (const row of s.rosterSlots) {
@@ -340,7 +388,7 @@ function sharing(s, open) {
 			unshared = row.unshared.filter((list) => {
 				// Brought again: the link's own rules govern it now.
 				if (brought.has(list)) return false;
-				return owe(list, givers) !== false;
+				return owe(list, everyone) !== false;
 			});
 			// A restored card starts afresh.
 			revoked = false;
@@ -349,13 +397,14 @@ function sharing(s, open) {
 			let pending = false;
 			const account = row.accountId;
 			if (account && !givers.includes(account)) {
-				for (const list of lists) {
+				// Every list this Exchange shares or still owes revokes on.
+				for (const list of [...lists, ...tombstoned]) {
 					if (owe(list, [account]) !== false) pending = true;
 				}
 			}
 			for (const list of [sharedListOf(row), ...row.unshared]) {
 				if (!list || brought.has(list)) continue;
-				if (owe(list, givers) !== false) pending = true;
+				if (owe(list, everyone) !== false) pending = true;
 			}
 			revoked = !pending;
 		}

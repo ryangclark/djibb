@@ -62,8 +62,12 @@ enforcing place is named; the rest is on the reviewer.
       `onlyIf: 'viewer'`, planned only for a `viewer` the role log says the
       service granted (`grantedByService`), and owed from the roster
       (`Unshared:` tombstones, removed slots until `Revoked: yes`), never
-      from a call's memory. A share call never links a Hush-managed entity
-      (`not-shareable`).
+      from a call's memory; a tombstone is owed to every account the
+      roster has bound, live or removed. Every plan runs through
+      `executePlan`, whose `premise` re-reads the roster and the list just
+      before each shared-list grant (`grantWanted`), so a stale reconcile
+      can't grant after a write-off. A share call never links a Hush-managed
+      entity (`not-shareable`).
 - [ ] **3. Grant anyone `admin` on a hidden entity, or give a giftee any
       role on an entity hidden from them.** Enforced: `ensureRole` takes
       only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run

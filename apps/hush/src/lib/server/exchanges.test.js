@@ -18,6 +18,7 @@ import { formatExchangeSettings } from '$lib/records/exchangeSettings.js';
 import {
 	Refusal,
 	bindSelf,
+	executePlan,
 	linkForSlot,
 	previewJoin,
 	reconcileExchange,
@@ -819,6 +820,37 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([W.joe]);
 		await reconcileExchange(ctx, EX, ORG);
 		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([]);
+	});
+
+	it('a stale plan’s grant that lands after the write-off is skipped: its premise is re-read first', async () => {
+		const { world, ctx } = await sharedThree();
+		// A reconcile reads the roster while it still says W.joe…
+		const stale = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+		// …Joe stops sharing, and later reconciles revoke and write it off…
+		await share(ctx, JOE, null);
+		await reconcileExchange(ctx, EX, ORG);
+		await reconcileExchange(ctx, EX, ORG);
+		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([]);
+		// …then the stale reconcile's steps run, through the service's executor.
+		const done = await executePlan(ctx, EX, plan(stale, new Date()));
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		expect(roleOnList(world, W.joe, ORG)).toBeNull();
+		expect(
+			done
+				.filter((d) => d.step.type === 'ensureRole' && d.step.entityId === W.joe)
+				.map((d) => d.outcome)
+		).toEqual(['superseded', 'superseded']);
+		// Grants whose premise still holds go through.
+		expect(roleOnList(world, W.may, ORG)).toBe('viewer');
+	});
+
+	it('a stale plan can’t grant a giver whose slot was removed', async () => {
+		const { world, ctx } = await sharedThree();
+		world.setRole(W.may, JOE, null);
+		const stale = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+		/** @type {any} */ (world.entities.get(EX)).elements.get(SLOT.joe).archived = true;
+		await executePlan(ctx, EX, plan(stale, new Date()));
+		expect(roleOnList(world, W.may, JOE)).toBeNull();
 	});
 
 	it('a share call that dies after its roster write is finished by the next reconcile', async () => {

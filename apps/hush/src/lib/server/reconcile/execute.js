@@ -185,6 +185,12 @@ const isStale = (err) =>
  * @property {number} [maxAttempts] Reads-and-writes per role delta before
  *   giving up as `conflict`. Default 5.
  * @property {() => Date} [now]
+ * @property {(step: import('./steps.js').EnsureRoleStep) => Promise<boolean>} [premise]
+ *   Asked just before each `ensureRole` is applied: does the reason it was
+ *   planned still hold, as djibb reads now? `false` skips it as
+ *   `superseded`. Plans are made from a snapshot and reconciles aren't
+ *   serialized, so a grant planned before an unshare could otherwise land
+ *   after the revokes were written off. Default: always holds.
  */
 
 /**
@@ -199,7 +205,8 @@ export async function execute(gateway, steps, opts = {}) {
 	const {
 		onNotice = async () => {},
 		maxAttempts = 5,
-		now = () => new Date()
+		now = () => new Date(),
+		premise = async () => true
 	} = opts;
 	/** @type {StepResult[]} */
 	const done = [];
@@ -207,7 +214,15 @@ export async function execute(gateway, steps, opts = {}) {
 		try {
 			done.push({
 				step,
-				outcome: await applyStep(gateway, step, { onNotice, maxAttempts, now })
+				outcome:
+					step.type === 'ensureRole' && !(await premise(step))
+						? 'superseded'
+						: await applyStep(gateway, step, {
+								onNotice,
+								maxAttempts,
+								now,
+								premise
+							})
 			});
 		} catch (err) {
 			throw new ExecuteError(done, toStepError(step, err));

@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatRosterSlot } from '$lib/records/rosterSlot.js';
 import {
+	grantWanted,
 	plan,
 	planBind,
 	planRelease,
@@ -550,6 +551,39 @@ describe('plan (shared lists, S5)', () => {
 	});
 });
 
+describe('grantWanted (a grant’s premise, re-checked before it is written)', () => {
+	const rows = [
+		{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA' },
+		{ slotId: 'i/b', accountId: 'a/b' },
+		{ slotId: 'i/c', accountId: 'a/c' }
+	];
+
+	it('holds for a live giver on a list a live, qualified linker brings', () => {
+		const s = snap({ rows, shared: { 'l/WA': 'admin' } });
+		expect(grantWanted(s, 'l/WA', 'a/b')).toBe(true);
+		// Never for its bringer, a removed giver, or a stranger.
+		expect(grantWanted(s, 'l/WA', 'a/a')).toBe(false);
+		expect(grantWanted(snap({ rows, slots: ['i/a', 'i/c'], shared: { 'l/WA': 'admin' } }), 'l/WA', 'a/b')).toBe(false);
+		expect(grantWanted(s, 'l/WA', 'a/zed')).toBe(false);
+	});
+
+	it('fails once the list is unshared, the linker can’t share it, the service isn’t admin, or the Exchange closed', () => {
+		const unshared = snap({
+			rows: [{ ...rows[0], wishlistId: null, unshared: ['l/WA'] }, ...rows.slice(1)],
+			shared: { 'l/WA': { service: 'admin', members: { 'a/a': 'owner' } } }
+		});
+		expect(grantWanted(unshared, 'l/WA', 'a/b')).toBe(false);
+		expect(
+			grantWanted(snap({ rows, shared: { 'l/WA': { service: 'admin', members: { 'a/a': 'editor' } } } }), 'l/WA', 'a/b')
+		).toBe(false);
+		expect(grantWanted(snap({ rows, shared: { 'l/WA': 'viewer' } }), 'l/WA', 'a/b')).toBe(false);
+		expect(grantWanted(snap({ rows, shared: {} }), 'l/WA', 'a/b')).toBe(false);
+		expect(
+			grantWanted(snap({ rows, serviceRole: 'viewer', shared: { 'l/WA': 'admin' } }), 'l/WA', 'a/b')
+		).toBe(false);
+	});
+});
+
 describe('plan (Unshared: tombstones)', () => {
 	// a used to bring l/W1, which the service shared with b and c.
 	const rows = [
@@ -624,6 +658,51 @@ describe('plan (Unshared: tombstones)', () => {
 			ofType(plan(again, NOW), 'ensureAbsent').filter((st) => st.entityId === 'l/W1')
 		).toEqual([]);
 		expect(rosterWrites(plan(again, NOW))).toHaveLength(1);
+	});
+
+	it('owes a tombstoned list to a giver whose slot was removed in the same window', () => {
+		// a shared l/W1 and b got viewer; the Organizer removed b; a stopped
+		// sharing; no reconcile ran in between.
+		const s = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', unshared: ['l/W1'] },
+				{ slotId: 'i/b', accountId: 'a/b' },
+				{ slotId: 'i/c', accountId: 'a/c' }
+			],
+			slots: ['i/a', 'i/c'],
+			shared: {
+				'l/W1': {
+					service: 'admin',
+					members: { 'a/a': 'owner' },
+					granted: ['a/b', 'a/c']
+				}
+			}
+		});
+		const steps = plan(s, NOW);
+		expect(ofType(steps, 'ensureAbsent')).toEqual([
+			revoke('l/W1', 'a/b'),
+			revoke('l/W1', 'a/c')
+		]);
+		// Nothing written off while b still holds it.
+		expect(rosterWrites(steps)).toEqual([]);
+
+		// Once only b's viewer is left, neither the tombstone nor b's line
+		// is written off.
+		const bLeft = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', unshared: ['l/W1'] },
+				{ slotId: 'i/b', accountId: 'a/b' },
+				{ slotId: 'i/c', accountId: 'a/c' }
+			],
+			slots: ['i/a', 'i/c'],
+			shared: {
+				'l/W1': { service: 'admin', members: { 'a/a': 'owner' }, granted: ['a/b'] }
+			}
+		});
+		expect(ofType(plan(bLeft, NOW), 'ensureAbsent')).toEqual([
+			revoke('l/W1', 'a/b')
+		]);
+		expect(rosterWrites(plan(bLeft, NOW))).toEqual([]);
 	});
 
 	it('keeps the tombstone when the list was not read at all', () => {

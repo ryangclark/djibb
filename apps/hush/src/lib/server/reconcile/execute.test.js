@@ -805,6 +805,33 @@ describe('final refusals (djibb #164)', () => {
 		expect(memberOutcomes(world)).toEqual([]);
 	});
 
+	it('re-checks a grant’s premise just before writing it, and skips it as superseded when it no longer holds', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/may', ENTITY, 'Wishlist');
+		world.setRole(ENTITY, SERVICE_ACCOUNT_ID, 'admin');
+		/** @type {string[]} */
+		const asked = [];
+		const done = await execute(
+			world.gateway(SERVICE_ACCOUNT_ID),
+			[
+				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/joe', role: 'viewer', mode: 'atLeast' },
+				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/ann', role: 'viewer', mode: 'atLeast' },
+				{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x', onlyIf: 'viewer' }
+			],
+			{
+				premise: async (step) => {
+					asked.push(step.accountId);
+					return step.accountId !== 'a/joe';
+				}
+			}
+		);
+		expect(asked).toEqual(['a/joe', 'a/ann']);
+		expect(done.map((d) => d.outcome)).toEqual(['superseded', 'changed', 'unchanged']);
+		const rules = world.entities.get(ENTITY)?.rules.authorized_accounts;
+		expect(rules?.['a/joe']).toBeUndefined();
+		expect(rules?.['a/ann']).toEqual({ role: 'viewer' });
+	});
+
 	it('ensureAbsent onlyIf viewer removes a viewer, and leaves a human-granted editor alone', async () => {
 		const world = createMemoryDjibb();
 		await world.plant('a/may', ENTITY, 'Wishlist');
