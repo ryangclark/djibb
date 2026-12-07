@@ -159,17 +159,16 @@
 		claims && claimsId ? claimRows(claims.data, claimsId) : []
 	);
 	// Which claims are mine (S7): the service's answer, from Claims(W)'s
-	// audit log and told only to me, plus what I claimed on this screen.
-	// Without an answer (the service down), this device's cache stands in.
+	// audit log and told only to me, for every row that log knows; my
+	// device's claims for rows still on their way to djibb. Without an
+	// answer (the service down), this device's cache stands in.
 	let session = $state.raw(/** @type {Set<string>} */ (new Set()));
-	const mine = $derived(
-		mineOf(
-			claimsId ? view?.visible?.mine?.[claimsId] : undefined,
-			localStore,
-			accountId,
-			session
-		)
-	);
+	const answer = $derived.by(() => {
+		const answered = claimsId ? view?.visible?.mine?.[claimsId] : undefined;
+		if (!claimsId || !answered) return undefined;
+		return { mine: answered, known: view?.visible?.known?.[claimsId] ?? [] };
+	});
+	const mine = $derived(mineOf(answer, localStore, accountId, session));
 	// Names on claims (S7): only the ones the service vouched for, as the
 	// name everyone here knows the signer by. Never a row's own `Signed:`.
 	const named = $derived(

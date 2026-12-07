@@ -48,6 +48,11 @@ import { parseClaimRecord } from '$lib/records/claimRecord.js';
  * @property {Record<string, VisibleClaims>} claims Keyed by the shared list.
  * @property {Record<string, string[]>} mine Claims id → the row ids the
  *   caller wrote there. Absent for a Claims whose log this run didn't read.
+ * @property {Record<string, string[]>} known Claims id → every row id the
+ *   log has a create for, sorted: what `mine` could have said anything
+ *   about. A row the client wrote that isn't here hasn't reached djibb yet,
+ *   so its device cache may still count it (`mineOf`). Givers read every
+ *   row of Claims(W) anyway; this names nobody.
  * @property {Record<string, Record<string, string>>} signed Claims id →
  *   row id → the signer's slot id here.
  * @property {string | null} inbox
@@ -89,7 +94,7 @@ export function visibleTo(snapshot, caller, results = []) {
 	const { claims, inboxes, serviceAccountId } = snapshot;
 	const live = liveRows(snapshot);
 	if (!live.some((r) => r.accountId === caller)) {
-		return { claims: {}, mine: {}, signed: {}, inbox: null };
+		return { claims: {}, mine: {}, known: {}, signed: {}, inbox: null };
 	}
 
 	/** @param {import('./snapshot.js').DerivedEntity | undefined} d */
@@ -109,6 +114,8 @@ export function visibleTo(snapshot, caller, results = []) {
 	const out = {};
 	/** @type {Visible['mine']} */
 	const mine = {};
+	/** @type {Visible['known']} */
+	const known = {};
 	/** @type {Visible['signed']} */
 	const signed = {};
 	for (const r of live) {
@@ -122,6 +129,7 @@ export function visibleTo(snapshot, caller, results = []) {
 		if (!c?.audited || !c.entity || id in mine) continue;
 		const ledger = claimLedger(c.audit, serviceAccountId);
 		mine[id] = minesOf(ledger, caller);
+		known[id] = [...ledger.keys()].sort();
 		/** @type {Record<string, string>} */
 		const names = {};
 		for (const item of c.entity.items) {
@@ -135,5 +143,5 @@ export function visibleTo(snapshot, caller, results = []) {
 		signed[id] = names;
 	}
 
-	return { claims: out, mine, signed, inbox: owned(inboxes[caller]) };
+	return { claims: out, mine, known, signed, inbox: owned(inboxes[caller]) };
 }

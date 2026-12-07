@@ -126,7 +126,12 @@ export const GRANT_KINDS = ['exchange', 'shared-list', 'claims'];
  *   service's own hidden entities) any non-owner role is removed.
  * @typedef {{ type: 'ensureItem', entityId: string, item: ItemSpec }} EnsureItemStep
  * @typedef {{ type: 'ensureItemFields', entityId: string, itemId: string, fields: ItemFields, plannedFrom: ItemFields }} EnsureItemFieldsStep
- * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity, plannedFrom: import('../djibb/gateway.js').Quantity }} EnsureItemQuantityStep
+ * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity, plannedFrom: import('../djibb/gateway.js').Quantity, restore?: { author: string, seenSeq: number } }} EnsureItemQuantityStep
+ *   `restore` (S7): a claim count put back to its author's. Just before the
+ *   write, the repair runner reads the newest audit page and skips the step
+ *   if the author wrote to the row after `seenSeq` (the last log entry the
+ *   plan saw): their own write, even one setting the very value the restore
+ *   was planned from, is never undone.
  * @typedef {{ type: 'ensureArchived', entityId: string, itemId: string }} EnsureArchivedStep
  * @typedef {{ type: 'ensureNotice', accountId: string, kind: NoticeKind, dedupeKey: string }} EnsureNoticeStep
  * @typedef {{ type: 'ensureGiftees', entityId: string, wishlistId: string, accounts: string[] }} EnsureGifteesStep

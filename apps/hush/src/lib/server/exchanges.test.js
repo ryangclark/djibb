@@ -31,6 +31,8 @@ import {
 import { loadSnapshot } from './reconcile/snapshot.js';
 import { plan, planShare } from './reconcile/plan.js';
 import { ExecuteError, execute } from './reconcile/execute.js';
+import { planRepairs } from './reconcile/integrity.js';
+import { repair } from './reconcile/repair.js';
 
 const ring = { current: 'A', keys: { A: 'test-key-A-0123456789abcdef' } };
 
@@ -51,10 +53,10 @@ function counting(ctx) {
 			reads.push(id);
 			return ctx.gateway.readEntity(id);
 		},
-		/** @param {string} id */
-		readAudit: (id) => {
+		/** @param {string} id @param {{ maxPages?: number }} [opts] */
+		readAudit: (id, opts) => {
 			audits.push(id);
-			return ctx.gateway.readAudit(id);
+			return ctx.gateway.readAudit(id, opts);
 		}
 	};
 	return { ctx: { ...ctx, gateway }, reads, audits };
@@ -1595,6 +1597,10 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 		const ROW_C = 'i/JoeClaimAAAAAAAAAAAA';
 		const SCARF = 'i/RyanScarfAAAAAAAAAAA';
 
+		/** @param {import('./djibb/memory.js').MemoryDjibb} world @param {string} id @param {string} account */
+		const roleOnClaims = (world, id, account) =>
+			world.entities.get(id)?.rules.authorized_accounts[account]?.role ?? null;
+
 		/** @param {'now' | 'on the day' | 'never'} sign @param {string} [extra] */
 		const text = (sign, extra = '') =>
 			`A note\n\nExchange: ${EX}\nSign: ${sign}\nItem: Scarf${extra}`;
@@ -1712,11 +1718,147 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			await setCount(world, JOE, ROW_B, 5);
 			const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
 			await setCount(world, MAY, ROW_B, 1);
-			const results = await executePlan(ctx, EX, plan(s, new Date()));
+			const results = await repair(ctx.gateway, planRepairs(s));
 			expect(
 				results.find((r) => r.step.type === 'ensureItemQuantity')?.outcome
 			).toBe('superseded');
 			expect((await row(world, ROW_B)).count).toBe(1);
+		});
+
+		it('never undoes the author’s own write after the snapshot, even one setting the very value the restore planned from', async () => {
+			const { world, ctx } = await tampered();
+			await reconcileExchange(ctx, EX, ORG);
+			// C zeroes B's row; a reconcile reads it and plans 0 → 2.
+			await setCount(world, JOE, ROW_B, 0);
+			const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
+			const steps = planRepairs(s);
+			expect(steps).toEqual([
+				expect.objectContaining({ type: 'ensureItemQuantity', itemId: ROW_B })
+			]);
+			// Then B retracts: 0 again, by B. The count reads as planned…
+			await setCount(world, MAY, ROW_B, 0);
+			const results = await repair(ctx.gateway, steps);
+			// …but the newest log page shows B's own write: skipped.
+			expect(results.map((r) => r.outcome)).toEqual(['superseded']);
+			expect((await row(world, ROW_B)).count).toBe(0);
+			// And the next reconcile keeps B's 0: it's B's last write.
+			await reconcileExchange(ctx, EX, ORG);
+			expect((await row(world, ROW_B)).count).toBe(0);
+		});
+
+		it('the reviewer’s long forged row is left alone, and never stops a reconcile or a sign', async () => {
+			const { world, ctx } = await tampered();
+			let forged = `Exchange: ${EX}\nSign: never\nSigned:${MAY}\n`;
+			while (forged.length + 13 <= 19_994) forged += 'Item:a\n';
+			forged = `${forged}Item:`.padEnd(19_994, 'a');
+			await writeRow(world, JOE, { id: 'i/JoeLongForgedAAAAAA', description: forged });
+			const claimsId = await ids(ring).claims(W.ryan);
+			const joe = await reconcileExchange(ctx, EX, JOE);
+			// The answer came back, with the rest repaired.
+			expect(joe.visible.claims[W.ryan]?.claimsId).toBe(claimsId);
+			expect((await row(world, ROW_C)).description).not.toContain('Signed:');
+			// The long row is untouched (no write djibb would refuse), and
+			// names nobody.
+			expect((await row(world, 'i/JoeLongForgedAAAAAA')).description).toBe(forged);
+			expect(joe.visible.signed[claimsId]).toEqual({ [ROW_B]: SLOT.may });
+			// No refused write was even sent.
+			expect(
+				world.outcomes.filter((o) => o.id === claimsId && typeof o.outcome === 'object')
+			).toEqual([]);
+			// Signing still works for everyone else.
+			await writeRow(world, MAY, { id: ROW_B2, description: text('never') });
+			expect(await signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B2 })).toEqual({
+				claimId: ROW_B2,
+				signed: true
+			});
+		});
+
+		it('a repair that fails outright never fails the reconcile or its role steps', async () => {
+			const { world, ctx } = await tampered();
+			const claimsId = await ids(ring).claims(W.ryan);
+			// Every write to Claims(W.ryan) blows up in transport.
+			const broken = {
+				...ctx,
+				gateway: {
+					...ctx.gateway,
+					/** @type {typeof ctx.gateway.apply} */
+					apply: async (id, mutations) => {
+						if (id === claimsId && mutations.some((m) => m.name !== 'changeMemberRole'))
+							throw new GatewayError('transport', 'boom');
+						return ctx.gateway.apply(id, mutations);
+					}
+				}
+			};
+			// A role step is owed in the same run: Joe lost checker somehow.
+			world.setRole(claimsId, JOE, null);
+			/** @type {unknown[][]} */
+			const errors = [];
+			const spy = console.error;
+			console.error = (...a) => errors.push(a);
+			try {
+				const view = await reconcileExchange(broken, EX, JOE);
+				expect(view.visible.claims[W.ryan]?.claimsId).toBe(claimsId);
+			} finally {
+				console.error = spy;
+			}
+			expect(roleOnClaims(world, claimsId, JOE)).toBe('checker');
+			expect((await row(world, ROW_C)).description).toContain('Signed:');
+			expect(errors.some((e) => String(e[0]).includes('Claims repair failed'))).toBe(true);
+		});
+
+		it('sends each Claims’ repairs as one push, and repairs at most 20 rows a run', async () => {
+			const { world, ctx } = await tampered();
+			await setCount(world, JOE, ROW_B, 0);
+			const claimsId = await ids(ring).claims(W.ryan);
+			const before = world.pushes.length;
+			await reconcileExchange(ctx, EX, ORG);
+			const repairs = world.pushes
+				.slice(before)
+				.filter((p) => p.id === claimsId && p.accountId === SERVICE_ACCOUNT_ID);
+			expect(repairs).toEqual([
+				expect.objectContaining({
+					names: ['setItemQuantity', 'setItemFields', 'setItemFields']
+				})
+			]);
+
+			// 25 forged rows: 20 repaired now, the rest by the next reconcile.
+			for (let i = 0; i < 25; i++) {
+				await writeRow(world, JOE, {
+					id: `i/JoeBulk${String(i).padStart(2, '0')}AAAAAAAAAA`,
+					description: text('never', `\nSigned: ${MAY}`)
+				});
+			}
+			const forgedLeft = async () =>
+				[...(world.entities.get(claimsId)?.elements.values() ?? [])].filter(
+					(e) => e.id.startsWith('i/JoeBulk') && e.description.includes('Signed:')
+				).length;
+			await reconcileExchange(ctx, EX, ORG);
+			expect(await forgedLeft()).toBe(5);
+			await reconcileExchange(ctx, EX, ORG);
+			expect(await forgedLeft()).toBe(0);
+		});
+
+		it('fails soft on a Claims log past its page budget: no repair, mine or names for it, the answer still comes', async () => {
+			const { world, ctx } = await tampered();
+			await setCount(world, JOE, ROW_B, 0);
+			const claimsId = await ids(ring).claims(W.ryan);
+			/** @type {unknown[][]} */
+			const errors = [];
+			const spy = console.error;
+			console.error = (...a) => errors.push(a);
+			/** @type {Awaited<ReturnType<typeof reconcileExchange>>} */
+			let view;
+			try {
+				// A budget of 0 pages: every Claims log is past it.
+				view = await reconcileExchange({ ...ctx, claimsAuditPages: 0 }, EX, MAY);
+			} finally {
+				console.error = spy;
+			}
+			expect(view.visible.claims[W.ryan]?.claimsId).toBe(claimsId);
+			expect(view.visible.mine[claimsId]).toBeUndefined();
+			expect(view.visible.signed[claimsId]).toBeUndefined();
+			expect((await row(world, ROW_B)).count).toBe(0);
+			expect(errors.some((e) => String(e[0]).includes('page budget'))).toBe(true);
 		});
 
 		it('done: a forged `Signed: <B>` on C’s row is removed; B’s named claim is signed by the service', async () => {
@@ -1777,13 +1919,7 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			const writes = (await serviceWrites(world)).length;
 			expect(writes).toBe(3); // restore B, sign B, strip C
 			const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
-			expect(
-				plan(s, new Date()).filter((st) =>
-					['ensureItemQuantity', 'ensureItemFields'].includes(st.type) &&
-					'entityId' in st &&
-					st.entityId === s.claims[W.ryan].id
-				)
-			).toEqual([]);
+			expect(planRepairs(s)).toEqual([]);
 			await reconcileExchange(ctx, EX, JOE);
 			expect((await serviceWrites(world)).length).toBe(writes);
 		});
@@ -1802,27 +1938,27 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 				loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true }),
 				loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true })
 			]);
-			const [p1, p2] = [plan(s1, new Date()), plan(s2, new Date())];
+			const [p1, p2] = [planRepairs(s1), planRepairs(s2)];
 			expect(p1).toEqual(p2);
+			expect(plan(s1, new Date())).toEqual(plan(s2, new Date()));
 			expect(p1.filter((st) => st.type === 'ensureItemQuantity')).toHaveLength(1);
 
 			const [r1, r2] = await Promise.all([
-				executePlan(ctx, EX, p1),
-				executePlan(ctx, EX, p2)
+				repair(ctx.gateway, p1),
+				repair(ctx.gateway, p2)
 			]);
 			// One end state: restored once, stripped once.
 			expect((await row(world, ROW_B)).count).toBe(2);
 			expect((await row(world, 'i/JoeForgedAgainAAAAAA')).description).not.toContain(
 				'Signed:'
 			);
+			// Exactly one restore and one strip landed (the other run's
+			// compare-and-set writes were skipped by djibb), and both runs read
+			// the rows back as wanted.
 			expect((await serviceWrites(world)).length - before).toBe(2);
-			// Each run says so: one wrote, the other found it done or moved.
-			const q = (/** @type {typeof r1} */ r) =>
-				r.find((x) => x.step.type === 'ensureItemQuantity')?.outcome;
-			expect([q(r1), q(r2)].sort()).toEqual(
-				expect.arrayContaining(['changed'])
-			);
-			expect([q(r1), q(r2)].filter((o) => o === 'changed')).toHaveLength(1);
+			for (const r of [...r1, ...r2]) {
+				expect(['changed', 'unchanged']).toContain(r.outcome);
+			}
 
 			// And two whole reconciles at once converge too.
 			await setCount(world, JOE, ROW_B, 7);
@@ -1871,18 +2007,38 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 				expect((await row(world, ROW_B2)).description).toContain(`Signed: ${MAY}`);
 			});
 
-			it('refuses someone else’s row, a row not there yet, and a Claims that isn’t the service’s, alike', async () => {
+			it('refuses someone else’s row, a row not there yet, a Claims that isn’t the service’s, and a caller who isn’t a giver there now, alike', async () => {
 				const { world, ctx } = await tampered();
+				const claimsId = await ids(ring).claims(W.ryan);
 				for (const [caller, input] of /** @type {const} */ ([
 					[JOE, { wishlistId: W.ryan, claimId: ROW_B }],
 					[MAY, { wishlistId: W.ryan, claimId: 'i/NotThereYetAAAAAAAAA' }],
-					[MAY, { wishlistId: 'l/NoSuchWishlistAAAAAA', claimId: ROW_B }]
+					[MAY, { wishlistId: 'l/NoSuchWishlistAAAAAA', claimId: ROW_B }],
+					[ORG, { wishlistId: W.ryan, claimId: ROW_B }]
 				])) {
 					expect((await refused(signClaim(ctx, caller, input))).reason).toBe(
 						'not-found'
 					);
 				}
+				// B, its author, once no longer a checker there: refused too.
+				world.setRole(claimsId, MAY, null);
+				expect(
+					(await refused(signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B })))
+						.reason
+				).toBe('not-found');
 				expect((await row(world, ROW_B)).description).not.toContain(`Signed: ${JOE}`);
+			});
+
+			it('reads the log only after the row and the caller check out', async () => {
+				const { ctx } = await tampered();
+				const counted = counting(ctx);
+				await refused(
+					signClaim(counted.ctx, MAY, { wishlistId: W.ryan, claimId: 'i/NotThereYetAAAAAAAAA' })
+				);
+				await refused(signClaim(counted.ctx, ORG, { wishlistId: W.ryan, claimId: ROW_B }));
+				expect(counted.audits).toEqual([]);
+				await signClaim(counted.ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B });
+				expect(counted.audits).toHaveLength(1);
 			});
 		});
 	});

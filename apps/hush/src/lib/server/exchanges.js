@@ -15,8 +15,18 @@
 
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { ExecuteError, StepError, execute } from './reconcile/execute.js';
-import { loadClaims, loadSnapshot } from './reconcile/snapshot.js';
-import { claimLedger, integritySteps } from './reconcile/integrity.js';
+import {
+	CLAIMS_AUDIT_PAGES,
+	loadClaims,
+	loadSnapshot
+} from './reconcile/snapshot.js';
+import {
+	MAX_REPAIRS_PER_RUN,
+	claimLedger,
+	integritySteps,
+	planRepairs
+} from './reconcile/integrity.js';
+import { repair } from './reconcile/repair.js';
 import {
 	claimsGrantWanted,
 	claimsOffFor,
@@ -57,6 +67,8 @@ import {
  * @property {import('./djibb/gateway.js').DjibbGateway} gateway Acting as the service.
  * @property {import('./ids.js').Ids} ids
  * @property {() => Date} [now]
+ * @property {number} [claimsAuditPages] The page budget per Claims(W) log
+ *   (`CLAIMS_AUDIT_PAGES` by default; tests lower it).
  */
 
 /**
@@ -135,7 +147,7 @@ export class Refusal extends Error {
 /**
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
- * @param {{ hidden?: boolean, shared?: boolean, claims?: boolean }} [opts]
+ * @param {{ hidden?: boolean, shared?: boolean, claims?: boolean, claimsAuditPages?: number }} [opts]
  */
 async function load(ctx, exchangeId, opts = { hidden: false }) {
 	try {
@@ -496,7 +508,10 @@ const slotName = (s, slotId) =>
  * @param {string} caller
  */
 export async function reconcileExchange(ctx, exchangeId, caller) {
-	const s = await load(ctx, exchangeId, { hidden: true });
+	const s = await load(ctx, exchangeId, {
+		hidden: true,
+		claimsAuditPages: ctx.claimsAuditPages
+	});
 	if (!isExchange(s)) throw new Refusal('not-found');
 	const member =
 		roleOn(s, caller) !== null ||
@@ -504,6 +519,10 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 	if (!member) throw new Refusal('not-member');
 	const steps = plan(s, (ctx.now ?? (() => new Date()))());
 	const results = await run(ctx, steps, exchangeId);
+	// S7: Claims repairs, after the role steps and apart from them. The
+	// runner never throws: a repair that fails is logged and left to the
+	// next reconcile, and this answer goes out regardless.
+	await repair(ctx.gateway, planRepairs(s));
 	// A Claims entity this run created is the caller's to use at once: read
 	// the Claims back (the owner check is what makes an id visible), so
 	// the first giver to open a list can claim on it without a second call.
@@ -557,23 +576,46 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
  * @returns {Promise<{ claimId: string, signed: true }>}
  */
 export async function signClaim(ctx, caller, { wishlistId, claimId }) {
-	const c = await loadClaims(ctx.gateway, ctx.ids, wishlistId, { audit: true });
-	if (!c.entity || !c.entity.items.some((i) => i.id === claimId)) {
+	// The entity first, and only then its log: a row that isn't there, or a
+	// caller who isn't a giver on it now, costs no log read.
+	const found = await loadClaims(ctx.gateway, ctx.ids, wishlistId, {
+		audit: false
+	});
+	if (
+		!found.entity ||
+		!found.entity.items.some((i) => i.id === claimId) ||
+		found.entity.rules.authorized_accounts[caller]?.role !== 'checker'
+	) {
 		throw new Refusal('not-found');
 	}
-	const ledger = claimLedger(c.audit, ctx.gateway.accountId);
+	/** @type {import('./djibb/gateway.js').AuditEntry[]} */
+	let audit;
+	try {
+		audit = await ctx.gateway.readAudit(found.id, {
+			maxPages: ctx.claimsAuditPages ?? CLAIMS_AUDIT_PAGES
+		});
+	} catch (err) {
+		if (err instanceof GatewayError && err.code === 'tooLong') {
+			throw new Refusal('busy');
+		}
+		throw err;
+	}
+	const c = { ...found, audit, audited: true };
+	const ledger = claimLedger(audit, ctx.gateway.accountId);
 	if (ledger.get(claimId)?.author !== caller) throw new Refusal('not-found');
 	const steps = integritySteps(c, ctx.gateway.accountId, {
 		sign: new Set([claimId]),
-		ledger
+		ledger,
+		maxRows: MAX_REPAIRS_PER_RUN
 	});
-	try {
-		await execute(ctx.gateway, steps, { now: ctx.now });
-	} catch (err) {
-		// A row that moved since the read (a racing reconcile signed it) is
-		// `superseded`, not an error. This is a write that failed outright:
-		// the next reconcile signs a `Sign: now` row anyway.
-		if (!(err instanceof ExecuteError)) throw err;
+	const results = await repair(ctx.gateway, steps);
+	// The caller's own row: a write that failed outright (not one a racing
+	// reconcile already made, which reads as superseded or unchanged).
+	if (
+		results.some(
+			(r) => r.step.itemId === claimId && r.outcome === 'failed'
+		)
+	) {
 		throw new Refusal('busy');
 	}
 	return { claimId, signed: true };

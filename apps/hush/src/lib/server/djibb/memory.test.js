@@ -382,6 +382,26 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		).rejects.toBeInstanceOf(GatewayError);
 	});
 
+	it('pages the audit log as djibb does: a page budget, and the newest page alone', async () => {
+		const world = createMemoryDjibb({ auditPage: 2 });
+		await world.plant(SERVICE_ACCOUNT_ID, ID);
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		for (let i = 0; i < 4; i++) {
+			await hush.apply(ID, [
+				{
+					name: 'setItemQuantity',
+					args: { itemId: 'i/none', quantity: { target_value: 1, unit: '', value: 1 } }
+				}
+			]);
+		}
+		// 5 entries, 2 a page: 3 pages.
+		expect(await hush.readAudit(ID, { maxPages: 3 })).toHaveLength(5);
+		await expect(hush.readAudit(ID, { maxPages: 2 })).rejects.toMatchObject({
+			code: 'tooLong'
+		});
+		expect((await hush.readRecentAudit(ID)).map((e) => e.seq)).toEqual([5, 4]);
+	});
+
 	it('refuses mutators off the never-do allowlist before they are sent', async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);

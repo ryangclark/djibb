@@ -17,9 +17,12 @@
  *   `setItemQuantity`'s `quantity`. A skipped write (a missed `expected`)
  *   changed nothing and doesn't count.
  * - **The service's text**: the row's description was last written by the
- *   service's own `setItemFields`. Only the service can write text after
+ *   service's own `setItemFields`, **and** the row reads exactly what that
+ *   write set (`serviceDescription`). Only the service can write text after
  *   creation (`setItemFields` needs `EDIT_ROLES`), so once it has, every
- *   `Signed:` there is its own.
+ *   `Signed:` there is its own. The exact match matters because the entity
+ *   and its log are two reads: a log read after the service's rewrite must
+ *   not vouch for the giver's older text an earlier entity read returned.
  *
  * The rules:
  *
@@ -37,8 +40,20 @@
  * count, and after the rewrite its text is the service's. A row the log
  * can't attribute (no create seen, or a null author) is never restored or
  * signed; a `Signed:` on it is still removed, erring toward anonymity.
+ *
+ * Bounds (review of #212):
+ *
+ * - A rewrite longer than djibb's cap (`MAX_DESCRIPTION`; the codec writes
+ *   `Item:a` back as `Item: a`, so a near-cap row can grow) is never
+ *   planned: djibb would refuse it on every run. That row keeps its text,
+ *   and since names never come from row text, it names nobody in Hush.
+ * - At most `MAX_REPAIRS_PER_RUN` rows per run (`planRepairs`); the rest
+ *   wait for the next reconcile.
+ * - A restore carries its author and the last log entry the plan saw, so
+ *   the repair runner (`repair.js`) can skip it if the author wrote since.
  */
 
+import { TEXT_LIMITS } from '@djibb/protocol/list';
 import { canonicalQuantity, sameQuantity } from '../djibb/gateway.js';
 import {
 	hasSignedLine,
@@ -58,7 +73,24 @@ import {
  * @property {Quantity | null} authorQuantity The author's latest written
  *   Quantity, or `null` when the log doesn't hold a readable one.
  * @property {boolean} serviceText The description was last written by the service.
+ * @property {string | null} serviceDescription What the service wrote then
+ *   (`null` unless `serviceText`). A row's text counts as the service's only
+ *   when it reads exactly this: the entity and the log are separate reads,
+ *   so a log newer than the entity must not vouch for older text.
  */
+
+/** djibb refuses a longer item description (`TEXT_LIMITS.item.description`). */
+export const MAX_DESCRIPTION = TEXT_LIMITS.item.description;
+
+/**
+ * Is this row's text, as read, the service's own?
+ *
+ * @param {{ description: string }} row
+ * @param {RowLedger | undefined} e
+ */
+function serviceWrote(row, e) {
+	return Boolean(e?.serviceText && e.serviceDescription === row.description);
+}
 
 /** @param {unknown} v @returns {Quantity | null} */
 function quantityOf(v) {
@@ -89,10 +121,12 @@ export function claimLedger(audit, serviceAccountId) {
 			const id = str(a.item?.id);
 			// A repeat create is djibb's quiet no-op: the first one stands.
 			if (!id || rows.has(id)) continue;
+			const byService = e.accountId === serviceAccountId;
 			rows.set(id, {
 				author: e.accountId,
 				authorQuantity: e.accountId ? quantityOf(a.item?.value) : null,
-				serviceText: e.accountId === serviceAccountId
+				serviceText: byService,
+				serviceDescription: byService ? (str(a.item?.description) ?? '') : null
 			});
 		} else if (e.name === 'setItemQuantity') {
 			const row = rows.get(str(a.itemId) ?? '');
@@ -104,6 +138,9 @@ export function claimLedger(audit, serviceAccountId) {
 			if (!row) continue;
 			if (a.fields?.description !== undefined) {
 				row.serviceText = e.accountId === serviceAccountId;
+				row.serviceDescription = row.serviceText
+					? str(a.fields.description)
+					: null;
 			}
 			if (a.fields?.value !== undefined && row.author && e.accountId === row.author) {
 				row.authorQuantity = quantityOf(a.fields.value);
@@ -127,7 +164,7 @@ export function signerOf(row, ledger) {
 	const e = ledger.get(row.id);
 	if (!e) return null;
 	const record = parseClaimRecord(row.description);
-	if (e.serviceText) return record.signed;
+	if (serviceWrote(row, e)) return record.signed;
 	return e.author && record.sign === 'now' ? e.author : null;
 }
 
@@ -151,24 +188,32 @@ export function minesOf(ledger, account) {
  *
  * @param {import('./snapshot.js').ClaimsEntity} claims
  * @param {string} serviceAccountId
- * @param {{ sign?: ReadonlySet<string>, ledger?: Map<string, RowLedger> }} [opts]
+ * @param {{ sign?: ReadonlySet<string>, ledger?: Map<string, RowLedger>, maxRows?: number }} [opts]
  *   `sign`: rows whose author asked to sign them (the sign call).
  *   `ledger`: the log already read into one, to share the pass.
+ *   `maxRows`: repair at most this many rows (in id order); the rest wait
+ *   for the next run. A hostile giver can create rows to repair, so a run's
+ *   writes are bounded.
  * @returns {Step[]}
  */
 export function integritySteps(claims, serviceAccountId, opts = {}) {
 	if (!claims.entity || !claims.audited) return [];
 	const ledger = opts.ledger ?? claimLedger(claims.audit, serviceAccountId);
 	const sign = opts.sign ?? new Set();
+	const maxRows = opts.maxRows ?? Infinity;
+	const seenSeq = claims.audit.length ? claims.audit[claims.audit.length - 1].seq : 0;
 	/** @type {Step[]} */
 	const counts = [];
 	/** @type {Step[]} */
 	const texts = [];
+	let rows = 0;
 	const items = [...claims.entity.items].sort((a, b) =>
 		a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 	);
 	for (const item of items) {
+		if (rows >= maxRows) break;
 		const e = ledger.get(item.id);
+		let touched = false;
 
 		if (e?.author && e.authorQuantity && !sameQuantity(item.value, e.authorQuantity)) {
 			counts.push({
@@ -176,14 +221,16 @@ export function integritySteps(claims, serviceAccountId, opts = {}) {
 				entityId: claims.id,
 				itemId: item.id,
 				value: e.authorQuantity,
-				plannedFrom: item.value
+				plannedFrom: item.value,
+				restore: { author: e.author, seenSeq }
 			});
+			touched = true;
 		}
 
 		const asked = Boolean(e?.author && sign.has(item.id));
 		/** @type {string | null} */
 		let next = null;
-		if (e?.serviceText) {
+		if (e && serviceWrote(item, e)) {
 			// The service's own text: only an author's request changes it.
 			if (asked && parseClaimRecord(item.description).signed !== e.author) {
 				next = withSigned(item.description, e.author);
@@ -198,7 +245,15 @@ export function integritySteps(claims, serviceAccountId, opts = {}) {
 				next = withSigned(item.description, named);
 			}
 		}
-		if (next !== null && next !== item.description) {
+		// A rewrite djibb would refuse (it can outgrow the cap: `Item:a`
+		// reads back as `Item: a`) is never planned, or it would fail every
+		// run. The row stays as it is; names never come from row text, so a
+		// forged line there names nobody in Hush.
+		if (
+			next !== null &&
+			next !== item.description &&
+			next.length <= MAX_DESCRIPTION
+		) {
 			texts.push({
 				type: 'ensureItemFields',
 				entityId: claims.id,
@@ -206,7 +261,35 @@ export function integritySteps(claims, serviceAccountId, opts = {}) {
 				fields: { description: next },
 				plannedFrom: { description: item.description }
 			});
+			touched = true;
 		}
+		if (touched) rows++;
 	}
 	return [...counts, ...texts];
+}
+
+/** Rows repaired per run at most, across every Claims(W) (review of #212). */
+export const MAX_REPAIRS_PER_RUN = 20;
+
+/**
+ * The repair steps for every Claims(W) a snapshot read with its log, at
+ * most `MAX_REPAIRS_PER_RUN` rows in all (Wishlist id order, then row id).
+ * Pure; run after the role steps, apart from them (`repair.js`).
+ *
+ * @param {import('./snapshot.js').Snapshot} s
+ * @returns {Step[]}
+ */
+export function planRepairs(s) {
+	/** @type {Step[]} */
+	const out = [];
+	let left = MAX_REPAIRS_PER_RUN;
+	for (const w of Object.keys(s.claims).sort()) {
+		if (left <= 0) break;
+		const steps = integritySteps(s.claims[w], s.serviceAccountId, {
+			maxRows: left
+		});
+		left -= new Set(steps.map((st) => /** @type {any} */ (st).itemId)).size;
+		out.push(...steps);
+	}
+	return out;
 }

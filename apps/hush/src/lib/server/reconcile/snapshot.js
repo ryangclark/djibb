@@ -231,24 +231,57 @@ async function findOwnedWithAudit(gateway, candidates) {
 }
 
 /**
+ * The page budget for one Claims(W) log (200 entries a page): 10 pages,
+ * 2,000 entries. ADR 0006 expects tens of rows per Wishlist per year, so a
+ * real log stays far below it for decades, while a hostile one (a giver
+ * looping `setItemQuantity`) costs at most 10 subrequests per Claims per
+ * reconcile, which keeps a reconcile over a few Wishlists inside Workers'
+ * subrequest limit. Past it, the fix is a checkpointed cursor (GH #199).
+ */
+export const CLAIMS_AUDIT_PAGES = 10;
+
+/**
  * Claims(W) at its derived id (any key version), owned by the service or
  * read as missing, with its whole audit log when `audit` (the one read of
  * it per run: the integrity rules, "mine" and named claims all share it).
  *
+ * A log past `maxPages` pages fails soft: it is logged, and the Claims
+ * reads as not audited, so this run plans no repair on it and tells nobody
+ * "mine" or names there; everything else in the reconcile goes on.
+ *
  * @param {import('../djibb/gateway.js').DjibbGateway} gateway
  * @param {import('../ids.js').Ids} ids
  * @param {string} wishlistId
- * @param {{ audit: boolean }} opts
+ * @param {{ audit: boolean, maxPages?: number }} opts
  * @returns {Promise<ClaimsEntity>}
  */
-export async function loadClaims(gateway, ids, wishlistId, { audit }) {
+export async function loadClaims(
+	gateway,
+	ids,
+	wishlistId,
+	{ audit, maxPages = CLAIMS_AUDIT_PAGES }
+) {
 	const candidates = await ids.acrossVersions('claims', wishlistId);
-	const found = audit
-		? await findOwnedWithAudit(gateway, candidates)
-		: { ...(await findOwned(gateway, candidates)), audit: [] };
+	const found = await findOwned(gateway, candidates);
+	/** @type {AuditEntry[]} */
+	let log = [];
+	let audited = false;
+	if (audit && found.entity) {
+		try {
+			log = await gateway.readAudit(found.id, { maxPages });
+			audited = true;
+		} catch (err) {
+			if (!(err instanceof GatewayError && err.code === 'tooLong')) throw err;
+			console.error(
+				'hush: a Claims audit log is past its page budget; no repair, mine or names for it this run',
+				{ claimsId: found.id, maxPages }
+			);
+		}
+	}
 	return {
 		...found,
-		audited: audit && found.entity !== null,
+		audit: log,
+		audited,
 		sections: {
 			claims: await ids.section(found.id, 'claims'),
 			suggestions: await ids.section(found.id, 'suggestions')
@@ -268,8 +301,11 @@ export async function loadClaims(gateway, ids, wishlistId, { audit }) {
  *   parseBindings?: (roster: EntitySnapshot | null) => Binding[],
  *   hidden?: boolean,
  *   shared?: boolean,
- *   claims?: boolean
+ *   claims?: boolean,
+ *   claimsAuditPages?: number
  * }} [opts]
+ *   `claimsAuditPages`: the page budget per Claims(W) log
+ *   (`CLAIMS_AUDIT_PAGES` by default).
  *   `parseBindings` overrides the bindings read from the roster (tests of
  *   the hidden side). `hidden: false` skips Claims, inboxes and every audit log, for the
  *   join and link calls, which need only the Exchange and its roster.
@@ -365,7 +401,8 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 			.sort(byId);
 		for (const w of wishlists) {
 			claims[w] = await loadClaims(gateway, ids, w, {
-				audit: opts.hidden !== false
+				audit: opts.hidden !== false,
+				maxPages: opts.claimsAuditPages
 			});
 		}
 	}

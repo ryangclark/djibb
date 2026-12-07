@@ -11,6 +11,7 @@ import {
 	minesOf,
 	signerOf
 } from './integrity.js';
+import { hasSignedLine, withSigned } from '$lib/records/claimRecord.js';
 
 const SERVICE = 'a/hush';
 const B = 'a/may';
@@ -114,7 +115,8 @@ describe('claimLedger: who wrote each row, from the audit log', () => {
 		expect(ledger.get(ROW_B)).toEqual({
 			author: B,
 			authorQuantity: q(2),
-			serviceText: false
+			serviceText: false,
+			serviceDescription: null
 		});
 	});
 
@@ -144,6 +146,7 @@ describe('claimLedger: who wrote each row, from the audit log', () => {
 			SERVICE
 		);
 		expect(ledger.get(ROW_C)?.serviceText).toBe(true);
+		expect(ledger.get(ROW_C)?.serviceDescription).toBe(cText);
 	});
 
 	it('knows nothing of a row whose create it never saw, or one with no author', () => {
@@ -187,9 +190,71 @@ describe('integritySteps: restore counts, strip and write `Signed:`', () => {
 				entityId: CLAIMS,
 				itemId: ROW_B,
 				value: q(1),
-				plannedFrom: q(0)
+				plannedFrom: q(0),
+				// For the check just before the write (review item 4).
+				restore: { author: B, seenSeq: c.audit[c.audit.length - 1].seq }
 			}
 		]);
+	});
+
+	it('plans nothing for a row whose rewrite wouldn’t fit djibb’s text limit (the reviewer’s reproduction)', () => {
+		// Compact `Item:a` lines read back as `Item: a`: one character more
+		// each, so the rewrite outgrows the 20,000 cap and would be refused
+		// on every reconcile.
+		const head = `Exchange: ${EX}\nSign: never\nSigned:a/may\n`;
+		let forged = head;
+		while (forged.length + 7 + 6 <= 19_994) forged += 'Item:a\n';
+		// The last line is a key line too, padded, so the run reaches the end.
+		forged = `${forged}Item:`.padEnd(19_994, 'a');
+		expect(forged.length).toBe(19_994);
+		expect(hasSignedLine(forged)).toBe(true);
+		expect(withSigned(forged, null).length).toBeGreaterThan(20_000);
+		const c = claimsEntity(
+			[{ id: ROW_C, description: forged, value: q(1) }],
+			[entry(C, 'createListItem', create(ROW_C, forged))]
+		);
+		expect(integritySteps(c, SERVICE)).toEqual([]);
+		// It stays anonymous: names never come from row text.
+		expect(signerOf({ id: ROW_C, description: forged }, claimLedger(c.audit, SERVICE))).toBeNull();
+	});
+
+	it('trusts a description as the service’s only when it is exactly what the service last wrote (a read that raced the write)', () => {
+		const forged = `${cText}\nSigned: ${B}`;
+		const clean = `Exchange: ${EX}\nSign: never\nItem: Scarf`;
+		// The entity was read before the service's rewrite, the log after.
+		const audit = [
+			entry(C, 'createListItem', create(ROW_C, forged)),
+			entry(SERVICE, 'setItemFields', { id: ROW_C, fields: { description: clean } })
+		];
+		const c = claimsEntity([{ id: ROW_C, description: forged, value: q(1) }], audit);
+		const ledger = claimLedger(audit, SERVICE);
+		expect(signerOf({ id: ROW_C, description: forged }, ledger)).toBeNull();
+		expect(integritySteps(c, SERVICE)).toEqual([
+			expect.objectContaining({
+				itemId: ROW_C,
+				fields: { description: clean },
+				plannedFrom: { description: forged }
+			})
+		]);
+	});
+
+	it('repairs at most `maxRows` rows a run, in id order; the rest wait', () => {
+		const rows = Array.from({ length: 25 }, (_, i) => ({
+			id: `i/Row${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`,
+			description: `${cText}\nSigned: ${B}`,
+			value: q(0)
+		}));
+		const c = claimsEntity(
+			rows,
+			rows.flatMap((r) => [
+				entry(C, 'createListItem', create(r.id, r.description)),
+				entry(B, 'setItemQuantity', { itemId: r.id, quantity: q(0) })
+			])
+		);
+		const steps = integritySteps(c, SERVICE, { maxRows: 20 });
+		const touched = new Set(steps.map((s) => /** @type {any} */ (s).itemId));
+		expect(touched.size).toBe(20);
+		expect([...touched].sort()).toEqual(rows.slice(0, 20).map((r) => r.id));
 	});
 
 	it('removes a `Signed:` the service didn’t write, and signs a `Sign: now` row with its author', () => {

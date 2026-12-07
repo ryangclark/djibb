@@ -97,41 +97,70 @@ export function createHttpGateway({
 		}
 	}
 
-	/** @param {string} id */
-	async function readAudit(id) {
+	/**
+	 * One page of the log, newest first.
+	 *
+	 * @param {string} id
+	 * @param {number | null} before
+	 * @returns {Promise<{ entries: import('./gateway.js').AuditEntry[], nextBefore: number | null }>}
+	 */
+	async function auditPage(id, before) {
+		const query = new URLSearchParams({ id, limit: String(AUDIT_PAGE) });
+		if (before !== null) query.set('before', String(before));
+		/** @type {{ entries: any[], nextBefore: number | null }} */
+		let page;
+		try {
+			page = await transport.get(`/list/audit?${query}`);
+		} catch (err) {
+			rethrow(err, `audit ${id}`);
+		}
+		return {
+			entries: page.entries.map((e) => ({
+				seq: e.seq,
+				accountId: e.account_id ?? null,
+				credentialId: e.credential_id ?? null,
+				name: e.name,
+				status: e.status,
+				args: e.args ? safeParse(e.args) : null,
+				// djibb sends epoch seconds (`strftime('%s')`); the port
+				// speaks milliseconds, like `Date.now()`.
+				timeServer:
+					typeof e.timestamp_server === 'number'
+						? e.timestamp_server * 1000
+						: null
+			})),
+			nextBefore: page.nextBefore
+		};
+	}
+
+	/**
+	 * @param {string} id
+	 * @param {{ maxPages?: number }} [opts]
+	 */
+	async function readAudit(id, { maxPages = Infinity } = {}) {
 		/** @type {import('./gateway.js').AuditEntry[]} */
 		const newestFirst = [];
 		/** @type {number | null} */
 		let before = null;
+		let pages = 0;
 		do {
-			const query = new URLSearchParams({ id, limit: String(AUDIT_PAGE) });
-			if (before !== null) query.set('before', String(before));
-			/** @type {{ entries: any[], nextBefore: number | null }} */
-			let page;
-			try {
-				page = await transport.get(`/list/audit?${query}`);
-			} catch (err) {
-				rethrow(err, `audit ${id}`);
+			if (pages >= maxPages) {
+				throw new GatewayError(
+					'tooLong',
+					`audit ${id}: longer than ${maxPages} pages`
+				);
 			}
-			for (const e of page.entries) {
-				newestFirst.push({
-					seq: e.seq,
-					accountId: e.account_id ?? null,
-					credentialId: e.credential_id ?? null,
-					name: e.name,
-					status: e.status,
-					args: e.args ? safeParse(e.args) : null,
-					// djibb sends epoch seconds (`strftime('%s')`); the port
-					// speaks milliseconds, like `Date.now()`.
-					timeServer:
-						typeof e.timestamp_server === 'number'
-							? e.timestamp_server * 1000
-							: null
-				});
-			}
+			const page = await auditPage(id, before);
+			pages++;
+			newestFirst.push(...page.entries);
 			before = page.nextBefore;
 		} while (before !== null);
 		return newestFirst.reverse();
+	}
+
+	/** @param {string} id */
+	async function readRecentAudit(id) {
+		return (await auditPage(id, null)).entries;
 	}
 
 	/**
@@ -243,6 +272,7 @@ export function createHttpGateway({
 		accountId,
 		readEntity,
 		readAudit,
+		readRecentAudit,
 		apply,
 		whoIs,
 		callerView,

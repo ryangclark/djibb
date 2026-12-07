@@ -232,11 +232,22 @@ describe('signWhenLanded (S7)', () => {
 });
 
 describe('mineOf: which claims are mine (S7)', () => {
-	it('the service’s answer is the truth, plus what this screen just claimed; the cache is not read', () => {
+	it('the service’s answer is the truth for every row its log knows, plus what this screen just claimed', () => {
 		const storage = new MemoryStorage();
+		// The log knows i/cached and says it isn't mine: the cache can't overrule it.
 		rememberClaim(storage, 'a/b', 'i/cached');
-		expect(mineOf(['i/c1', 'i/c2'], storage, 'a/b', new Set(['i/new']))).toEqual(
+		const answer = { mine: ['i/c1', 'i/c2'], known: ['i/c1', 'i/c2', 'i/cached'] };
+		expect(mineOf(answer, storage, 'a/b', new Set(['i/new']))).toEqual(
 			new Set(['i/c1', 'i/c2', 'i/new'])
+		);
+	});
+
+	it('a cached claim the log doesn’t know yet (still on its way to djibb) stays mine', () => {
+		const storage = new MemoryStorage();
+		rememberClaim(storage, 'a/b', 'i/fresh');
+		const answer = { mine: ['i/c1'], known: ['i/c1'] };
+		expect(mineOf(answer, storage, 'a/b', new Set())).toEqual(
+			new Set(['i/c1', 'i/fresh'])
 		);
 	});
 

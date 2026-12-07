@@ -100,8 +100,14 @@ export { SERVICE_ACCOUNT_ID } from '../../serviceAccount.js';
  * @property {(id: string) => Promise<EntitySnapshot | null>} readEntity
  *   `null` when the entity doesn't exist *or* this account can't read it
  *   (djibb answers both the same way).
- * @property {(id: string) => Promise<AuditEntry[]>} readAudit The whole log,
- *   oldest first; pagination is handled inside. Owner/admin only.
+ * @property {(id: string, opts?: { maxPages?: number }) => Promise<AuditEntry[]>} readAudit
+ *   The whole log, oldest first; pagination is handled inside. Owner/admin
+ *   only. With `maxPages`, a log longer than that many pages throws
+ *   `GatewayError('tooLong')` after reading them, so a hostile or runaway
+ *   log costs a bounded number of subrequests.
+ * @property {(id: string) => Promise<AuditEntry[]>} readRecentAudit The
+ *   newest page of the log alone, **newest first**: one subrequest. For a
+ *   last check of what changed since a full read.
  * @property {(id: string, mutations: Mutation[]) => Promise<void>} apply One
  *   push from one fresh client, mutationIDs 1..n. Throws `PushRefusedError`
  *   when djibb skip-and-acks any of them.
@@ -148,7 +154,8 @@ export const ALLOWED_MUTATORS = /** @type {const} */ ([
  */
 export class GatewayError extends Error {
 	/**
-	 * @param {'notFound' | 'forbidden' | 'unauthenticated' | 'refusedLocally' | 'transport'} code
+	 * @param {'notFound' | 'forbidden' | 'unauthenticated' | 'refusedLocally' | 'transport' | 'tooLong'} code
+	 *   `tooLong`: an audit log past the caller's page budget.
 	 * @param {string} message
 	 * @param {{ status?: number, cause?: unknown }} [extra]
 	 */

@@ -27,6 +27,8 @@ server/
     plan.js           plan(snapshot, now), planBind/planReissue/planRelease: pure
     integrity.js      Claims(W) from its audit log: authors, count restore,
                       Signed: repair, "mine", named claims (S7): pure
+    repair.js         runs the repairs after the role plan: batched per
+                      Claims, restores re-checked, never fails a reconcile
     view.js           isOpen, isOrganizer, exchangeView: pure
     visibleTo.js      visibleTo(snapshot, caller): pure
     execute.js        the executor: idempotent steps, role deltas with reread
@@ -128,7 +130,11 @@ enforcing place is named; the rest is on the reviewer.
       author's last written Quantity (author = first succeeded create);
       the only text rewrite is `withSigned` (every `Signed:` out, one
       `Signed: <author>` in for `Sign: now` or the author's request), on
-      rows whose text isn't already the service's. Both compare-and-set.
+      rows whose text isn't already the service's (read exactly as the
+      service last wrote it), never past djibb's text cap. Both
+      compare-and-set; a restore is skipped if the newest log page shows its
+      author wrote since. At most 20 rows a run, run apart from the role
+      steps (`repair.js`), so a failed repair never fails a reconcile.
 
 And from ADR 0006 and the 2026-12-05 design review:
 

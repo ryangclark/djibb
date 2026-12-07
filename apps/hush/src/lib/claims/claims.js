@@ -194,24 +194,26 @@ const mineKey = (accountId) => `hush:claims:${accountId}`;
 /**
  * Which claim rows are the viewer's own (GH #114, S7). The service's
  * answer (`visible.mine[claimsId]`, read from Claims(W)'s audit log and
- * given only to its author) is the truth; the rows this screen has just
- * written are added, since the answer only knows rows that reached djibb
- * before it was made. Without an answer (the service down, or not yet
- * back), this device's cache stands in: offline only, never the truth.
+ * given only to its author) is the truth for every row its log knows
+ * (`visible.known[claimsId]`). A row this device wrote that the log doesn't
+ * know yet is still on its way to djibb, so the device cache and this
+ * screen's claims count for those. Without an answer (the service down, or
+ * not yet back), the cache stands in for all: offline only.
  *
- * @param {readonly string[] | undefined} answer
+ * @param {{ mine: readonly string[], known: readonly string[] } | undefined} answer
  * @param {Pick<Storage, 'getItem'>} storage
  * @param {string | null} accountId
  * @param {ReadonlySet<string>} session The ids claimed on this screen.
  * @returns {Set<string>}
  */
 export function mineOf(answer, storage, accountId, session) {
-	const base = answer
-		? answer
-		: accountId
-			? myClaimIds(storage, accountId)
-			: [];
-	return new Set([...base, ...session]);
+	const cached = accountId ? myClaimIds(storage, accountId) : new Set();
+	if (!answer) return new Set([...cached, ...session]);
+	const known = new Set(answer.known);
+	return new Set([
+		...answer.mine,
+		...[...cached, ...session].filter((id) => !known.has(id))
+	]);
 }
 
 /**

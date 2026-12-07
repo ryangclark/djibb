@@ -243,6 +243,7 @@ describe('visibleTo', () => {
 				'l/W2': { claimsId: w2, wishlistId: 'l/W2' }
 			},
 			mine: { [w2]: [] },
+			known: { [w2]: [] },
 			signed: { [w2]: {} },
 			inbox: await i.inbox('a/grandma')
 		});
@@ -333,6 +334,7 @@ describe('visibleTo', () => {
 		expect(visibleTo(s, 'a/aunt')).toEqual({
 			claims: {},
 			mine: {},
+			known: {},
 			signed: {},
 			inbox: null
 		});
@@ -345,6 +347,7 @@ describe('visibleTo', () => {
 		expect(visibleTo(s, 'a/grandma')).toEqual({
 			claims: {},
 			mine: {},
+			known: {},
 			signed: {},
 			inbox: null
 		});
@@ -368,6 +371,7 @@ describe('visibleTo', () => {
 				'l/W2': { claimsId: w2, wishlistId: 'l/W2' }
 			},
 			mine: { [w2]: [] },
+			known: { [w2]: [] },
 			signed: { [w2]: {} },
 			inbox: null
 		});

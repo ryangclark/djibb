@@ -71,13 +71,9 @@
  *   W through another active Exchange gets `checker` back when that one
  *   reconciles (the same known limit as shared lists, GH #196).
  *
- * S7 (integrity, issue #135) adds, for every Claims(W) whose audit log
- * this run read, open or closed (`integrity.js`):
- *
- * - `ensureItemQuantity`: a row's count changed by anyone but its author
- *   (the first creator, per the log) goes back to the author's last value.
- * - `ensureItemFields`: every `Signed:` the service didn't write is
- *   removed, and a `Sign: now` row is signed with its author.
+ * S7's Claims repairs (count restores, `Signed:` repair) are planned apart,
+ * by `planRepairs` in `integrity.js`, and run after this plan by the repair
+ * runner (`repair.js`), so a repair that fails never fails a reconcile.
  *
  * Later slices add their cases here:
  *
@@ -88,7 +84,6 @@
  */
 
 import { everBrought, formatRosterSlot } from '$lib/records/rosterSlot.js';
-import { integritySteps } from './integrity.js';
 import {
 	formatClaimsHeader,
 	parseClaimsHeader
@@ -208,10 +203,8 @@ function writeLine(s, slotId, change) {
 export function plan(snapshot, _now) {
 	if (!isExchange(snapshot)) return [];
 	// Closed: no new grants and no writes to the Exchange List (the service
-	// is only a viewer there), but what is owed is still revoked, and the
-	// service's own Claims are still repaired.
-	if (!isOpen(snapshot))
-		return [...sharing(snapshot, false), ...integrity(snapshot)];
+	// is only a viewer there), but what is owed is still revoked.
+	if (!isOpen(snapshot)) return sharing(snapshot, false);
 	const live = liveSlots(snapshot);
 	const accounts = [
 		...new Set(
@@ -234,26 +227,8 @@ export function plan(snapshot, _now) {
 				})
 		),
 		...pointers(snapshot),
-		...sharing(snapshot, true),
-		...integrity(snapshot)
+		...sharing(snapshot, true)
 	];
-}
-
-/**
- * S7: repair every Claims(W) whose log this run read (`integrity.js`):
- * counts changed by anyone but their author restored, `Signed:` lines the
- * service didn't write removed, and named (`Sign: now`) claims signed.
- * Every Claims(W) read is the service's own, whichever Exchange brought it
- * into this snapshot, so each is repaired wherever it is read. Last in the
- * plan: nothing here depends on, or is needed by, a role step.
- *
- * @param {Snapshot} s
- * @returns {Step[]}
- */
-function integrity(s) {
-	return Object.keys(s.claims)
-		.sort(byId)
-		.flatMap((w) => integritySteps(s.claims[w], s.serviceAccountId));
 }
 
 /** @param {string} a @param {string} b */

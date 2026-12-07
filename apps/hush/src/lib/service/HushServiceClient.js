@@ -54,6 +54,9 @@
  * @property {Record<string, { claimsId: string, wishlistId: string }>} claims
  * @property {Record<string, string[]>} [mine] Claims id → the rows the
  *   caller wrote there, from its audit log (S7): told only to the author.
+ * @property {Record<string, string[]>} [known] Claims id → every row the
+ *   log knows of: `mine` speaks for these; a device's own claim not among
+ *   them hasn't reached djibb yet.
  * @property {Record<string, Record<string, string>>} [signed] Claims id →
  *   claim row id → the signer's slot here, for claims the service vouches
  *   as signed in this Exchange (S7). The only source of a giver's name.
