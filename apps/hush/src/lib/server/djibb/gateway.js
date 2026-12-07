@@ -105,6 +105,12 @@ export { SERVICE_ACCOUNT_ID } from '../../serviceAccount.js';
  * @property {(token: string) => Promise<string | null>} whoIs The account a
  *   caller's token belongs to, or `null` when it is not a valid token. The
  *   token is used for this one call and not kept.
+ * @property {(token: string, accountId: string, id: string) => Promise<CallerView | null>} callerView
+ *   The owner proof (Hush ADR 0003): what `accountId` sees of `id` in one
+ *   read made with the caller's own `token`: their role, the owner and the
+ *   description. `accountId` is what `whoIs` said for the same token.
+ *   `null` when the caller can't read it at all (gone, or below the read
+ *   floor). The token is used for this one read and not kept.
  * @property {(id: string, init: CreateInit, opts?: { olderIds?: string[] }) => Promise<EntitySnapshot>} createOwned
  *   `initList`, then the owner check. With `olderIds` (the same derived id
  *   under older key versions) an existing entity the service owns there is
@@ -232,6 +238,45 @@ export function ownerOf(rules) {
 		if (role === 'owner') return accountId;
 	}
 	return null;
+}
+
+/**
+ * A list as its would-be linker reads it, for the owner proof. Never its
+ * items.
+ *
+ * @typedef {object} CallerView
+ * @property {import('@djibb/protocol/auth/rules').AccountRole | null} role
+ *   The caller's own explicit role.
+ * @property {string | null} ownerId
+ * @property {string} description
+ */
+
+/**
+ * The owner proof's answer from a read's entity, for both adapters.
+ *
+ * @param {EntitySnapshot | null} entity
+ * @param {string} accountId
+ * @returns {CallerView | null}
+ */
+export function callerViewOf(entity, accountId) {
+	if (!entity) return null;
+	return {
+		role: memberRole(entity.rules, accountId),
+		ownerId: ownerOf(entity.rules),
+		description: entity.description
+	};
+}
+
+/**
+ * An account's own role in a rule set, or `null`. Only an explicit member
+ * row counts: a `default_role` grants nobody edit access to prove.
+ *
+ * @param {AuthorizationRules | null | undefined} rules
+ * @param {string} accountId
+ * @returns {import('@djibb/protocol/auth/rules').AccountRole | null}
+ */
+export function memberRole(rules, accountId) {
+	return /** @type {any} */ (rules?.authorized_accounts[accountId]?.role) ?? null;
 }
 
 /**

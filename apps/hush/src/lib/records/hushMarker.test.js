@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { hasHushMarker, withHushMarker } from './hushMarker.js';
+import { hasHushMarker, hushMarkerKinds, withHushMarker } from './hushMarker.js';
+
+describe('hushMarkerKinds', () => {
+	it('lists every marker kind, lower-cased', () => {
+		expect(hushMarkerKinds('Notes\nHush: Wishlist\n hush :exchange ')).toEqual([
+			'wishlist',
+			'exchange'
+		]);
+		expect(hushMarkerKinds(null)).toEqual([]);
+	});
+});
 
 describe('HushMarker', () => {
 	it('finds the marker line in a List description', () => {

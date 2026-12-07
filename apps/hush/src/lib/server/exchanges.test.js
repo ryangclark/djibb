@@ -18,11 +18,16 @@ import { formatExchangeSettings } from '$lib/records/exchangeSettings.js';
 import {
 	Refusal,
 	bindSelf,
+	executePlan,
 	linkForSlot,
 	previewJoin,
 	reconcileExchange,
-	redeemJoin
+	redeemJoin,
+	shareList
 } from './exchanges.js';
+import { loadSnapshot } from './reconcile/snapshot.js';
+import { plan, planShare } from './reconcile/plan.js';
+import { execute } from './reconcile/execute.js';
 
 const ring = { current: 'A', keys: { A: 'test-key-A-0123456789abcdef' } };
 
@@ -85,9 +90,12 @@ const slotItem = (id, name) => ({
 /**
  * The Organizer's client: creates "Test Birthday" (2027), makes the service
  * `admin`, and adds three slots.
+ *
+ * @param {{ tokens?: Record<string, string> }} [opts] Bearer token → account,
+ *   for the owner proof.
  */
-async function openExchange() {
-	const world = createMemoryDjibb();
+async function openExchange({ tokens = {} } = {}) {
+	const world = createMemoryDjibb({ tokens });
 	await world.gateway(ORG).apply(EX, [
 		initListMutation(EX, {
 			name: 'Test Birthday',
@@ -515,5 +523,404 @@ describe('Open Exchange with join links', () => {
 			(await refused(reconcileExchange(ctx, 'l/NotSharedAAAAAAAAAAAA', ORG)))
 				.reason
 		).toBe('not-found');
+	});
+});
+
+describe('Bring a shared list; read the others’ lists (S5)', () => {
+	const W = {
+		ryan: 'l/RyanWishlistAAAAAAAAA',
+		may: 'l/MayWishlistAAAAAAAAAA',
+		joe: 'l/JoeWishlistAAAAAAAAAA',
+		joe2: 'l/JoeSecondListAAAAAAA'
+	};
+	const OUTSIDER = 'a/outsider';
+	const TOKENS = {
+		'ryan-token': ORG,
+		'may-token': MAY,
+		'joe-token': JOE,
+		'outsider-token': OUTSIDER
+	};
+	/** @type {Record<string, string>} */
+	const TOKEN_OF = Object.fromEntries(
+		Object.entries(TOKENS).map(([t, a]) => [a, t])
+	);
+
+	/**
+	 * Three participants joined, each with their own Wishlist, and each
+	 * Wishlist's owner has made the service `admin` on it (their client does
+	 * that before linking).
+	 */
+	async function joinedThree() {
+		const { world, ctx } = await openExchange({ tokens: TOKENS });
+		await bindSelf(ctx, EX, SLOT.ryan, ORG);
+		await redeemJoin(ctx, (await linkForSlot(ctx, EX, SLOT.may, ORG)).code, MAY);
+		await redeemJoin(ctx, (await linkForSlot(ctx, EX, SLOT.joe, ORG)).code, JOE);
+		for (const [who, list] of [
+			[ORG, W.ryan],
+			[MAY, W.may],
+			[JOE, W.joe],
+			[JOE, W.joe2]
+		]) {
+			await world.plant(who, list, 'Wishlist');
+			world.setRole(list, SERVICE_ACCOUNT_ID, 'admin');
+		}
+		return { world, ctx };
+	}
+
+	/**
+	 * The share call as the route makes it: the caller's own token proves
+	 * their role, once.
+	 *
+	 * @param {import('./exchanges.js').ServiceContext} ctx
+	 * @param {string} caller
+	 * @param {string | null} wishlistId
+	 */
+	function share(ctx, caller, wishlistId) {
+		/** @type {string[]} */
+		const proved = [];
+		const call = shareList(ctx, EX, caller, {
+			wishlistId,
+			proveList: (id) => {
+				proved.push(id);
+				return ctx.gateway.callerView(TOKEN_OF[caller], caller, id);
+			}
+		});
+		return Object.assign(call, { proved });
+	}
+
+	/**
+	 * A human's own role write, as their client sends it: logged in the
+	 * list's audit with them as the author.
+	 *
+	 * @param {import('./djibb/memory.js').MemoryDjibb} world
+	 * @param {string} by
+	 * @param {string} list
+	 * @param {string} target
+	 * @param {string} role
+	 */
+	async function humanGrants(world, by, list, target, role) {
+		const current =
+			world.entities.get(list)?.rules.authorized_accounts[target]?.role ?? null;
+		await world.gateway(by).apply(list, [
+			{
+				name: 'changeMemberRole',
+				args: { listId: list, targetAccountId: target, role, expectedRole: current }
+			}
+		]);
+	}
+
+	/**
+	 * A slot's roster line, read as the service.
+	 *
+	 * @param {import('./exchanges.js').ServiceContext} ctx
+	 * @param {string} slot
+	 */
+	async function lineOf(ctx, slot) {
+		const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: false });
+		return s.rosterSlots.find((r) => r.slotId === slot);
+	}
+
+	/** Everyone shares their own Wishlist. */
+	async function sharedThree() {
+		const { world, ctx } = await joinedThree();
+		await share(ctx, ORG, W.ryan);
+		await share(ctx, MAY, W.may);
+		await share(ctx, JOE, W.joe);
+		return { world, ctx };
+	}
+
+	/** @param {import('./djibb/memory.js').MemoryDjibb} world @param {string} list @param {string} account */
+	const roleOnList = (world, list, account) =>
+		world.entities.get(list)?.rules.authorized_accounts[account]?.role ?? null;
+
+	/** @param {import('./djibb/memory.js').MemoryDjibb} world @param {string} slot */
+	const pointerOf = (world, slot) =>
+		world.entities.get(EX)?.elements.get(slot)?.referencesEntityId ?? null;
+
+	it('done: each of the three sees the other two’s Wishlists from the grid; an outsider gets nothing; a list you can’t edit is refused', async () => {
+		const { world, ctx } = await joinedThree();
+
+		expect(await share(ctx, ORG, W.ryan)).toEqual({
+			exchangeId: EX,
+			slotId: SLOT.ryan,
+			listId: W.ryan,
+			visible: true,
+			waitingFor: null
+		});
+		await share(ctx, MAY, W.may);
+		await share(ctx, JOE, W.joe);
+
+		// The grid: each participant item points at its shared list, and
+		// every participant can read the other two.
+		const grid = await world.gateway(MAY).readEntity(EX);
+		expect(
+			Object.fromEntries(
+				(grid?.items ?? []).map((i) => [i.name, i.referencesEntityId])
+			)
+		).toEqual({ Ryan: W.ryan, 'Aunt May': W.may, 'Cousin Joe': W.joe });
+		for (const [who, own] of [
+			[ORG, W.ryan],
+			[MAY, W.may],
+			[JOE, W.joe]
+		]) {
+			for (const list of [W.ryan, W.may, W.joe]) {
+				const seen = await world.gateway(who).readEntity(list);
+				expect(seen, `${who} reads ${list}`).not.toBeNull();
+				if (list !== own) expect(roleOnList(world, list, who)).toBe('viewer');
+			}
+		}
+		// The owners keep their own role; nobody gains more than viewer.
+		expect(roleOnList(world, W.may, MAY)).toBe('owner');
+
+		// An outsider gets nothing.
+		for (const list of [W.ryan, W.may, W.joe]) {
+			expect(await world.gateway(OUTSIDER).readEntity(list)).toBeNull();
+			expect(roleOnList(world, list, OUTSIDER)).toBeNull();
+		}
+		expect((await refused(share(ctx, OUTSIDER, W.ryan))).reason).toBe(
+			'not-member'
+		);
+
+		// Linking a list you can't edit (May can only view Joe's) is refused,
+		// and the roster still says May brings her own.
+		const attempt = share(ctx, MAY, W.joe);
+		expect((await refused(attempt)).reason).toBe('cant-edit');
+		expect(attempt.proved).toEqual([W.joe]);
+		expect(pointerOf(world, SLOT.may)).toBe(W.may);
+		expect((await reconcileExchange(ctx, EX, MAY)).myList).toEqual({
+			id: W.may,
+			visible: true,
+			waitingFor: null
+		});
+	});
+
+	it('an editor’s link is recorded but shares nothing, though the service is admin there for its owner', async () => {
+		const { world, ctx } = await joinedThree();
+		// Joe owns W.joe2 and shares it (the service is admin on it). May is
+		// only an editor there (a parent and a child, say).
+		world.setRole(W.joe2, MAY, 'editor');
+		const ok = share(ctx, MAY, W.joe2);
+		expect(await ok).toMatchObject({
+			listId: W.joe2,
+			visible: false,
+			waitingFor: 'owner'
+		});
+		expect(ok.proved).toEqual([W.joe2]);
+		expect(pointerOf(world, SLOT.may)).toBe(W.joe2);
+		expect(roleOnList(world, W.joe2, ORG)).toBeNull();
+
+		// Promoted by Joe: the next reconcile shares it.
+		world.setRole(W.joe2, MAY, 'admin');
+		await reconcileExchange(ctx, EX, ORG);
+		expect(roleOnList(world, W.joe2, ORG)).toBe('viewer');
+		expect((await reconcileExchange(ctx, EX, MAY)).myList).toMatchObject({
+			visible: true
+		});
+
+		// Demoted again: the next reconcile stops and takes it back.
+		world.setRole(W.joe2, MAY, 'editor');
+		await reconcileExchange(ctx, EX, ORG);
+		expect(roleOnList(world, W.joe2, ORG)).toBeNull();
+		expect(roleOnList(world, W.joe2, JOE)).toBe('owner');
+
+		// A list May can't read at all.
+		expect((await refused(share(ctx, MAY, W.ryan))).reason).toBe('cant-edit');
+	});
+
+	it('refuses to link a Hush-managed entity: the Exchange, the roster, a Claims entity, or a list marked as one', async () => {
+		const { world, ctx } = await joinedThree();
+		// The Organizer can edit the Exchange List itself.
+		expect((await refused(share(ctx, ORG, EX))).reason).toBe('not-shareable');
+		// Anything the service owns (the roster, Claims) is refused even if
+		// the caller could somehow edit it.
+		const roster = await ctx.ids.roster(EX);
+		world.setRole(roster, ORG, 'editor');
+		expect((await refused(share(ctx, ORG, roster))).reason).toBe(
+			'not-shareable'
+		);
+		// A list of the caller's own marked as another Exchange.
+		const other = 'l/OtherExchangeAAAAAAA';
+		await world.gateway(ORG).apply(other, [
+			initListMutation(other, {
+				name: 'Another exchange',
+				description: 'Hush: exchange'
+			})
+		]);
+		expect((await refused(share(ctx, ORG, other))).reason).toBe(
+			'not-shareable'
+		);
+		expect(pointerOf(world, SLOT.ryan)).toBeNull();
+	});
+
+	it('records the binding but shows it to nobody while the service is not admin on the list', async () => {
+		const { world, ctx } = await joinedThree();
+		world.setRole(W.may, SERVICE_ACCOUNT_ID, null);
+		expect(await share(ctx, MAY, W.may)).toMatchObject({
+			listId: W.may,
+			visible: false,
+			waitingFor: 'service'
+		});
+		expect(roleOnList(world, W.may, ORG)).toBeNull();
+		expect(pointerOf(world, SLOT.may)).toBe(W.may);
+		// Once May's client makes the service admin, a reconcile shares it.
+		world.setRole(W.may, SERVICE_ACCOUNT_ID, 'admin');
+		await reconcileExchange(ctx, EX, ORG);
+		expect(roleOnList(world, W.may, ORG)).toBe('viewer');
+		expect(roleOnList(world, W.may, JOE)).toBe('viewer');
+	});
+
+	it('changing the list revokes viewer on the old one; stopping revokes it too; human grants are kept', async () => {
+		const { world, ctx } = await sharedThree();
+		// After the service shared W.joe, Joe made May an editor of it and
+		// granted Ryan viewer again himself.
+		world.setRole(W.joe, MAY, 'editor');
+		await humanGrants(world, JOE, W.joe, ORG, 'viewer');
+
+		await share(ctx, JOE, W.joe2);
+		expect(pointerOf(world, SLOT.joe)).toBe(W.joe2);
+		expect(roleOnList(world, W.joe, ORG)).toBe('viewer');
+		expect(roleOnList(world, W.joe, MAY)).toBe('editor');
+		expect(roleOnList(world, W.joe2, ORG)).toBe('viewer');
+		expect(roleOnList(world, W.joe2, MAY)).toBe('viewer');
+		// The old list is a tombstone until a reconcile reads it clean.
+		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([W.joe]);
+		await reconcileExchange(ctx, EX, ORG);
+		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([]);
+
+		expect(await share(ctx, JOE, null)).toEqual({
+			exchangeId: EX,
+			slotId: SLOT.joe,
+			listId: null,
+			visible: false,
+			waitingFor: null
+		});
+		expect(pointerOf(world, SLOT.joe)).toBeNull();
+		expect(roleOnList(world, W.joe2, ORG)).toBeNull();
+		expect(roleOnList(world, W.joe2, MAY)).toBeNull();
+		expect(roleOnList(world, W.joe2, JOE)).toBe('owner');
+		// Stopping proves nothing: there is no list to prove.
+		expect(share(ctx, JOE, null).proved).toEqual([]);
+	});
+
+	it('a reconcile racing "Stop sharing" re-grants from its stale snapshot; the tombstone makes the next reconcile take it back', async () => {
+		const { world, ctx } = await sharedThree();
+		// Ryan's reconcile reads the roster while it still says W.joe…
+		const stale = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+		// …Joe stops sharing, which revokes…
+		await share(ctx, JOE, null);
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		// …then Ryan's reconcile lands its stale grants.
+		await execute(ctx.gateway, plan(stale, new Date()));
+		expect(roleOnList(world, W.joe, MAY)).toBe('viewer');
+
+		await reconcileExchange(ctx, EX, ORG);
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		expect(roleOnList(world, W.joe, ORG)).toBeNull();
+		// Still owed until a reconcile reads it clean; then written off.
+		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([W.joe]);
+		await reconcileExchange(ctx, EX, ORG);
+		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([]);
+	});
+
+	it('a stale plan’s grant that lands after the write-off is skipped: its premise is re-read first', async () => {
+		const { world, ctx } = await sharedThree();
+		// A reconcile reads the roster while it still says W.joe…
+		const stale = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+		// …Joe stops sharing, and later reconciles revoke and write it off…
+		await share(ctx, JOE, null);
+		await reconcileExchange(ctx, EX, ORG);
+		await reconcileExchange(ctx, EX, ORG);
+		expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([]);
+		// …then the stale reconcile's steps run, through the service's executor.
+		const done = await executePlan(ctx, EX, plan(stale, new Date()));
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		expect(roleOnList(world, W.joe, ORG)).toBeNull();
+		expect(
+			done
+				.filter((d) => d.step.type === 'ensureRole' && d.step.entityId === W.joe)
+				.map((d) => d.outcome)
+		).toEqual(['superseded', 'superseded']);
+		// Grants whose premise still holds go through.
+		expect(roleOnList(world, W.may, ORG)).toBe('viewer');
+	});
+
+	it('a stale plan can’t grant a giver whose slot was removed', async () => {
+		const { world, ctx } = await sharedThree();
+		world.setRole(W.may, JOE, null);
+		const stale = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+		/** @type {any} */ (world.entities.get(EX)).elements.get(SLOT.joe).archived = true;
+		await executePlan(ctx, EX, plan(stale, new Date()));
+		expect(roleOnList(world, W.may, JOE)).toBeNull();
+	});
+
+	it('a share call that dies after its roster write is finished by the next reconcile', async () => {
+		const { world, ctx } = await sharedThree();
+		// Only the roster write lands; the call never gets to revoke.
+		const s = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+		const planned = planShare(s, SLOT.joe, null);
+		if (!planned.ok) throw new Error('expected a plan');
+		await execute(ctx.gateway, planned.steps);
+		expect(roleOnList(world, W.joe, MAY)).toBe('viewer');
+
+		await reconcileExchange(ctx, EX, MAY);
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		expect(roleOnList(world, W.joe, ORG)).toBeNull();
+	});
+
+	it('stopping works on a closed Exchange, and still revokes; linking there is refused', async () => {
+		const { world, ctx } = await sharedThree();
+		world.setRole(EX, SERVICE_ACCOUNT_ID, 'viewer');
+		expect((await refused(share(ctx, JOE, W.joe2))).reason).toBe('closed');
+		await share(ctx, JOE, null);
+		expect(roleOnList(world, W.joe, ORG)).toBeNull();
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		// Closing itself revokes nothing yet (S18).
+		expect(roleOnList(world, W.may, ORG)).toBe('viewer');
+	});
+
+	it('a removed slot loses viewer on the others’ lists, and its own list stops being shared, once', async () => {
+		const { world, ctx } = await sharedThree();
+		/** @type {any} */ (world.entities.get(EX)).elements.get(
+			SLOT.joe
+		).archived = true;
+		await reconcileExchange(ctx, EX, ORG);
+		expect(roleOnList(world, W.ryan, JOE)).toBeNull();
+		expect(roleOnList(world, W.may, JOE)).toBeNull();
+		expect(roleOnList(world, W.joe, ORG)).toBeNull();
+		expect(roleOnList(world, W.joe, MAY)).toBeNull();
+		// The rest are untouched.
+		expect(roleOnList(world, W.ryan, MAY)).toBe('viewer');
+		expect(roleOnList(world, W.may, ORG)).toBe('viewer');
+
+		// The next reconcile reads it clean and marks the line; after that
+		// the line costs nothing.
+		await reconcileExchange(ctx, EX, ORG);
+		expect((await lineOf(ctx, SLOT.joe))?.revoked).toBe(true);
+		const before = world.pushes.length;
+		await reconcileExchange(ctx, EX, ORG);
+		expect(
+			world.pushes
+				.slice(before)
+				.filter((p) => p.names.includes('removeMember'))
+		).toEqual([]);
+	});
+
+	it('a joiner can read the lists already shared as soon as they join', async () => {
+		const { world, ctx } = await openExchange({ tokens: TOKENS });
+		await bindSelf(ctx, EX, SLOT.ryan, ORG);
+		await world.plant(ORG, W.ryan, 'Wishlist');
+		world.setRole(W.ryan, SERVICE_ACCOUNT_ID, 'admin');
+		await share(ctx, ORG, W.ryan);
+		await redeemJoin(ctx, (await linkForSlot(ctx, EX, SLOT.may, ORG)).code, MAY);
+		expect(roleOnList(world, W.ryan, MAY)).toBe('viewer');
+	});
+
+	it('refuses an Organizer who has no place in the Exchange, and a closed Exchange', async () => {
+		const { world, ctx } = await openExchange({ tokens: TOKENS });
+		await world.plant(ORG, W.ryan, 'Wishlist');
+		expect((await refused(share(ctx, ORG, W.ryan))).reason).toBe('not-joined');
+		await bindSelf(ctx, EX, SLOT.ryan, ORG);
+		world.setRole(EX, SERVICE_ACCOUNT_ID, 'viewer');
+		expect((await refused(share(ctx, ORG, W.ryan))).reason).toBe('closed');
 	});
 });

@@ -10,7 +10,7 @@
  * then emits raises the owner check.
  */
 
-import { ownerOf } from '../djibb/gateway.js';
+import { GatewayError, ownerOf } from '../djibb/gateway.js';
 import { parseRosterSlot } from '$lib/records/rosterSlot.js';
 
 /** @typedef {import('../djibb/gateway.js').EntitySnapshot} EntitySnapshot */
@@ -44,6 +44,66 @@ import { parseRosterSlot } from '$lib/records/rosterSlot.js';
  */
 
 /**
+ * A participant's shared list as the service sees it: its rules, so the
+ * planner knows whether the service is `admin` there (the participant's
+ * client grants that when they link it, GH #125) and whether the person
+ * who linked it may share it (`admin` or `owner`); and its role log, so a
+ * revoke takes back only a `viewer` the service granted.
+ *
+ * @typedef {{ rules: import('../djibb/gateway.js').AuthorizationRules, roleLog: RoleEvent[] }} SharedList
+ */
+
+/**
+ * One succeeded, rule-changing entry of a shared list's audit log, oldest
+ * first. Only these are kept: every other entry (whose args hold item
+ * text) is dropped as it is read, so the snapshot never holds a list's
+ * items (ADR 0002 never-do #2).
+ *
+ * @typedef {object} RoleEvent
+ * @property {string | null} author The authenticated author (GH #111).
+ * @property {string} name The mutator.
+ * @property {string | null} target `targetAccountId`, for the per-member mutators.
+ * @property {string | null} role The role written, for `changeMemberRole`.
+ */
+
+/**
+ * Every mutator that can change an entity's `authorization_rules`
+ * (`packages/protocol/src/list/mutators/*` that write them).
+ */
+export const RULE_MUTATORS = new Set([
+	'acceptInvitation',
+	'changeMemberRole',
+	'claimEntity',
+	'createWorkspace',
+	'initFromTemplate',
+	'initList',
+	'leaveMember',
+	'mintFromBlank',
+	'relinquishOwnershipOnPurge',
+	'removeMember',
+	'setListAuthRules',
+	'transferOwnership'
+]);
+
+/**
+ * @param {AuditEntry[]} audit
+ * @returns {RoleEvent[]}
+ */
+export function roleLogOf(audit) {
+	return audit
+		.filter((e) => e.status === 'succeeded' && RULE_MUTATORS.has(e.name))
+		.map((e) => ({
+			author: e.accountId,
+			name: e.name,
+			target:
+				typeof e.args?.targetAccountId === 'string'
+					? e.args.targetAccountId
+					: null,
+			role: typeof e.args?.role === 'string' ? e.args.role : null
+		}));
+}
+
+/**
  * One trusted line of the roster (`records/rosterSlot.js`): a slot's link
  * generation and binding, with the item it lives in and its description as
  * read, for compare-and-set writes.
@@ -68,6 +128,11 @@ import { parseRosterSlot } from '$lib/records/rosterSlot.js';
  *   id its line lives at (or would be created at), for every live slot on
  *   the Exchange List and every slot the roster has a line for.
  * @property {Binding[]} bindings
+ * @property {Record<string, SharedList | null>} sharedLists Keyed by list id:
+ *   every shared list a roster line names or owes a revoke on (live slot or
+ *   not); `null` when the service can't read it. A list that wasn't read has no key. Only the
+ *   rules and the role log are kept: the service reads participants, never
+ *   items (ADR 0002 never-do #2).
  * @property {Record<string, AuditedEntity>} claims Keyed by Wishlist id.
  * @property {Record<string, DerivedEntity>} inboxes Keyed by account id.
  */
@@ -155,11 +220,14 @@ async function findOwnedWithAudit(gateway, candidates) {
  * @param {import('../ids.js').Ids} ids
  * @param {{
  *   parseBindings?: (roster: EntitySnapshot | null) => Binding[],
- *   hidden?: boolean
+ *   hidden?: boolean,
+ *   shared?: boolean
  * }} [opts]
  *   `parseBindings` overrides the bindings read from the roster (tests of
  *   the hidden side). `hidden: false` skips Claims, inboxes and every audit log, for the
  *   join and link calls, which need only the Exchange and its roster.
+ *   `shared` reads the shared lists' rules (default: when `hidden` isn't
+ *   `false`); the join preview, reachable without signing in, never does.
  * @returns {Promise<Snapshot>}
  */
 export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
@@ -191,6 +259,42 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 	const bindings = opts.parseBindings
 		? opts.parseBindings(roster.entity)
 		: bindingsOf(rosterSlots);
+
+	/** @type {Record<string, SharedList | null>} */
+	const sharedLists = {};
+	if (opts.shared ?? opts.hidden !== false) {
+		const lists = new Set(
+			rosterSlots
+				.flatMap((r) => [r.lensId ?? r.wishlistId, ...r.unshared])
+				.filter((id) => typeof id === 'string')
+		);
+		/** @param {unknown} err */
+		const unreadable = (err) => {
+			if (
+				err instanceof GatewayError &&
+				(err.code === 'forbidden' || err.code === 'notFound')
+			)
+				return null;
+			throw err;
+		};
+		for (const id of [...lists].sort(byId)) {
+			// A list the service can't read (not yet made admin, deleted, a
+			// 403) plans nothing; it never stops the rest of the reconcile.
+			const entity = await gateway.readEntity(id).catch(unreadable);
+			if (!entity) {
+				sharedLists[id] = null;
+				continue;
+			}
+			// The log is readable by `admin` and `owner` only, which is also
+			// when the service can revoke at all.
+			const admin =
+				entity.rules.authorized_accounts[gateway.accountId]?.role === 'admin';
+			const audit = admin
+				? ((await gateway.readAudit(id).catch(unreadable)) ?? [])
+				: [];
+			sharedLists[id] = { rules: entity.rules, roleLog: roleLogOf(audit) };
+		}
+	}
 
 	/** @type {Record<string, AuditedEntity>} */
 	const claims = {};
@@ -225,6 +329,7 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 		rosterSlots,
 		rosterSlotIds,
 		bindings,
+		sharedLists,
 		claims,
 		inboxes
 	};

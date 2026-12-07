@@ -18,6 +18,7 @@ import {
 	GatewayError,
 	PushRefusedError,
 	assertAllowedMutation,
+	callerViewOf,
 	createOwnedVia,
 	snapshotFromPuts
 } from './gateway.js';
@@ -207,6 +208,36 @@ export function createHttpGateway({
 		}
 	}
 
+	/**
+	 * @param {string} callerToken
+	 * @param {string} callerId
+	 * @param {string} id
+	 */
+	async function callerView(callerToken, callerId, id) {
+		// Like `whoIs`: a transport of its own, for this one read.
+		const caller = createTransport({
+			baseUrl,
+			credential: bearerToken(callerToken, { origin }),
+			fetch
+		});
+		try {
+			const puts = await pullEntity(caller, {
+				entityId: id,
+				profileID: 'hush-service'
+			});
+			const entity = snapshotFromPuts(
+				id,
+				/** @type {{ key: string, value: Record<string, any> }[]} */ (puts)
+			);
+			return callerViewOf(entity, callerId);
+		} catch (err) {
+			if (isStatus(err, 401) || isStatus(err, 403) || isStatus(err, 404)) {
+				return null;
+			}
+			rethrow(err, `callerView ${id}`);
+		}
+	}
+
 	/** @type {import('./gateway.js').DjibbGateway} */
 	const gateway = {
 		accountId,
@@ -214,6 +245,7 @@ export function createHttpGateway({
 		readAudit,
 		apply,
 		whoIs,
+		callerView,
 		createOwned: (id, init, opts) => createOwnedVia(gateway, id, init, opts)
 	};
 	return gateway;

@@ -93,6 +93,8 @@ describe('HushServiceClient refusals and Exchange calls', () => {
 		await client.bindMe('l/x', 'i/s');
 		await client.previewJoin('c');
 		await client.join('c');
+		await client.share('l/x', 'l/w');
+		await client.share('l/x', null);
 		expect(
 			calls.map(([url, init]) => [
 				String(url).replace('https://hush.gifts', ''),
@@ -106,7 +108,9 @@ describe('HushServiceClient refusals and Exchange calls', () => {
 			],
 			['/api/exchange/bind-me', '{"exchangeId":"l/x","slotId":"i/s"}'],
 			['/api/join/preview', '{"code":"c"}'],
-			['/api/join', '{"code":"c"}']
+			['/api/join', '{"code":"c"}'],
+			['/api/exchange/share', '{"exchangeId":"l/x","wishlistId":"l/w"}'],
+			['/api/exchange/share', '{"exchangeId":"l/x","wishlistId":null}']
 		]);
 	});
 });

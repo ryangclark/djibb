@@ -13,17 +13,28 @@
  * refusal: refusals carry a reason and, at most, a slot's display name.
  */
 
+import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { execute } from './reconcile/execute.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
-import { plan, planBind, planRelease, planReissue } from './reconcile/plan.js';
 import {
+	grantWanted,
+	plan,
+	planBind,
+	planRelease,
+	planReissue,
+	planShare
+} from './reconcile/plan.js';
+import { hushMarkerKinds } from '$lib/records/hushMarker.js';
+import {
+	shareState,
 	exchangeView,
 	isExchange,
 	isOpen,
 	isOrganizer,
 	liveBindings,
 	liveSlots,
-	roleOn
+	roleOn,
+	sharedListOf
 } from './reconcile/view.js';
 import { GatewayError } from './djibb/gateway.js';
 import { visibleTo } from './reconcile/visibleTo.js';
@@ -55,8 +66,14 @@ import {
  * - `gone` (404): the slot isn't on the Exchange List.
  * - `busy` (503): the roster kept moving; try again.
  * - `slow-down` (429): too many calls from this caller (`rateLimit.js`).
+ * - `not-joined` (403): the caller can see the Exchange (an Organizer, say)
+ *   but holds no participant's place in it, so has no list to bring.
+ * - `cant-edit` (403): the owner proof failed: the caller can't edit the
+ *   list they tried to bring.
+ * - `not-shareable` (422): that's a Hush-managed entity (an Exchange, the
+ *   roster, Claims), not a person's list.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable'} RefusalReason
  */
 
 /** @type {Record<RefusalReason, number>} */
@@ -71,7 +88,10 @@ const STATUS = {
 	joined: 409,
 	gone: 404,
 	busy: 503,
-	'slow-down': 429
+	'slow-down': 429,
+	'not-joined': 403,
+	'cant-edit': 403,
+	'not-shareable': 422
 };
 
 export class Refusal extends Error {
@@ -91,7 +111,7 @@ export class Refusal extends Error {
 /**
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
- * @param {{ hidden?: boolean }} [opts]
+ * @param {{ hidden?: boolean, shared?: boolean }} [opts]
  */
 async function load(ctx, exchangeId, opts = { hidden: false }) {
 	try {
@@ -122,9 +142,65 @@ const UNREADABLE = 'not-found';
 /**
  * @param {ServiceContext} ctx
  * @param {import('./reconcile/steps.js').Step[]} steps
+ * @param {string} exchangeId
  */
-const run = (ctx, steps) =>
-	steps.length ? execute(ctx.gateway, steps, { now: ctx.now }) : [];
+const run = (ctx, steps, exchangeId) => executePlan(ctx, exchangeId, steps);
+
+/**
+ * Apply one Exchange's plan through the executor, re-checking each
+ * `viewer` grant on a shared list just before it is written
+ * (`grantWanted` over a fresh read of the Exchange, its roster and that
+ * list's rules). Reconciles aren't serialized: one that read the roster
+ * before an unshare or a removal would otherwise grant after a later
+ * reconcile wrote the revokes off, and nothing would revoke again. The
+ * read is made once per list per run, so the window left is between that
+ * read and the run's last grant on the list.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {import('./reconcile/steps.js').Step[]} steps
+ */
+export async function executePlan(ctx, exchangeId, steps) {
+	if (steps.length === 0) return [];
+	/** @type {Map<string, Promise<import('./reconcile/snapshot.js').Snapshot>>} */
+	const fresh = new Map();
+	return execute(ctx.gateway, steps, {
+		now: ctx.now,
+		async premise(step) {
+			// The Exchange's own viewers and anything but a shared-list
+			// viewer grant keep the plan's word.
+			if (step.entityId === exchangeId || step.role !== 'viewer') return true;
+			let read = fresh.get(step.entityId);
+			if (!read) {
+				read = readPremise(ctx, exchangeId, step.entityId);
+				fresh.set(step.entityId, read);
+			}
+			return grantWanted(await read, step.entityId, step.accountId);
+		}
+	});
+}
+
+/**
+ * The Exchange and its roster as djibb has them now, with one shared
+ * list's rules: everything `grantWanted` needs.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} listId
+ */
+async function readPremise(ctx, exchangeId, listId) {
+	const s = await loadSnapshot(ctx.gateway, exchangeId, ctx.ids, {
+		hidden: false,
+		shared: false
+	});
+	const entity = await ctx.gateway.readEntity(listId).catch(() => null);
+	return {
+		...s,
+		sharedLists: {
+			[listId]: entity ? { rules: entity.rules, roleLog: [] } : null
+		}
+	};
+}
 
 /**
  * A slot's display name on the Exchange List.
@@ -151,7 +227,7 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 		roleOn(s, caller) !== null ||
 		s.bindings.some((b) => b.accountId === caller);
 	if (!member) throw new Refusal('not-member');
-	await run(ctx, plan(s, (ctx.now ?? (() => new Date()))()));
+	await run(ctx, plan(s, (ctx.now ?? (() => new Date()))()), exchangeId);
 	return { ...exchangeView(s, caller), visible: visibleTo(s, caller) };
 }
 
@@ -185,7 +261,7 @@ export async function linkForSlot(
 		const planned = planReissue(s, slotId);
 		if (!planned.ok) throw new Refusal(planned.reason);
 		const before = generationOf(s, slotId);
-		await run(ctx, planned.steps);
+		await run(ctx, planned.steps, exchangeId);
 		s = await load(ctx, exchangeId);
 		// Confirmed by reading back: the link moved on (ours or a racing
 		// reissue's), so the old one is dead either way.
@@ -323,9 +399,11 @@ async function bind(ctx, s, slotId, caller) {
 					planned.reason === 'gone' ? 'invalid-link' : planned.reason
 				);
 	}
-	await run(ctx, planned.steps);
+	await run(ctx, planned.steps, s.exchangeId);
 
-	let after = await load(ctx, s.exchangeId);
+	// With the shared lists' rules, so the reconcile below grants the joiner
+	// `viewer` on the lists already shared at once.
+	let after = await load(ctx, s.exchangeId, { hidden: false, shared: true });
 	const holder = after.bindings.find((b) => b.slotId === slotId)?.accountId;
 	if (holder !== caller) {
 		// Someone else's join landed first.
@@ -339,7 +417,7 @@ async function bind(ctx, s, slotId, caller) {
 		(b) => b.accountId === caller && b.slotId !== slotId
 	);
 	if (other) {
-		await run(ctx, planRelease(after, slotId, caller));
+		await run(ctx, planRelease(after, slotId, caller), s.exchangeId);
 		// If the other join backed out too, the account holds no slot, and
 		// "you already joined as …" would be false: say try again instead.
 		const settled = await load(ctx, s.exchangeId);
@@ -348,8 +426,109 @@ async function bind(ctx, s, slotId, caller) {
 		throw new Refusal('elsewhere', { slot: slotName(settled, kept.slotId) });
 	}
 
-	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()));
+	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()), s.exchangeId);
 	after = await load(ctx, s.exchangeId);
 	if (roleOn(after, caller) === null) throw new Refusal('busy');
 	return { exchangeId: s.exchangeId, slotId };
+}
+
+/**
+ * Bring a shared list to an Exchange (Hush ADR 0003 §Owner proof, GH #84,
+ * #125): the caller links their Wishlist to their own place, or stops
+ * sharing it (`wishlistId: null`).
+ *
+ * 1. The caller must hold a live slot. Linking needs an open Exchange;
+ *    stopping doesn't.
+ * 2. **Owner proof:** `proveList` reads the list once with the caller's own
+ *    token (the route's closure; the token goes no further), and the caller
+ *    must be at least `editor` there. Linking a list you can't edit is
+ *    refused, and so is a Hush-managed entity (`not-shareable`).
+ * 3. The binding is recorded on the caller's roster line, the old list as
+ *    an `Unshared:` tombstone, and confirmed by reading it back.
+ * 4. A reconcile writes the display pointer, revokes what the tombstone is
+ *    owed, and grants every other participant `viewer` on the new list,
+ *    but only once the service is `admin` there *and* the caller is
+ *    `admin` or `owner` there. Until then the binding stands, invisible:
+ *    `waitingFor` says what for (`service`: the caller's client can make
+ *    the service admin, then call again; `owner`: only the owner can).
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} caller
+ * @param {{
+ *   wishlistId: string | null,
+ *   proveList: (listId: string) => Promise<import('./djibb/gateway.js').CallerView | null>
+ * }} input
+ * @returns {Promise<{ exchangeId: string, slotId: string, listId: string | null, visible: boolean, waitingFor: 'owner' | 'service' | null }>}
+ */
+export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList }) {
+	const s = await load(ctx, exchangeId, { hidden: false, shared: true });
+	if (!isExchange(s)) throw new Refusal('not-found');
+	const mine = liveBindings(s).find((b) => b.accountId === caller);
+	if (!mine) {
+		throw new Refusal(roleOn(s, caller) === null ? 'not-member' : 'not-joined');
+	}
+	// Stopping is allowed on a closed Exchange, so a closed one never
+	// freezes a list open; linking is not.
+	if (!isOpen(s) && wishlistId !== null) throw new Refusal('closed');
+	if (wishlistId !== null) {
+		const view = await proveList(wishlistId);
+		if (!view || !roleAtLeast(view.role, 'editor')) {
+			throw new Refusal('cant-edit');
+		}
+		if (hushManaged(s, wishlistId, view)) throw new Refusal('not-shareable');
+	}
+
+	const planned = planShare(s, mine.slotId, wishlistId);
+	if (!planned.ok) {
+		throw new Refusal(planned.reason === 'elsewhere' ? 'busy' : planned.reason);
+	}
+	await run(ctx, planned.steps, exchangeId);
+
+	const after = await load(ctx, exchangeId, { hidden: false, shared: true });
+	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
+	// Confirmed by reading back: the line says what this call wrote.
+	if (
+		!line ||
+		line.accountId !== caller ||
+		line.wishlistId !== wishlistId ||
+		line.lensId !== null
+	) {
+		throw new Refusal('busy');
+	}
+	// The roster now owes every revoke (the old list is a tombstone on the
+	// line), so this reconcile does them, and if it dies or a racing one
+	// re-grants, the next reconcile does them again. Write-offs (the roster
+	// writes that clear a tombstone or mark a line) are left to a later
+	// reconcile, so one that raced this call has time to land first.
+	const steps = plan(after, (ctx.now ?? (() => new Date()))()).filter(
+		(st) => !(st.type === 'ensureItemFields' && st.entityId === after.roster.id)
+	);
+	await run(ctx, steps, exchangeId);
+	const listId = sharedListOf(line);
+	return {
+		exchangeId,
+		slotId: mine.slotId,
+		listId,
+		...(listId
+			? (({ visible, waitingFor }) => ({ visible, waitingFor }))(
+					shareState(after, listId, caller)
+				)
+			: { visible: false, waitingFor: null })
+	};
+}
+
+/**
+ * Is this a Hush-managed entity rather than a person's list? The Exchange
+ * List itself, anything the service owns (the roster, Claims, inboxes), or
+ * a list whose description marks it as any Hush kind but a Wishlist.
+ *
+ * @param {import('./reconcile/snapshot.js').Snapshot} s
+ * @param {string} listId
+ * @param {import('./djibb/gateway.js').CallerView} view
+ */
+function hushManaged(s, listId, view) {
+	if (listId === s.exchangeId) return true;
+	if (view.ownerId === s.serviceAccountId) return true;
+	return hushMarkerKinds(view.description).some((k) => k !== 'wishlist');
 }

@@ -21,7 +21,7 @@
  * The service's refusal reasons (`src/lib/server/exchanges.js`), which the
  * screens turn into plain words.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable'} RefusalReason
  */
 
 /**
@@ -30,6 +30,10 @@
  * @property {boolean} open
  * @property {boolean} organizer Whether the caller organizes it.
  * @property {string | null} mySlotId
+ * @property {{ id: string, visible: boolean, waitingFor: 'owner' | 'service' | null } | null} myList
+ *   The list the caller shares here, whether the others can see it, and if
+ *   not, what for: `owner` (only its owner can share it) or `service` (Hush
+ *   isn't an admin of it yet).
  * @property {{ slotId: string, joined: boolean }[] | null} slots Organizers only.
  */
 
@@ -197,5 +201,20 @@ export class HushServiceClient {
 	 */
 	join(code) {
 		return this.request('POST', '/api/join', { code });
+	}
+
+	/**
+	 * Share a list with an Exchange from the caller's place in it, or stop
+	 * sharing (`null`). The service checks the caller can edit it.
+	 *
+	 * @param {string} exchangeId
+	 * @param {string | null} wishlistId
+	 * @returns {Promise<{ exchangeId: string, slotId: string, listId: string | null, visible: boolean, waitingFor: 'owner' | 'service' | null }>}
+	 */
+	share(exchangeId, wishlistId) {
+		return this.request('POST', '/api/exchange/share', {
+			exchangeId,
+			wishlistId
+		});
 	}
 }

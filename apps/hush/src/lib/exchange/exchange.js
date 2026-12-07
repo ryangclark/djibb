@@ -20,7 +20,40 @@ import { isExchangeDescription } from '$lib/records/exchangeSettings.js';
  * @property {string} name Their display name in this Exchange.
  * @property {boolean} you
  * @property {boolean | null} joined `null` unless the caller organizes it.
+ * @property {string | null} listId The list they share here: the display
+ *   pointer the service writes on their item (Hush ADR 0003 §Owner proof).
  */
+
+/**
+ * One participant, for their list's page: their name here and the list
+ * they share, or `null` when they're not (or no longer) on the Exchange.
+ *
+ * @param {Record<string, any>} data The Exchange List's key → value store.
+ * @param {string} slotId
+ * @returns {{ name: string, listId: string | null } | null}
+ */
+export function personOf(data, slotId) {
+	const el = data[slotId];
+	if (!el || el.type !== 'item' || el.time_deleted) return null;
+	return {
+		name: typeof el.name === 'string' ? el.name : '',
+		listId:
+			typeof el.references_entity_id === 'string'
+				? el.references_entity_id
+				: null
+	};
+}
+
+/**
+ * Where a person's list opens: under their Exchange, by their card's id.
+ *
+ * @param {string} exchangeId
+ * @param {string} slotId
+ */
+export function personHref(exchangeId, slotId) {
+	const suffix = (/** @type {string} */ id) => id.slice(id.indexOf('/') + 1);
+	return `/exchanges/${suffix(exchangeId)}/people/${suffix(slotId)}`;
+}
 
 /**
  * The people grid: every live slot, alphabetical, all alike (Hush ADR 0005
@@ -50,7 +83,11 @@ export function peopleCards(data, listId, view) {
 					id: el.id,
 					name: el.name,
 					you: el.id === view.mySlotId,
-					joined: joined ? (joined.get(el.id) ?? false) : null
+					joined: joined ? (joined.get(el.id) ?? false) : null,
+					listId:
+						typeof el.references_entity_id === 'string'
+							? el.references_entity_id
+							: null
 				});
 			}
 		}
@@ -170,6 +207,12 @@ export function refusalMessage(reason, detail, { organizer } = {}) {
 			return 'Lots happening at once. Please try again.';
 		case 'slow-down':
 			return 'That’s a lot of tries in a short time. Wait a minute, then try again.';
+		case 'cant-edit':
+			return 'You can only share a list you can edit.';
+		case 'not-joined':
+			return 'Take your place in this exchange first, then share your list.';
+		case 'not-shareable':
+			return 'That isn’t a wishlist, so it can’t be shared here.';
 		default:
 			return 'Something went wrong. Check your connection and try again.';
 	}

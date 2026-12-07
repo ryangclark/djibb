@@ -3,20 +3,25 @@
 	import IconChevronLeft from '@tabler/icons-svelte/icons/chevron-left';
 	import IconSettings from '@tabler/icons-svelte/icons/settings';
 	import IconUserPlus from '@tabler/icons-svelte/icons/user-plus';
+	import IconGift from '@tabler/icons-svelte/icons/gift';
 	import { newId } from '@djibb/protocol/id';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import PersonCard from '$lib/components/exchange/PersonCard.svelte';
 	import AddPersonSheet from '$lib/components/exchange/AddPersonSheet.svelte';
 	import LinkSheet from '$lib/components/exchange/LinkSheet.svelte';
 	import ExchangeSheet from '$lib/components/exchange/ExchangeSheet.svelte';
+	import MyListSheet from '$lib/components/exchange/MyListSheet.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { tokenStore } from '$lib/auth/browser.js';
 	import { hushService } from '$lib/service/browser.js';
 	import { HushServiceError } from '$lib/service/HushServiceClient.js';
+	import { shareMyWishlist } from '$lib/exchange/browser.js';
+	import { findMyWishlist } from '$lib/wishlist/browser.js';
 	import {
 		joinUrl,
 		newSlotItem,
 		peopleCards,
+		personHref,
 		refusalMessage
 	} from '$lib/exchange/exchange.js';
 	import {
@@ -197,6 +202,61 @@
 		}
 	}
 
+	// Your own list here (S5): share it, or stop.
+	let mineOpen = $state(false);
+	let sharing = $state(false);
+	/** @type {string | null} */
+	let shareError = $state(null);
+	/** Set when there's no Wishlist to share yet. */
+	let needsList = $state(false);
+	const canShareMine = $derived(Boolean(view?.mySlotId) && !view?.myList);
+
+	async function shareMine() {
+		if (!accountId || sharing) return;
+		sharing = true;
+		shareError = null;
+		needsList = false;
+		try {
+			const found = await findMyWishlist(accountId);
+			if (!found) {
+				needsList = true;
+				shareError =
+					'You don’t have a list yet. Add a few things to My List, then share it here.';
+				mineOpen = true;
+				return;
+			}
+			const result = await shareMyWishlist(listId, found.id);
+			notice = result.visible
+				? 'Your list is shared. Everyone here can see it.'
+				: result.waitingFor === 'owner'
+					? 'Your list is linked. Only its owner can let the others see it.'
+					: 'Your list is linked, but Hush couldn’t share it yet. Try again in a moment.';
+			mineOpen = false;
+			await reconcile();
+		} catch (err) {
+			shareError = explain(err);
+			mineOpen = true;
+		} finally {
+			sharing = false;
+		}
+	}
+
+	async function stopSharing() {
+		if (sharing) return;
+		sharing = true;
+		shareError = null;
+		try {
+			await hushService.share(listId, null);
+			notice = 'Your list isn’t shared here any more.';
+			mineOpen = false;
+			await reconcile();
+		} catch (err) {
+			shareError = explain(err);
+		} finally {
+			sharing = false;
+		}
+	}
+
 	/** @param {Card} card */
 	async function takeSlot(card) {
 		try {
@@ -298,31 +358,73 @@
 				{card}
 				{organizer}
 				canTakeIt={organizer && !view?.mySlotId}
+				href={card.listId && !card.you ? personHref(listId, card.id) : null}
 				onlink={() => (linkFor = card)}
 				onme={() => takeSlot(card)}
+				onmine={() => {
+					shareError = null;
+					needsList = false;
+					mineOpen = true;
+				}}
 			/>
 		{/each}
 	</ul>
 	<div class="h-24" aria-hidden="true"></div>
 {/if}
 
-{#if organizer && root}
-	<!-- The thumb zone, above the tab bar. -->
+{#if root && (organizer || canShareMine)}
+	<!-- The thumb zone, above the tab bar. Sharing your list, when you
+	     haven't, comes first; the Organizer's "Add people" shrinks to an
+	     icon beside it. -->
 	<div
 		class="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mx-auto flex max-w-md items-center justify-between gap-3 border-t border-line bg-white px-4 py-2"
 	>
 		<span class="text-sm text-soft">
-			{joinedCount} of {cards.length} joined
+			{#if organizer}{joinedCount} of {cards.length} joined{/if}
 		</span>
-		<button
-			type="button"
-			class="flex items-center gap-1.5 rounded-full bg-accent py-2.5 pr-4 pl-3 font-semibold text-white"
-			onclick={() => (adding = true)}
-		>
-			<IconUserPlus size={20} aria-hidden="true" />
-			Add people
-		</button>
+		<div class="flex items-center gap-2">
+			{#if organizer}
+				<button
+					type="button"
+					class={[
+						'flex items-center gap-1.5 rounded-full font-semibold',
+						canShareMine
+							? 'border border-line p-2.5 text-accent'
+							: 'bg-accent py-2.5 pr-4 pl-3 text-white'
+					]}
+					aria-label={canShareMine ? 'Add people' : undefined}
+					onclick={() => (adding = true)}
+				>
+					<IconUserPlus size={20} aria-hidden="true" />
+					{#if !canShareMine}Add people{/if}
+				</button>
+			{/if}
+			{#if canShareMine}
+				<button
+					type="button"
+					disabled={sharing}
+					class="flex items-center gap-1.5 rounded-full bg-accent py-2.5 pr-4 pl-3 font-semibold text-white disabled:opacity-60"
+					onclick={shareMine}
+				>
+					<IconGift size={20} aria-hidden="true" />
+					{sharing ? 'Sharing…' : 'Share my list'}
+				</button>
+			{/if}
+		</div>
 	</div>
+{/if}
+
+{#if mineOpen}
+	<MyListSheet
+		exchange={title}
+		myList={view?.myList ?? null}
+		busy={sharing}
+		error={shareError}
+		{needsList}
+		onshare={shareMine}
+		onstop={stopSharing}
+		onclose={() => (mineOpen = false)}
+	/>
 {/if}
 
 {#if adding}

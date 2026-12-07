@@ -44,6 +44,7 @@ import {
 	assertAllowedMutation,
 	canonicalQuantity,
 	createOwnedVia,
+	callerViewOf,
 	initListMutation
 } from './gateway.js';
 
@@ -509,6 +510,12 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 
 			async whoIs(token) {
 				return tokens[token] ?? null;
+			},
+
+			async callerView(token, callerId, id) {
+				// The read is the token's own account's, whatever it claims.
+				if (tokens[token] !== callerId) return null;
+				return callerViewOf(await gateway(callerId).readEntity(id), callerId);
 			},
 
 			createOwned: (id, init, opts) => createOwnedVia(gw, id, init, opts)

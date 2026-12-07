@@ -14,7 +14,8 @@
  * | `ensureRole`         | ADR 0006 amendment: role delta, `exact` or `atLeast` (checker |
  * |                      | on Claims, viewer on an inbox or shared list, the service's   |
  * |                      | own admin → viewer on a closed Exchange)                      |
- * | `ensureAbsent`       | ADR 0006 amendment: role delta (closing, unbind, giftees)     |
+ * | `ensureAbsent`       | ADR 0006 amendment: role delta (closing, unbind, giftees,     |
+ * |                      | a shared list that's no longer linked)                        |
  * | `ensureItem`         | inbox copies, assignments, pending pairings (ADR 0003, 0005)  |
  * | `ensureItemFields`   | display pointer and copy repair, `Signed:` lines, seen mark   |
  * | `ensureItemQuantity` | restoring a tampered claim count (ADR 0003)                   |
@@ -92,7 +93,12 @@ export const NOTICE_KINDS = ['names-drawn', 'reminder', 'reveal', 'inbox-new'];
 /**
  * @typedef {{ type: 'createOwned', entityId: string, olderIds: string[], init: import('../djibb/gateway.js').CreateInit }} CreateOwnedStep
  * @typedef {{ type: 'ensureRole', entityId: string, accountId: string, role: GrantableRole, mode: RoleMode }} EnsureRoleStep
- * @typedef {{ type: 'ensureAbsent', entityId: string, accountId: string }} EnsureAbsentStep
+ * @typedef {{ type: 'ensureAbsent', entityId: string, accountId: string, onlyIf?: GrantableRole }} EnsureAbsentStep
+ *   `onlyIf`: remove the member only while they hold exactly that role. Every
+ *   `ensureAbsent` on a List people also edit (a participant's shared list)
+ *   carries `onlyIf: 'viewer'`, the role the service grants there, so a
+ *   human's own grant of anything more is never taken away. Without it (the
+ *   service's own hidden entities) any non-owner role is removed.
  * @typedef {{ type: 'ensureItem', entityId: string, item: ItemSpec }} EnsureItemStep
  * @typedef {{ type: 'ensureItemFields', entityId: string, itemId: string, fields: ItemFields, plannedFrom: ItemFields }} EnsureItemFieldsStep
  * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity, plannedFrom: import('../djibb/gateway.js').Quantity }} EnsureItemQuantityStep

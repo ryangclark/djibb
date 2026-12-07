@@ -12,7 +12,8 @@ server/
   ids.js              derived ids (ADR 0006): HMAC over kind + source, key version first;
                       also join-link secrets (never stored)
   joinCode.js         join codes: format, parse, constant-time check (S4)
-  exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me"
+  exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me",
+                      share (bring a shared list, S5)
   respond.js          JSON route shape: body parsing, Refusal → status, no request logging
   rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
@@ -51,7 +52,22 @@ enforcing place is named; the rest is on the reviewer.
 - [ ] **2. Be a member of any Wishlist or shared list**, except `admin` on
       a shared list linked to an active Exchange, used only to grant and
       revoke `viewer` (GH #125). It reads participants, never items: no step
-      reads or copies a Wishlist's items.
+      reads or copies a Wishlist's items, and `loadSnapshot` keeps only a
+      shared list's rules and its role log (`sharedLists`; other audit
+      entries, whose args hold item text, are dropped as read). Grants go
+      out only where the service is `admin` (`canShare`) **and** the account
+      that linked the list is `admin` or `owner` there now
+      (`linkerMayShare`): the service being admin for one Exchange is not
+      the owner's consent to another. Revokes are `ensureAbsent` with
+      `onlyIf: 'viewer'`, planned only for a `viewer` the role log says the
+      service granted (`grantedByService`), and owed from the roster
+      (`Unshared:` tombstones, removed slots until `Revoked: yes`), never
+      from a call's memory; a tombstone is owed to every account the
+      roster has bound, live or removed. Every plan runs through
+      `executePlan`, whose `premise` re-reads the roster and the list just
+      before each shared-list grant (`grantWanted`), so a stale reconcile
+      can't grant after a write-off. A share call never links a Hush-managed
+      entity (`not-shareable`).
 - [ ] **3. Grant anyone `admin` on a hidden entity, or give a giftee any
       role on an entity hidden from them.** Enforced: `ensureRole` takes
       only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run
@@ -73,7 +89,10 @@ enforcing place is named; the rest is on the reviewer.
 - [ ] **7. Store a user's token.** Enforced by shape: `requireCaller`
       returns only the account id; `whoIs` builds a one-call transport.
       Never log a request's headers. The one other use (ADR 0003): once, to
-      prove a caller can edit the Wishlist they link, then dropped.
+      prove a caller can edit the Wishlist they link, then dropped. Enforced
+      by shape: `requireCallerWithProof` returns the account id and a
+      `proveList` closure (`gateway.callerView`, one pull: role, owner and
+      description, never items), never the token.
 - [ ] **8. Write a claim.** Givers write their own. Exceptions (ADR 0003,
       GH #93, #95, #114): restoring a claim changed by someone other than
       its author, writing or removing `Signed:` lines, rewriting `Sign:`

@@ -30,9 +30,37 @@ export function bearerFrom(request) {
  * @returns {Promise<string>}
  */
 export async function requireCaller(request, gateway) {
+	return (await identify(request, gateway)).accountId;
+}
+
+/**
+ * @param {Request} request
+ * @param {Pick<import('./djibb/gateway.js').DjibbGateway, 'whoIs'>} gateway
+ */
+async function identify(request, gateway) {
 	const token = bearerFrom(request);
 	if (!token) error(401, 'sign in to Hush first');
 	const accountId = await gateway.whoIs(token);
 	if (!accountId) error(401, 'your sign-in has expired');
-	return accountId;
+	return { token, accountId };
+}
+
+/**
+ * The calling account, plus the one other use of their token that Hush ADR
+ * 0003 allows: proving their role on a list they link (§Owner proof).
+ * `proveList` reads that list once with the caller's token and answers
+ * their role, its owner and its description (never its items). The token
+ * lives in the closure for this request and is never stored, logged or
+ * returned.
+ *
+ * @param {Request} request
+ * @param {Pick<import('./djibb/gateway.js').DjibbGateway, 'whoIs' | 'callerView'>} gateway
+ * @returns {Promise<{ accountId: string, proveList: (listId: string) => Promise<import('./djibb/gateway.js').CallerView | null> }>}
+ */
+export async function requireCallerWithProof(request, gateway) {
+	const { token, accountId } = await identify(request, gateway);
+	return {
+		accountId,
+		proveList: (listId) => gateway.callerView(token, accountId, listId)
+	};
 }

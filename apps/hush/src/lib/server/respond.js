@@ -38,9 +38,12 @@ export async function body(request) {
 	return parsed;
 }
 
-/** @param {unknown} v */
-export function listId(v) {
-	if (typeof v !== 'string' || !LIST_ID.test(v)) error(400, 'bad exchangeId');
+/**
+ * @param {unknown} v
+ * @param {string} [field] Named in the 400.
+ */
+export function listId(v, field = 'exchangeId') {
+	if (typeof v !== 'string' || !LIST_ID.test(v)) error(400, `bad ${field}`);
 	return v;
 }
 

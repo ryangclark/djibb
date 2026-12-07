@@ -805,6 +805,93 @@ describe('final refusals (djibb #164)', () => {
 		expect(memberOutcomes(world)).toEqual([]);
 	});
 
+	it('re-checks a grant’s premise just before writing it, and skips it as superseded when it no longer holds', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/may', ENTITY, 'Wishlist');
+		world.setRole(ENTITY, SERVICE_ACCOUNT_ID, 'admin');
+		/** @type {string[]} */
+		const asked = [];
+		const done = await execute(
+			world.gateway(SERVICE_ACCOUNT_ID),
+			[
+				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/joe', role: 'viewer', mode: 'atLeast' },
+				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/ann', role: 'viewer', mode: 'atLeast' },
+				{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x', onlyIf: 'viewer' }
+			],
+			{
+				premise: async (step) => {
+					asked.push(step.accountId);
+					return step.accountId !== 'a/joe';
+				}
+			}
+		);
+		expect(asked).toEqual(['a/joe', 'a/ann']);
+		expect(done.map((d) => d.outcome)).toEqual(['superseded', 'changed', 'unchanged']);
+		const rules = world.entities.get(ENTITY)?.rules.authorized_accounts;
+		expect(rules?.['a/joe']).toBeUndefined();
+		expect(rules?.['a/ann']).toEqual({ role: 'viewer' });
+	});
+
+	it('ensureAbsent onlyIf viewer removes a viewer, and leaves a human-granted editor alone', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/may', ENTITY, 'Wishlist');
+		world.setRole(ENTITY, SERVICE_ACCOUNT_ID, 'admin');
+		world.setRole(ENTITY, 'a/joe', 'viewer');
+		world.setRole(ENTITY, 'a/ann', 'editor');
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		const done = await execute(hush, [
+			{
+				type: 'ensureAbsent',
+				entityId: ENTITY,
+				accountId: 'a/joe',
+				onlyIf: 'viewer'
+			},
+			{
+				type: 'ensureAbsent',
+				entityId: ENTITY,
+				accountId: 'a/ann',
+				onlyIf: 'viewer'
+			},
+			// The owner is never touched: onlyIf viewer makes it a quiet no-op.
+			{
+				type: 'ensureAbsent',
+				entityId: ENTITY,
+				accountId: 'a/may',
+				onlyIf: 'viewer'
+			}
+		]);
+		expect(done.map((d) => d.outcome)).toEqual([
+			'changed',
+			'unchanged',
+			'unchanged'
+		]);
+		const rules = world.entities.get(ENTITY)?.rules.authorized_accounts;
+		expect(rules?.['a/joe']).toBeUndefined();
+		expect(rules?.['a/ann']).toEqual({ role: 'editor' });
+		expect(rules?.['a/may']).toEqual({ role: 'owner' });
+	});
+
+	it('ensureAbsent onlyIf viewer re-checks on a re-read: a promotion that lands mid-retry survives', async () => {
+		const world = createMemoryDjibb();
+		await world.plant('a/may', ENTITY, 'Wishlist');
+		world.setRole(ENTITY, SERVICE_ACCOUNT_ID, 'admin');
+		world.setRole(ENTITY, 'a/joe', 'viewer');
+		world.interleave(() => world.setRole(ENTITY, 'a/joe', 'editor'));
+		const done = await execute(world.gateway(SERVICE_ACCOUNT_ID), [
+			{
+				type: 'ensureAbsent',
+				entityId: ENTITY,
+				accountId: 'a/joe',
+				onlyIf: 'viewer'
+			}
+		]);
+		expect(memberOutcomes(world)).toEqual(['stale']);
+		expect(done[0].outcome).toBe('unchanged');
+		expect(
+			world.entities.get(ENTITY)?.rules.authorized_accounts['a/joe']
+		).toEqual({ role: 'editor' });
+	});
+
 	it('a concurrent removal comes back stale (djibb checks expectedRole first), and ends with the member gone', async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);

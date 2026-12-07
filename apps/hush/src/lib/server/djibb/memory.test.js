@@ -422,6 +422,26 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		expect(await hush.whoIs('t1')).toBe('a/grandma');
 		expect(await hush.whoIs('nope')).toBeNull();
 	});
+
+	it("answers callerView as the token's own account reads the entity", async () => {
+		const world = createMemoryDjibb({
+			tokens: { may: 'a/may', joe: 'a/joe', x: 'a/x' }
+		});
+		await world.plant('a/may', ID, 'Wishlist');
+		world.setRole(ID, 'a/joe', 'viewer');
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		expect(await hush.callerView('may', 'a/may', ID)).toEqual({
+			role: 'owner',
+			ownerId: 'a/may',
+			description: ''
+		});
+		expect((await hush.callerView('joe', 'a/joe', ID))?.role).toBe('viewer');
+		// Below the read floor, or a token for someone else: nothing.
+		expect(await hush.callerView('x', 'a/x', ID)).toBeNull();
+		expect(await hush.callerView('joe', 'a/may', ID)).toBeNull();
+		expect(await hush.callerView('nope', 'a/may', ID)).toBeNull();
+		expect(await hush.callerView('may', 'a/may', 'l/missing')).toBeNull();
+	});
 });
 
 describe('createOwned', () => {
