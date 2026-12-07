@@ -40,9 +40,12 @@ export type Bindings = {
     // Workers Rate Limiting bindings (GH #14, #40). Declared in
     // wrangler.toml under `[[ratelimits]]`; enforced via
     // `src/utils/rateLimit.ts`. `RL_ANON_WRITE` / `RL_ACCT_WRITE` gate
-    // entity writes (keyed by IP / account); `RL_AUTH_IP` gates the auth
-    // endpoints (OAuth callback, session detach) per IP.
+    // entity writes (keyed by IP / account); `RL_ANON_SOCKET` gates
+    // anonymous websockets to existing entities per IP (GH #211);
+    // `RL_AUTH_IP` gates the auth endpoints (OAuth callback, session
+    // detach, connect/token) per IP.
     RL_ANON_WRITE: RateLimit;
+    RL_ANON_SOCKET: RateLimit;
     RL_ACCT_WRITE: RateLimit;
     RL_AUTH_IP: RateLimit;
 };

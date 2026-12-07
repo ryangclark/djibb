@@ -7,8 +7,12 @@
  *
  *   1. Anonymous `/push` hits `RL_ANON_WRITE` (keyed by IP): the (limit+1)th
  *      write is a 429 with `Retry-After` + the shared body shape.
- *   2. `GET /websocket` — a DO-creation vector despite being a GET — is
- *      throttled too (the gate is by ROUTE, not HTTP method; GH #14).
+ *   2. Anonymous `GET /websocket` to an entity that doesn't exist yet — a
+ *      DO-creation vector despite being a GET — is throttled by the same
+ *      strict `RL_ANON_WRITE` (the gate is by ROUTE, not HTTP method;
+ *      GH #14). To an EXISTING entity it mints nothing, so it spends only
+ *      the looser per-IP `RL_ANON_SOCKET` (GH #211): a household or CGNAT
+ *      egress reconnecting browser sockets can't lock out its own sync.
  *   3. `POST /pull` (Replicache's read/sync path) is NOT throttled, even
  *      though it is a POST: reads stay unthrottled.
  *   4. Authenticated writes use the *looser* `RL_ACCT_WRITE` (keyed by
@@ -47,6 +51,7 @@ const HOST = new URL(ORIGIN).host;
 
 // Mirrors wrangler.toml's `[[ratelimits]]` `simple.limit` values.
 const ANON_WRITE_LIMIT = 60;
+const ANON_SOCKET_LIMIT = 600;
 const AUTH_IP_LIMIT = 20;
 
 beforeAll(async () => {
@@ -247,8 +252,8 @@ describe('anonymous entity writes → RL_ANON_WRITE (per IP)', () => {
     });
 });
 
-describe('websocket upgrades → RL_ANON_WRITE (DO-creation vector, GH #14)', () => {
-    it('throttles the (limit+1)th GET /websocket despite being a GET', async () => {
+describe('websocket upgrades to NEW entities → RL_ANON_WRITE (DO-creation vector, GH #14)', () => {
+    it('throttles the (limit+1)th GET /websocket to a not-yet-created entity despite being a GET', async () => {
         const entityId = newId('list');
         const ip = `203.0.113.${Math.floor(Math.random() * 250) + 1}`;
 
@@ -260,6 +265,84 @@ describe('websocket upgrades → RL_ANON_WRITE (DO-creation vector, GH #14)', ()
         const over = await websocketUpgrade(entityId, ip);
         expect(over.status).toBe(429);
         expect(over.headers.get('Retry-After')).toBeTruthy();
+    });
+});
+
+/**
+ * Seed a live entity row so the entity router resolves it as existing
+ * (its Durable Object is already minted; a socket to it creates nothing).
+ */
+async function seedExistingList(): Promise<string> {
+    const id = newId('list');
+    const now = 1_700_000_000;
+    await env.DJIBB_AUTH.prepare(
+        `INSERT INTO workspace_entities (
+            id, type, name, slug, workspace_id, authorization_rules,
+            time_created, time_updated, time_deleted
+         ) VALUES (?, 'list', 'RL socket list', ?, NULL, ?, ?, ?, NULL)`,
+    )
+        .bind(
+            id,
+            id.slice(id.indexOf('/') + 1),
+            JSON.stringify({
+                authorized_accounts: {},
+                default_role: 'viewer',
+                set_by: 'defaults',
+            }),
+            now,
+            now,
+        )
+        .run();
+    return id;
+}
+
+describe('anonymous websockets to EXISTING entities → RL_ANON_SOCKET (looser, per IP, GH #211)', () => {
+    it('admits past the strict anon cap, then throttles the (socket limit+1)th', async () => {
+        const entityId = await seedExistingList();
+        const ip = `100.64.0.${Math.floor(Math.random() * 250) + 1}`;
+
+        // A household / CGNAT egress reconnecting sockets to lists that
+        // already exist mints no Durable Object, so it must not spend the
+        // strict DO-creation budget. Well past ANON_WRITE_LIMIT: no 429.
+        for (let i = 0; i < ANON_SOCKET_LIMIT; i++) {
+            const res = await websocketUpgrade(entityId, ip);
+            expect(res.status).not.toBe(429);
+        }
+
+        // The looser cap still bounds a reconnect storm.
+        const over = await websocketUpgrade(entityId, ip);
+        expect(over.status).toBe(429);
+        expect(over.headers.get('Retry-After')).toBeTruthy();
+    });
+
+    it('does not spend the strict budget: a new-entity socket is still admitted after', async () => {
+        const existing = await seedExistingList();
+        const ip = `100.64.1.${Math.floor(Math.random() * 250) + 1}`;
+
+        for (let i = 0; i < ANON_WRITE_LIMIT + 5; i++) {
+            const res = await websocketUpgrade(existing, ip);
+            expect(res.status).not.toBe(429);
+        }
+
+        // Strict bucket for this IP is untouched by the sockets above.
+        const fresh = await websocketUpgrade(newId('list'), ip);
+        expect(fresh.status).not.toBe(429);
+    });
+
+    it('an IP that exhausted the strict DO-creation cap still syncs existing lists', async () => {
+        const existing = await seedExistingList();
+        const ip = `100.64.2.${Math.floor(Math.random() * 250) + 1}`;
+
+        // Exhaust RL_ANON_WRITE with sockets to never-created entities.
+        for (let i = 0; i < ANON_WRITE_LIMIT; i++) {
+            await websocketUpgrade(newId('list'), ip);
+        }
+        const minting = await websocketUpgrade(newId('list'), ip);
+        expect(minting.status).toBe(429);
+
+        // DO-creation stays closed, but sockets to live lists still open.
+        const syncing = await websocketUpgrade(existing, ip);
+        expect(syncing.status).not.toBe(429);
     });
 });
 

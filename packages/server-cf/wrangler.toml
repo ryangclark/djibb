@@ -51,6 +51,18 @@ name = "RL_AUTH_IP"         # auth endpoints (OAuth callback, session detach, co
 namespace_id = "1003"
 simple = { limit = 20, period = 60 }
 
+# Anonymous websocket handshakes to an entity that ALREADY exists (GH #211).
+# Browsers can't send a Bearer on a socket, so off-domain clients (Hush)
+# open every socket anonymously; these mint no DO, so they skip the brutal
+# RL_ANON_WRITE and spend this per-IP bucket instead. 600/min ≈ 25 devices
+# behind one NAT/CGNAT egress, each re-handshaking ~4 sockets every ~10s in
+# a reconnect storm. A socket to a NOT-yet-existing entity still pays
+# RL_ANON_WRITE too (src/list/fetch.ts).
+[[ratelimits]]
+name = "RL_ANON_SOCKET"     # anonymous websockets to existing entities, per IP
+namespace_id = "1004"
+simple = { limit = 600, period = 60 }
+
 # Durable Object migrations.
 # Docs: https://developers.cloudflare.com/workers/learning/using-durable-objects#configure-durable-object-classes-with-migrations
 [[migrations]]

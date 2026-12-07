@@ -1,8 +1,19 @@
 /**
  * Framework-thin adapter over the Workers Rate Limiting bindings (GH #14,
- * #40). The bindings themselves (`RL_ANON_WRITE`, `RL_ACCT_WRITE`,
- * `RL_AUTH_IP`) are declared in `wrangler.toml` under `[[ratelimits]]`;
- * this is the one place request handlers touch them.
+ * #40, #211). The bindings themselves (`RL_ANON_WRITE`, `RL_ANON_SOCKET`,
+ * `RL_ACCT_WRITE`, `RL_AUTH_IP`) are declared in `wrangler.toml` under
+ * `[[ratelimits]]`; this is the one place request handlers touch them.
+ *
+ * Why the entity gate exists: anonymous traffic must not be able to mint
+ * Durable Objects in bulk. `RL_ANON_WRITE` (strict, per IP) is charged by
+ * every anonymous request that can bring a DO into existence: every
+ * anonymous `/push`, and an anonymous `/websocket` whose entity has no D1
+ * row yet. An anonymous `/websocket` to an entity that already exists
+ * mints nothing, and browsers can't put a Bearer on a handshake, so
+ * off-domain clients (Hush) open every socket anonymously; those spend
+ * only the looser per-IP `RL_ANON_SOCKET`, so a household or CGNAT egress
+ * reconnecting its sockets can't lock itself out of sync (GH #211). The
+ * gate order is in `src/list/fetch.ts`.
  *
  * The Workers binding does the real, always-on work: a per-key sliding
  * window with zero storage cost, per-colo (not globally exact — irrelevant
@@ -21,7 +32,7 @@ import type { HonoEnv } from '..';
 /**
  * The default `Retry-After` hint, in seconds. The Workers binding reports
  * only `success` — not when the window reopens — so we surface the
- * binding's `period` (60s for all three; see `wrangler.toml`) as an honest
+ * binding's `period` (60s for all four; see `wrangler.toml`) as an honest
  * upper bound. Callers gating a 10s-period binding should pass `10`.
  */
 const DEFAULT_RETRY_AFTER_SECONDS = 60;

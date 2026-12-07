@@ -146,6 +146,17 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
     //
     // Placed right after principal resolution so the cap is principal-aware:
     // anonymous → brutal IP-keyed cap; authenticated → looser account-keyed.
+    //
+    // Anonymous `/websocket` is split in two (GH #211). Browsers can't send
+    // a Bearer on a socket handshake, so off-domain clients (Hush) open
+    // EVERY socket anonymously, and a household / CGNAT egress reconnecting
+    // them would drain the brutal per-IP cap and stop syncing. A socket to
+    // an entity that already exists mints nothing, so here it is charged
+    // only the looser per-IP `RL_ANON_SOCKET`. Whether the entity exists
+    // isn't known until the D1 lookup below, so the strict `RL_ANON_WRITE`
+    // charge for a socket to a NOT-yet-existing entity (the DO-creation
+    // vector) happens in the `/websocket` handler, before it touches the
+    // stub. Anonymous `/push` is unchanged: strict cap, charged here.
     const throttledRoutes = ['/push', '/websocket'];
     app.use('*', async (c, next) => {
         const path = c.req.path;
@@ -158,7 +169,9 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
         const principal = c.get('principal');
         let over: Response | null;
         if (principal.kind === 'anonymous') {
-            over = await enforceLimit(c, c.env.RL_ANON_WRITE, clientIp(c));
+            over = path.endsWith('/websocket')
+                ? await enforceLimit(c, c.env.RL_ANON_SOCKET, clientIp(c))
+                : await enforceLimit(c, c.env.RL_ANON_WRITE, clientIp(c));
         } else {
             // Key by the acting Account. Prefer the active-account header
             // when it names one of the principal's Accounts; otherwise the
@@ -625,6 +638,21 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
         // (they just say "something changed"); per-mutation outcome
         // messages are unicast to the originating clientID, so a
         // restricted user can't observe other clients' outcomes.
+
+        // DO-creation gate, second half (GH #14, #211). An anonymous socket
+        // to an entity with no D1 row would instantiate a fresh DO when it
+        // reaches the stub below, so it also pays the strict per-IP
+        // `RL_ANON_WRITE` (shared with anonymous `/push`). It already paid
+        // `RL_ANON_SOCKET` in the gate above. Authenticated sockets were
+        // charged per account there and pass straight through.
+        if (!c.get('entity') && c.get('principal').kind === 'anonymous') {
+            const over = await enforceLimit(
+                c,
+                c.env.RL_ANON_WRITE,
+                clientIp(c),
+            );
+            if (over) return over;
+        }
 
         // Use `fetch` for WebSocket because we're returning a Response
         // that isn't serializable.

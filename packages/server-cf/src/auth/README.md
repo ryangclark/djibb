@@ -133,8 +133,9 @@ irrelevant for abuse mitigation.
 
 | binding | gates | key | why |
 | --- | --- | --- | --- |
-| `RL_ANON_WRITE` | anonymous DO-touching routes (`/push`, `/websocket`) | client IP | these instantiate/mutate a DO — a `contribute`-style loop floods the namespace (#14) |
-| `RL_ACCT_WRITE` | the same routes, authenticated | acting account | looser: a real editor bursts several Replicache mutations |
+| `RL_ANON_WRITE` (60/min) | anonymous `/push`, and anonymous `/websocket` to an entity with no D1 row yet | client IP | these instantiate/mutate a DO — a `contribute`-style loop floods the namespace (#14) |
+| `RL_ANON_SOCKET` (600/min) | every anonymous `/websocket` (to an existing entity, the only charge) | client IP | browsers can't send a Bearer on a handshake, so off-domain clients (Hush) open every socket anonymously; a socket to a live entity mints nothing, and a household / CGNAT egress reconnecting sockets mustn't lock itself out of sync (#211) |
+| `RL_ACCT_WRITE` (600/min) | `/push` + `/websocket`, authenticated | acting account | looser: a real editor bursts several Replicache mutations |
 | `RL_AUTH_IP` | OAuth callback + `DELETE /session/accounts` + `POST /connect/token` | client IP | pre/near-session auth floods (#40); the connect-ceremony token exchange mints a credential and is pre-session (#70) |
 
 `POST /sudo/request` is **not** in that table: it sends an email, so it is gated
@@ -147,6 +148,13 @@ DO-instantiating upgrade is `GET /websocket` (must BE throttled). Only `/push`
 (create + append) and `/websocket` (DO instantiation) touch the DO; the read
 routes (`/pull`, `''`, `/audit`, `/connected`) `throw NotFound` before touching
 the stub, so they neither mint DOs nor need throttling.
+
+Anonymous `/websocket` is charged in two places, because whether the entity
+exists is only known after the D1 lookup (GH #211). The gate right after
+principal resolution charges `RL_ANON_SOCKET`; the `/websocket` handler then
+charges `RL_ANON_WRITE` too when the entity has no row, before it forwards to
+the stub. So "anonymous can't mint DOs in bulk" holds for sockets exactly as
+for `/push`, while sockets to live lists only spend the looser bucket.
 
 The limits in `wrangler.toml` are **starting values to tune**: brutal to a loop,
 survivable for one real anonymous contributor. The over-limit response is a `429`

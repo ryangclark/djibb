@@ -5,6 +5,7 @@ import { WebSocket } from 'partysocket';
 import { IdTypes } from '@djibb/protocol/id';
 import { WS_QUERY_CLIENT_ID } from '@djibb/protocol/websocket/constants';
 import { wsOrigin } from '$lib/config';
+import { RECONNECT, jitteredUrlProvider } from '$lib/reconnect.js';
 
 /**
  * Initialize the websocket for an entity. Per ADR 0006 the URL
@@ -27,5 +28,10 @@ export function initialize(entity_id, client_id) {
 	if (client_id) params.set(WS_QUERY_CLIENT_ID, client_id);
 	const url = `${wsOrigin}/${path}/websocket?${params.toString()}`;
 
-	return new WebSocket(url);
+	// Back off on refused handshakes (a 429 included) instead of retrying
+	// flat every ~10s: see reconnect.js (GH #211).
+	const { provide, onOpen } = jitteredUrlProvider(url);
+	const ws = new WebSocket(provide, undefined, { ...RECONNECT });
+	ws.addEventListener('open', onOpen);
+	return ws;
 }
