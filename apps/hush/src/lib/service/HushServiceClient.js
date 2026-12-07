@@ -5,9 +5,8 @@
  * The client sends its user's djibb token; the service uses it only to
  * learn who is calling (`GET /auth/session`) and never stores it.
  *
- * Stub for S1: the shape later slices fill in, with no routes yet. Each
- * future call (reconcile, join, draw, seen-mark, …) becomes a method here,
- * typed by its request and response, so screens never build service URLs.
+ * Each call (reconcile, join, draw, seen-mark, …) is a method here, typed
+ * by its request and response, so screens never build service URLs.
  */
 
 /**
@@ -18,16 +17,68 @@
  * @property {typeof fetch} [fetch]
  */
 
+/**
+ * The service's refusal reasons (`src/lib/server/exchanges.js`), which the
+ * screens turn into plain words.
+ *
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy'} RefusalReason
+ */
+
+/**
+ * @typedef {object} ExchangeView
+ * @property {string} exchangeId
+ * @property {boolean} open
+ * @property {boolean} organizer Whether the caller organizes it.
+ * @property {string | null} mySlotId
+ * @property {{ slotId: string, joined: boolean }[] | null} slots Organizers only.
+ */
+
+/**
+ * @typedef {object} JoinPreview
+ * @property {string} exchange e.g. "Test Birthday · 2027"
+ * @property {string} organizer
+ * @property {string | null} date `YYYY-MM-DD`
+ * @property {string} slot
+ */
+
 export class HushServiceError extends Error {
 	/**
 	 * @param {number} status
 	 * @param {string} message
+	 * @param {{ reason?: RefusalReason | null, detail?: Record<string, string> }} [refusal]
 	 */
-	constructor(status, message) {
+	constructor(status, message, refusal = {}) {
 		super(message);
 		this.name = 'HushServiceError';
 		this.status = status;
+		/** The service's refusal reason, or `null` for any other failure. */
+		this.reason = refusal.reason ?? null;
+		/** @type {Record<string, string>} */
+		this.detail = refusal.detail ?? {};
 	}
+}
+
+/**
+ * A refusal body, `{ error: <reason>, ...detail }`, or `null`.
+ *
+ * @param {string} text
+ */
+function refusalOf(text) {
+	try {
+		const body = JSON.parse(text);
+		if (body && typeof body.error === 'string' && body.error !== 'service') {
+			const { error, ...rest } = body;
+			/** @type {Record<string, string>} */
+			const detail = {};
+			for (const [k, v] of Object.entries(rest)) {
+				if (typeof v === 'string') detail[k] = v;
+			}
+			return { reason: /** @type {RefusalReason} */ (error), detail };
+		}
+	} catch {
+		// Not JSON: not a refusal.
+	}
+	return null;
 }
 
 export class HushServiceClient {
@@ -41,12 +92,15 @@ export class HushServiceClient {
 	/** @param {HushServiceClientOptions} options */
 	constructor({ getToken, baseUrl, fetch: fetchImpl }) {
 		this.#getToken = getToken;
-		this.#baseUrl = (baseUrl ?? globalThis.location?.origin ?? '').replace(/\/$/, '');
+		this.#baseUrl = (baseUrl ?? globalThis.location?.origin ?? '').replace(
+			/\/$/,
+			''
+		);
 		this.#fetch = fetchImpl ?? ((...args) => globalThis.fetch(...args));
 	}
 
 	/**
-	 * The one request path every future method goes through.
+	 * The one request path every method goes through.
 	 *
 	 * @template T
 	 * @param {'GET' | 'POST'} method
@@ -65,7 +119,14 @@ export class HushServiceClient {
 			headers,
 			body: json === undefined ? undefined : JSON.stringify(json)
 		});
-		if (!res.ok) throw new HushServiceError(res.status, `${res.status} ${res.statusText}`);
+		if (!res.ok) {
+			const refusal = refusalOf(await res.text().catch(() => ''));
+			throw new HushServiceError(
+				res.status,
+				refusal?.reason ?? `${res.status} ${res.statusText}`,
+				refusal ?? {}
+			);
+		}
 		// A 204, or a 200 with nothing in it, is a valid "done": not JSON.
 		if (res.status === 204) return /** @type {T} */ (undefined);
 		const text = await res.text();
@@ -75,5 +136,66 @@ export class HushServiceClient {
 		} catch {
 			throw new HushServiceError(res.status, 'invalid JSON');
 		}
+	}
+
+	/**
+	 * Reconcile an Exchange and learn the caller's place in it.
+	 *
+	 * @param {string} exchangeId
+	 * @returns {Promise<ExchangeView>}
+	 */
+	reconcile(exchangeId) {
+		return this.request('POST', '/api/exchange/reconcile', { exchangeId });
+	}
+
+	/**
+	 * A slot's join link code (Organizer and co-organizers). The same one
+	 * every time until it is used, or a fresh one with `reissue`.
+	 *
+	 * @param {string} exchangeId
+	 * @param {string} slotId
+	 * @param {{ reissue?: boolean }} [opts]
+	 * @returns {Promise<{ code: string, slot: string }>}
+	 */
+	link(exchangeId, slotId, { reissue = false } = {}) {
+		return this.request('POST', '/api/exchange/link', {
+			exchangeId,
+			slotId,
+			...(reissue ? { reissue: true } : {})
+		});
+	}
+
+	/**
+	 * "That's me": the Organizer takes a slot themselves.
+	 *
+	 * @param {string} exchangeId
+	 * @param {string} slotId
+	 * @returns {Promise<{ exchangeId: string, slotId: string }>}
+	 */
+	bindMe(exchangeId, slotId) {
+		return this.request('POST', '/api/exchange/bind-me', {
+			exchangeId,
+			slotId
+		});
+	}
+
+	/**
+	 * What a join link's page shows before sign-in.
+	 *
+	 * @param {string} code
+	 * @returns {Promise<JoinPreview>}
+	 */
+	previewJoin(code) {
+		return this.request('POST', '/api/join/preview', { code });
+	}
+
+	/**
+	 * Join through a link, as the signed-in account.
+	 *
+	 * @param {string} code
+	 * @returns {Promise<{ exchangeId: string, slotId: string }>}
+	 */
+	join(code) {
+		return this.request('POST', '/api/join', { code });
 	}
 }

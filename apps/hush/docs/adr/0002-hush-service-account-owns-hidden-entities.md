@@ -1,6 +1,6 @@
 # ADR 0002: A Hush service account owns every hidden entity
 
-- **Status:** Accepted; amended by Hush ADR 0003 (GH #89, #93) and ADR 0005 (GH #92), see "Amendments" below; GH #112 amendments provisional, revisit at build
+- **Status:** Accepted; amended by Hush ADR 0003 (GH #89, #93) and ADR 0005 (GH #92), see "Amendments" below; GH #112 amendments re-checked and settled at build (S4, GH #132)
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change; one operator CLI chore)
 - **Decided in:** GH #88 (map: GH #76). Facts from [research for GH #79](https://github.com/ryangclark/djibb/blob/research/service-identity-options/docs/research/service-identity-options.md).
@@ -89,3 +89,17 @@ From GH #112 (provisional, revisit at build):
 - **Closing happens lazily:** at the first open of the Exchange (by anyone) after its date plus about 30 days, or when the Organizer closes it. An Exchange nobody opens has nothing to protect.
 - **Exchange settings:** the Organizer sets the Exchange's time zone, and "on the day" uses it. Only the owner and co-organizers change settings.
 - **Personal Lists** (a person's Wishlist and Maybe List) are theirs, not the service's, so their client finds them by a `Hush:` marker line in the owner's own catalog (`GET /entities`) and creates them if they're missing. v1 supports one Wishlist per person, plus lenses. Client-scoped slots (GH #126) would replace marker lines when a second client needs the same thing.
+
+## Amendment: the GH #112 decisions, re-checked at build (S4, GH #132)
+
+S1–S3 kept every GH #112 decision; S4 settles how they are built. The two one-way doors (the giftee follows the participant; the roster is the only source of who is in an Exchange) stand unchanged.
+
+- **The Organizer's client makes the service `admin`.** The service never grants `admin` (never-do #3 is enforced on every role write), so the Organizer's client sends `changeMemberRole(a/hush, admin, expectedRole: null)` right after its `initList`. "Open" means exactly this: the List carries the `Hush: exchange` marker and the service is `admin` on it.
+- **Join codes are derived, not stored.** A link's secret is an HMAC under the ADR 0006 keyring over the Exchange, the slot and a generation number: `join:<exchange>:<slot>:<n>`, 21 characters with the key version first. The roster stores only the generation (`Link: n`), so "copy again" recomputes the same link, reissuing bumps `n` (killing the old link), and no join code exists anywhere at rest. The code is `<exchange suffix>.<slot suffix>.<secret>`: the ids ride along so the service can find the roster without a lookup table (they aren't secret; every participant reads the Exchange List). It travels in the URL fragment (`/join#…`), which browsers never send to a server, then in request bodies; it is compared in constant time and never logged. A key rotation keeps unused links working, because the secret names its key version.
+- **The roster's shape.** A memberless List at `roster(exchange)` with no sections, holding one item per slot that has needed a write, at a derived id `rosterSlot(exchange, slot)`, named for the slot, with `Link:`, `Account:`, `Wishlist:` and `Lens:` lines (the RosterSlot record). Only lines at their derived ids in a roster the service owns are read. A slot with no line is on link 1 and unbound. No sections, because a ListGroup can't be added later (GH #97) and pins, draw logs and pending assignments can be told apart by their own derived ids instead.
+- **One account per slot, one slot per account.** A join is a compare-and-set on the slot's line (or a create at its derived id, which can't land twice), then a read-back: if someone else's account is there, the join is refused as used. If the same account landed in two slots at once, each join that sees the other backs out of its own slot, so at most one survives. Opening your own link again is not a reuse.
+- **The join page's Organizer name** comes from the Exchange settings (`Organizer:`), written by the Organizer's client from their own display name: the service can't look up another account's name.
+- **"That's me".** The Organizer (or a co-organizer) can take a slot themselves without a link.
+- **Inboxes wait.** ADR 0005 creates a person's inbox when they first join any Exchange, but a ListGroup can't be added to an existing List (GH #97), so it is created by the slice that settles the inbox's sections, not at join.
+- **Finding Exchanges.** A participant's client finds Exchanges by the `Hush: exchange` marker among the Lists it owns (`GET /entities`) and those shared with it (`GET /a/<suffix>/shared`), plus the ones it made or joined on this device.
+- **Exchange settings** (the ExchangeSettings record): `Date:` (ISO date; the List's name stays the lasting name and the year is shown from the date), `Time zone:`, `Mode:`, `Signing:` (default `now` in open Exchanges, `on the day` in assigned ones), `Organizer:` and the marker. A value Hush can't use reads as its safe default.

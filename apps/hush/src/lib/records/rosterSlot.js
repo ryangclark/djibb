@@ -1,0 +1,85 @@
+// @ts-check
+/**
+ * RosterSlot: one participant slot's line in its Exchange's roster (Hush
+ * ADR 0002 GH #112, ADR 0005). The roster is a memberless List the service
+ * owns; each slot that has needed a write has one item there, at an id
+ * derived from the Exchange and the slot (`ids.rosterSlot`), whose `name`
+ * is the slot's item id on the Exchange List and whose `description` is:
+ *
+ *     Link: 2
+ *     Account: a/…
+ *     Wishlist: l/…
+ *     Lens: l/…
+ *
+ * - `Link:` the join link's generation. The link itself is never stored:
+ *   it is derived from the service's key, the Exchange, the slot and this
+ *   number (`joinCode.js`), so reissuing is bumping it. A slot with no
+ *   roster item is on link 1.
+ * - `Account:` the account bound to the slot: the only source the service
+ *   trusts for who is in an Exchange. No line: nobody has joined.
+ * - `Wishlist:` / `Lens:` the shared list the participant brought, after
+ *   the edit-access proof (a later slice). None: a giver only.
+ *
+ * Trust rules (in this reader): the roster has no members, so only the
+ * service can write it, and `loadSnapshot` reads it only from an entity the
+ * service owns, and only items at their derived ids. On top of that this
+ * reader keeps only well-formed ids and link numbers, and the first of a
+ * repeated line, so a malformed line binds nobody.
+ */
+
+import { readRecord, writeRecord } from './codec.js';
+
+/**
+ * @typedef {object} RosterSlot
+ * @property {number} link The join link's generation, from 1.
+ * @property {string | null} accountId
+ * @property {string | null} wishlistId
+ * @property {string | null} lensId
+ */
+
+/** @type {Record<string, string>} */
+const KEYS = {
+	link: 'Link',
+	account: 'Account',
+	wishlist: 'Wishlist',
+	lens: 'Lens'
+};
+
+/** @param {string} key */
+const recognise = (key) => KEYS[key.toLowerCase()] ?? null;
+
+const ACCOUNT_RE = /^a\/[A-Za-z0-9_-]{1,64}$/;
+const LIST_RE = /^l\/[A-Za-z0-9_-]{1,64}$/;
+
+/** @param {string | undefined} v @param {RegExp} re */
+const idOrNull = (v, re) => (v !== undefined && re.test(v) ? v : null);
+
+/**
+ * @param {string | null | undefined} description
+ * @returns {RosterSlot}
+ */
+export function parseRosterSlot(description) {
+	const { fields } = readRecord(description, recognise);
+	/** @type {Record<string, string>} */
+	const first = {};
+	for (const f of fields) if (!(f.key in first)) first[f.key] = f.value;
+	const link = /^[1-9]\d{0,5}$/.test(first.Link ?? '') ? Number(first.Link) : 1;
+	return {
+		link,
+		accountId: idOrNull(first.Account, ACCOUNT_RE),
+		wishlistId: idOrNull(first.Wishlist, LIST_RE),
+		lensId: idOrNull(first.Lens, LIST_RE)
+	};
+}
+
+/**
+ * @param {RosterSlot} slot
+ * @returns {string}
+ */
+export function formatRosterSlot({ link, accountId, wishlistId, lensId }) {
+	const fields = [{ key: 'Link', value: String(link) }];
+	if (accountId) fields.push({ key: 'Account', value: accountId });
+	if (wishlistId) fields.push({ key: 'Wishlist', value: wishlistId });
+	if (lensId) fields.push({ key: 'Lens', value: lensId });
+	return writeRecord({ notes: '', fields }, recognise);
+}

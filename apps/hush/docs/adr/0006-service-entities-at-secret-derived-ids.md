@@ -47,3 +47,8 @@ The service does not remember how far it has read each audit log. Claims logs ar
 - **Same plan needs the same snapshot.** Two concurrent reconciles agree only if they read the same state. What makes a race safe is the delta steps plus the `expected` retry, not identical plans.
 - **The planner is pure; `loadSnapshot` reads.** The original "`reconcile(exchange)` only reads" meant the planner writes nothing; the reads all happen in `loadSnapshot`, which is also the only place that knows about re-reading audit logs.
 - **Notices are plan steps.** `ensureNotice(account, kind, dedupeKey)` writes at a derived item id, so a re-run never notifies twice. Notices carry no names, items or assignments.
+
+## Amendment (S4, GH #132)
+
+- **Roster lines are derived too:** `rosterSlot(exchange, slot)` is the item id of a slot's line in its roster, so a first write that races converges on one item.
+- **Join-link secrets use the same keyring** but are not ids: `join:<exchange>:<slot>:<generation>`, the key version first, never stored (Hush ADR 0002, S4 amendment). The `join:` prefix keeps them apart from every id kind.

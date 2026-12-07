@@ -11,6 +11,7 @@
  */
 
 import { ownerOf } from '../djibb/gateway.js';
+import { parseRosterSlot } from '$lib/records/rosterSlot.js';
 
 /** @typedef {import('../djibb/gateway.js').EntitySnapshot} EntitySnapshot */
 /** @typedef {import('../djibb/gateway.js').AuditEntry} AuditEntry */
@@ -43,26 +44,78 @@ import { ownerOf } from '../djibb/gateway.js';
  */
 
 /**
+ * One trusted line of the roster (`records/rosterSlot.js`): a slot's link
+ * generation and binding, with the item it lives in and its description as
+ * read, for compare-and-set writes.
+ *
+ * @typedef {import('$lib/records/rosterSlot.js').RosterSlot & {
+ *   slotId: string,
+ *   itemId: string,
+ *   description: string
+ * }} RosterSlotRow
+ */
+
+/**
  * @typedef {object} Snapshot
  * @property {string} exchangeId
  * @property {string} serviceAccountId
  * @property {EntitySnapshot | null} exchange `null` when the service can't read it
  *   (not shared with the service, or gone).
  * @property {AuditedEntity} roster
+ * @property {RosterSlotRow[]} rosterSlots Every trusted roster line, bound or
+ *   not, sorted by slot id.
+ * @property {Record<string, string>} rosterSlotIds Slot id → the roster item
+ *   id its line lives at (or would be created at), for every live slot on
+ *   the Exchange List and every slot the roster has a line for.
  * @property {Binding[]} bindings
  * @property {Record<string, AuditedEntity>} claims Keyed by Wishlist id.
  * @property {Record<string, DerivedEntity>} inboxes Keyed by account id.
  */
 
+/** @param {string} a @param {string} b */
+const byId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 /**
- * The roster's bindings. The roster's item format is decided by the slice
- * that writes bindings (join links, S4); until then nothing is bound.
+ * The roster's trusted lines. Only an item at its slot's derived id (under
+ * any key version) counts, so a line can't be planted under another name;
+ * the roster itself is trusted only when the service owns it (`findOwned`).
  *
- * @param {EntitySnapshot | null} _roster
+ * @param {EntitySnapshot | null} roster
+ * @param {Record<string, string[]>} candidates Slot id → its roster item id
+ *   under every key version.
+ * @returns {RosterSlotRow[]}
+ */
+export function parseRoster(roster, candidates) {
+	if (!roster) return [];
+	/** @type {RosterSlotRow[]} */
+	const rows = [];
+	for (const item of roster.items) {
+		if (!candidates[item.name]?.includes(item.id)) continue;
+		rows.push({
+			slotId: item.name,
+			itemId: item.id,
+			description: item.description,
+			...parseRosterSlot(item.description)
+		});
+	}
+	return rows.sort((a, b) => byId(a.slotId, b.slotId));
+}
+
+/**
+ * The bound slots among the roster's lines.
+ *
+ * @param {RosterSlotRow[]} rows
  * @returns {Binding[]}
  */
-export function parseBindings(_roster) {
-	return [];
+export function bindingsOf(rows) {
+	return rows
+		.filter((r) => r.accountId)
+		.map(({ slotId, accountId, wishlistId, lensId }) => ({
+			slotId,
+			accountId,
+			wishlistId,
+			lensId
+		}));
 }
 
 /**
@@ -100,38 +153,65 @@ async function findOwnedWithAudit(gateway, candidates) {
  * @param {import('../djibb/gateway.js').DjibbGateway} gateway
  * @param {string} exchangeId
  * @param {import('../ids.js').Ids} ids
- * @param {{ parseBindings?: (roster: EntitySnapshot | null) => Binding[] }} [opts]
- *   `parseBindings` is injectable until the roster format exists (S4).
+ * @param {{
+ *   parseBindings?: (roster: EntitySnapshot | null) => Binding[],
+ *   hidden?: boolean
+ * }} [opts]
+ *   `parseBindings` overrides the bindings read from the roster (tests of
+ *   the hidden side). `hidden: false` skips Claims and inboxes, for the
+ *   join and link calls, which need only the Exchange and its roster.
  * @returns {Promise<Snapshot>}
  */
 export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
-	const bindingsOf = opts.parseBindings ?? parseBindings;
 	const exchange = await gateway.readEntity(exchangeId);
 	const roster = await findOwnedWithAudit(
 		gateway,
 		await ids.acrossVersions('roster', exchangeId)
 	);
-	const bindings = bindingsOf(roster.entity);
 
-	const wishlists = [
-		...new Set(bindings.flatMap((b) => (b.wishlistId ? [b.wishlistId] : [])))
-	];
-	const accounts = [
-		...new Set(bindings.flatMap((b) => (b.accountId ? [b.accountId] : [])))
-	];
+	const slots = new Set([
+		...(exchange?.items.map((i) => i.id) ?? []),
+		...(roster.entity?.items.map((i) => i.name) ?? [])
+	]);
+	/** @type {Record<string, string[]>} */
+	const candidates = {};
+	for (const slot of slots) {
+		candidates[slot] = await ids.acrossVersions('rosterSlot', exchangeId, slot);
+	}
+	const rosterSlots = parseRoster(roster.entity, candidates);
+	/** @type {Record<string, string>} */
+	const rosterSlotIds = {};
+	for (const [slot, versions] of Object.entries(candidates)) {
+		rosterSlotIds[slot] =
+			rosterSlots.find((r) => r.slotId === slot)?.itemId ?? versions[0];
+	}
+	const bindings = opts.parseBindings
+		? opts.parseBindings(roster.entity)
+		: bindingsOf(rosterSlots);
 
 	/** @type {Record<string, AuditedEntity>} */
 	const claims = {};
-	for (const w of wishlists) {
-		claims[w] = await findOwnedWithAudit(
-			gateway,
-			await ids.acrossVersions('claims', w)
-		);
-	}
 	/** @type {Record<string, DerivedEntity>} */
 	const inboxes = {};
-	for (const a of accounts) {
-		inboxes[a] = await findOwned(gateway, await ids.acrossVersions('inbox', a));
+	if (opts.hidden !== false) {
+		const wishlists = [
+			...new Set(bindings.flatMap((b) => (b.wishlistId ? [b.wishlistId] : [])))
+		];
+		const accounts = [
+			...new Set(bindings.flatMap((b) => (b.accountId ? [b.accountId] : [])))
+		];
+		for (const w of wishlists) {
+			claims[w] = await findOwnedWithAudit(
+				gateway,
+				await ids.acrossVersions('claims', w)
+			);
+		}
+		for (const a of accounts) {
+			inboxes[a] = await findOwned(
+				gateway,
+				await ids.acrossVersions('inbox', a)
+			);
+		}
 	}
 
 	return {
@@ -139,6 +219,8 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 		serviceAccountId: gateway.accountId,
 		exchange,
 		roster,
+		rosterSlots,
+		rosterSlotIds,
 		bindings,
 		claims,
 		inboxes

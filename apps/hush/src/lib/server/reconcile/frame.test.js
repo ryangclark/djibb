@@ -117,7 +117,7 @@ describe('loadSnapshot', () => {
 		});
 	});
 
-	it('the default roster parser binds nobody yet', async () => {
+	it('reads an empty roster as binding nobody', async () => {
 		const world = await seededWorld(ringA);
 		const s = await loadSnapshot(
 			world.gateway(SERVICE_ACCOUNT_ID),
@@ -141,7 +141,7 @@ describe('plan', () => {
 		expect(world.pushes.length).toBe(pushesBefore);
 	});
 
-	it('has no cases yet', async () => {
+	it('plans nothing for an Exchange the service cannot read', async () => {
 		const s = await load(await seededWorld(ringA), ringA);
 		expect(plan(s, new Date())).toEqual([]);
 	});

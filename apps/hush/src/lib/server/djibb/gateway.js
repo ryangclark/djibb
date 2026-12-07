@@ -15,7 +15,7 @@ import { PushRefusedError } from '@djibb/client/oneshot';
 export { PushRefusedError };
 
 /** The service's account (Hush ADR 0002). Never the operator `a/djibb`. */
-export const SERVICE_ACCOUNT_ID = 'a/hush';
+export { SERVICE_ACCOUNT_ID } from '../../serviceAccount.js';
 
 /** @typedef {import('@djibb/protocol/auth/rules').AuthorizationRules} AuthorizationRules */
 /** @typedef {import('@djibb/protocol/auth/rules').AuthorizationRole} AuthorizationRole */
