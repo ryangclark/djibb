@@ -63,7 +63,7 @@ export const PORTS = {
     hush: port('E2E_HUSH_PORT', 5191),
 };
 
-const OWNER_PORTS = new Set([8787, 5173, 5174, 9229]);
+export const OWNER_PORTS = new Set([8787, 5173, 5174, 9229]);
 
 const READY_TIMEOUT_MS = 90_000;
 const STOP_GRACE_MS = 5_000;
@@ -80,7 +80,7 @@ const log = msg => console.log(`${c.cyan('[e2e]')} ${msg}`);
 // ─── Preflight ─────────────────────────────────────────────────────────────
 
 /** True if something accepts connections on localhost:port. */
-function portInUse(p) {
+export function portInUse(p) {
     return new Promise(done => {
         const sock = connect({ host: 'localhost', port: p });
         sock.once('connect', () => {
@@ -140,37 +140,59 @@ function looksLikeOurs(command) {
  */
 
 /**
- * Before starting: refuse if a live harness still owns a stack, else kill
- * the process groups a dead one left behind. A group is reaped only if
- * (a) its leader, if still alive, has the recorded start time, and
- * (b) some member's command line carries an e2e marker. A group whose
- * leader died but whose workerd still holds a port is reaped too.
+ * Who owns the stack recorded in `.e2e/pids.json`, by the same rules the
+ * reaper uses:
+ *   - `live`: the harness pid, if that harness is still running (same
+ *     start time, so a reused pid doesn't count);
+ *   - `groups`: the recorded child process groups that are still ours:
+ *     (a) the leader, if still alive, has the recorded start time, and
+ *     (b) some member's command line carries an e2e marker. A group whose
+ *     leader died but whose workerd still holds a port counts too.
+ * `e2e:doctor` uses this to tell a port held by the harness from one held
+ * by something else.
+ *
+ * @returns {{ live: number | null, groups: { name: string, pid: number, members: { pid: number, command: string }[] }[] }}
  */
-async function reapLeftovers() {
-    if (!existsSync(PIDS_FILE)) return;
+export function stackOwnership() {
     /** @type {PidsFile | null} */
     let recorded = null;
     try {
         recorded = JSON.parse(readFileSync(PIDS_FILE, 'utf8'));
     } catch {
-        /* unreadable: nothing we can trust to reap */
+        /* none, or unreadable: nothing we can trust */
     }
+    let live = null;
     if (recorded?.harness && recorded.harness.pid !== process.pid) {
         const { pid, start } = recorded.harness;
-        if (start && startOf(pid) === start) {
-            throw new Error(
-                `an e2e stack is already running (pid ${pid}). Stop it (Ctrl-C in its shell, or kill ${pid}) ` +
-                    'or run suites against it with `npm run e2e:test`.'
-            );
-        }
+        if (start && startOf(pid) === start) live = pid;
     }
-    const reaped = [];
+    const groups = [];
     for (const { name, pid, start } of recorded?.children ?? []) {
         const members = groupMembers(pid);
         if (!members.length) continue;
         const leader = members.find(m => m.pid === pid);
         if (leader && startOf(pid) !== start) continue; // pid reused by something else
         if (!members.some(m => looksLikeOurs(m.command))) continue;
+        groups.push({ name, pid, members });
+    }
+    return { live, groups };
+}
+
+/**
+ * Before starting: refuse if a live harness still owns a stack, else kill
+ * the process groups a dead one left behind (stackOwnership's `groups`).
+ */
+async function reapLeftovers() {
+    if (!existsSync(PIDS_FILE)) return;
+    const { live, groups } = stackOwnership();
+    if (live) {
+        throw new Error(
+            `an e2e stack is already running (pid ${live}). Stop it (Ctrl-C in its shell, or kill ${live}) ` +
+                'or run suites against it with `npm run e2e:test`.'
+        );
+    }
+    const reaped = [];
+    for (const { name, pid, members } of groups) {
         log(c.dim(`reaping leftover ${name} (pgid ${pid}, ${members.length} process(es)) from an earlier run`));
         try {
             process.kill(-pid, 'SIGKILL');
@@ -191,6 +213,9 @@ async function reapLeftovers() {
     rmSync(PIDS_FILE, { force: true });
 }
 
+/** The variable that overrides PORTS[name]: `djibbCom` → `E2E_DJIBB_COM_PORT`. */
+export const portEnvVar = name => `E2E_${name.replace(/[A-Z]/g, m => '_' + m).toUpperCase()}_PORT`;
+
 async function checkPorts() {
     for (const [name, p] of Object.entries(PORTS)) {
         if (OWNER_PORTS.has(p)) {
@@ -198,8 +223,7 @@ async function checkPorts() {
         }
         if (await portInUse(p)) {
             throw new Error(
-                `${name} port ${p} is already in use. Another e2e stack? ` +
-                    `Stop it, or set E2E_${name.replace(/[A-Z]/g, m => '_' + m).toUpperCase()}_PORT.`
+                `${name} port ${p} is already in use. Another e2e stack? ` + `Stop it, or set ${portEnvVar(name)}.`
             );
         }
     }
@@ -277,9 +301,30 @@ const ENV_ALLOW = [/^PATH$/, /^HOME$/, /^TMPDIR$/, /^USER$/, /^LOGNAME$/, /^SHEL
 const ENV_DENY = [/^VITE_/, /^PUBLIC_/, /^DJIBB_/, /^HUSH_/, /^CLOUDFLARE_/, /^WRANGLER_/, /^CF_/];
 
 /**
+ * The inherited NODE_OPTIONS plus one flag that silences only Node's
+ * DEP0205 deprecation warning, which every Node child here would otherwise
+ * print. Other warnings still show. Added only on a Node that knows the
+ * flag: an unknown flag in NODE_OPTIONS stops every child from starting.
+ *
+ * @param {string | undefined} inherited
+ */
+export const quietNodeOptions = inherited =>
+    [inherited, process.allowedNodeEnvironmentFlags.has('--disable-warning') && '--disable-warning=DEP0205']
+        .filter(Boolean)
+        .join(' ');
+
+/**
+ * Set on every child on purpose (WRANGLER_* is otherwise denied):
+ *   - WRANGLER_HIDE_BANNER: wrangler skips its "⛅️ wrangler x.y (update
+ *     available …)" banner and the update check behind it.
+ */
+const QUIET = { WRANGLER_HIDE_BANNER: 'true' };
+
+/**
  * The environment for every process the stack starts: the owner's shell,
- * filtered through ENV_ALLOW minus ENV_DENY, plus `extra` (where the
- * harness's own DJIBB_ENV_DIR goes).
+ * filtered through ENV_ALLOW minus ENV_DENY, plus the QUIET switches and
+ * the DEP0205 filter in NODE_OPTIONS, plus `extra` (where the harness's
+ * own DJIBB_ENV_DIR goes).
  *
  * @param {Record<string, string>} [extra]
  */
@@ -290,7 +335,15 @@ export function childEnv(extra = {}) {
         if (v === undefined) continue;
         if (ENV_ALLOW.some(r => r.test(k)) && !ENV_DENY.some(r => r.test(k))) env[k] = v;
     }
-    return { ...env, NO_COLOR: '1', FORCE_COLOR: '0', BROWSER: 'none', ...extra };
+    return {
+        ...env,
+        NODE_OPTIONS: quietNodeOptions(env.NODE_OPTIONS),
+        ...QUIET,
+        NO_COLOR: '1',
+        FORCE_COLOR: '0',
+        BROWSER: 'none',
+        ...extra,
+    };
 }
 
 // ─── One-shot setup steps ──────────────────────────────────────────────────

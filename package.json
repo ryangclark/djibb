@@ -9,7 +9,9 @@
         "licenses:check": "node scripts/check-licenses.mjs",
         "e2e": "node scripts/e2e/run.mjs",
         "e2e:stack": "node scripts/e2e/stack.mjs",
-        "e2e:test": "playwright test -c scripts/e2e/playwright.config.mjs"
+        "e2e:test": "node scripts/e2e/doctor.mjs --only browser && playwright test -c scripts/e2e/playwright.config.mjs",
+        "e2e:doctor": "node scripts/e2e/doctor.mjs",
+        "e2e:install": "playwright install chromium"
     },
     "devDependencies": {
         "@playwright/test": "^1.43.1"
