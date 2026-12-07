@@ -47,7 +47,9 @@
  *   `Item:a` back as `Item: a`, so a near-cap row can grow) is never
  *   planned: djibb would refuse it on every run. That row keeps its text,
  *   and since names never come from row text, it names nobody in Hush.
- * - At most `MAX_REPAIRS_PER_RUN` rows per run (`planRepairs`); the rest
+ * - At most `MAX_REPAIRS_PER_RUN` rows per Claims(W) per run
+ *   (`planRepairs`), chosen by worth so forged low-id rows can't starve a
+ *   restore (see `integritySteps`); the rest
  *   wait for the next reconcile.
  * - A restore carries its author and the last log entry the plan saw, so
  *   the repair runner (`repair.js`) can skip it if the author wrote since.
@@ -169,6 +171,21 @@ export function signerOf(row, ledger) {
 }
 
 /**
+ * Who the row's text, as read, is signed by **in writing** by the service:
+ * its own `Signed:` line, or `null`. Unlike `signerOf`, never the author
+ * of a `Sign: now` row the service hasn't signed yet, so the sign call
+ * says "signed" only when it is.
+ *
+ * @param {{ id: string, description: string }} row
+ * @param {Map<string, RowLedger>} ledger
+ * @returns {string | null}
+ */
+export function serviceSignedBy(row, ledger) {
+	const e = ledger.get(row.id);
+	return e && serviceWrote(row, e) ? parseClaimRecord(row.description).signed : null;
+}
+
+/**
  * The rows `account` wrote, by the log: "which claims are mine" (GH #114),
  * answered only to that account. Sorted.
  *
@@ -191,9 +208,16 @@ export function minesOf(ledger, account) {
  * @param {{ sign?: ReadonlySet<string>, ledger?: Map<string, RowLedger>, maxRows?: number }} [opts]
  *   `sign`: rows whose author asked to sign them (the sign call).
  *   `ledger`: the log already read into one, to share the pass.
- *   `maxRows`: repair at most this many rows (in id order); the rest wait
- *   for the next run. A hostile giver can create rows to repair, so a run's
- *   writes are bounded.
+ *   `maxRows`: repair at most this many rows; the rest wait for the next
+ *   run. A hostile giver can create rows to repair, so a run's writes are
+ *   bounded. Rows are chosen by what the repair is worth, never by id alone
+ *   (a giver picks their own row ids, so id order could be gamed):
+ *   0. a row its author asked to sign (the sign call);
+ *   1. a count restore (someone changed a claim);
+ *   2. a `Sign: now` signing (a name the giver asked for);
+ *   3. a strip of a forged `Signed:` only. Cosmetic: names never come from
+ *      row text, so a forged line misleads only djibb.com's raw view.
+ *   Ties go by row id.
  * @returns {Step[]}
  */
 export function integritySteps(claims, serviceAccountId, opts = {}) {
@@ -202,41 +226,37 @@ export function integritySteps(claims, serviceAccountId, opts = {}) {
 	const sign = opts.sign ?? new Set();
 	const maxRows = opts.maxRows ?? Infinity;
 	const seenSeq = claims.audit.length ? claims.audit[claims.audit.length - 1].seq : 0;
-	/** @type {Step[]} */
-	const counts = [];
-	/** @type {Step[]} */
-	const texts = [];
-	let rows = 0;
-	const items = [...claims.entity.items].sort((a, b) =>
-		a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-	);
-	for (const item of items) {
-		if (rows >= maxRows) break;
+	/** @type {{ id: string, rank: number, count: Step | null, text: Step | null }[]} */
+	const candidates = [];
+	for (const item of claims.entity.items) {
 		const e = ledger.get(item.id);
-		let touched = false;
 
+		/** @type {Step | null} */
+		let count = null;
 		if (e?.author && e.authorQuantity && !sameQuantity(item.value, e.authorQuantity)) {
-			counts.push({
+			count = {
 				type: 'ensureItemQuantity',
 				entityId: claims.id,
 				itemId: item.id,
 				value: e.authorQuantity,
 				plannedFrom: item.value,
 				restore: { author: e.author, seenSeq }
-			});
-			touched = true;
+			};
 		}
 
 		const asked = Boolean(e?.author && sign.has(item.id));
 		/** @type {string | null} */
 		let next = null;
+		/** @type {string | null} */
+		let named = null;
 		if (e && serviceWrote(item, e)) {
 			// The service's own text: only an author's request changes it.
 			if (asked && parseClaimRecord(item.description).signed !== e.author) {
+				named = e.author;
 				next = withSigned(item.description, e.author);
 			}
 		} else {
-			const named =
+			named =
 				e?.author &&
 				(asked || parseClaimRecord(item.description).sign === 'now')
 					? e.author
@@ -249,47 +269,53 @@ export function integritySteps(claims, serviceAccountId, opts = {}) {
 		// reads back as `Item: a`) is never planned, or it would fail every
 		// run. The row stays as it is; names never come from row text, so a
 		// forged line there names nobody in Hush.
-		if (
-			next !== null &&
-			next !== item.description &&
-			next.length <= MAX_DESCRIPTION
-		) {
-			texts.push({
-				type: 'ensureItemFields',
-				entityId: claims.id,
-				itemId: item.id,
-				fields: { description: next },
-				plannedFrom: { description: item.description }
-			});
-			touched = true;
-		}
-		if (touched) rows++;
+		/** @type {Step | null} */
+		const text =
+			next !== null && next !== item.description && next.length <= MAX_DESCRIPTION
+				? {
+						type: 'ensureItemFields',
+						entityId: claims.id,
+						itemId: item.id,
+						fields: { description: next },
+						plannedFrom: { description: item.description }
+					}
+				: null;
+		if (!count && !text) continue;
+		const rank = asked && text ? 0 : count ? 1 : named ? 2 : 3;
+		candidates.push({ id: item.id, rank, count, text });
 	}
-	return [...counts, ...texts];
+	/** @param {string} a @param {string} b */
+	const byIdOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+	const chosen = candidates
+		.sort((a, b) => a.rank - b.rank || byIdOrder(a.id, b.id))
+		.slice(0, maxRows)
+		.sort((a, b) => byIdOrder(a.id, b.id));
+	return [
+		...chosen.flatMap((c) => (c.count ? [c.count] : [])),
+		...chosen.flatMap((c) => (c.text ? [c.text] : []))
+	];
 }
 
-/** Rows repaired per run at most, across every Claims(W) (review of #212). */
+/**
+ * Rows repaired per run at most, per Claims(W) (review of #212): each W
+ * has its own budget, so a giver flooding one W can't starve the others.
+ */
 export const MAX_REPAIRS_PER_RUN = 20;
 
 /**
  * The repair steps for every Claims(W) a snapshot read with its log, at
- * most `MAX_REPAIRS_PER_RUN` rows in all (Wishlist id order, then row id).
+ * most `MAX_REPAIRS_PER_RUN` rows per W (Wishlist id order, then row id).
  * Pure; run after the role steps, apart from them (`repair.js`).
  *
  * @param {import('./snapshot.js').Snapshot} s
  * @returns {Step[]}
  */
 export function planRepairs(s) {
-	/** @type {Step[]} */
-	const out = [];
-	let left = MAX_REPAIRS_PER_RUN;
-	for (const w of Object.keys(s.claims).sort()) {
-		if (left <= 0) break;
-		const steps = integritySteps(s.claims[w], s.serviceAccountId, {
-			maxRows: left
-		});
-		left -= new Set(steps.map((st) => /** @type {any} */ (st).itemId)).size;
-		out.push(...steps);
-	}
-	return out;
+	return Object.keys(s.claims)
+		.sort()
+		.flatMap((w) =>
+			integritySteps(s.claims[w], s.serviceAccountId, {
+				maxRows: MAX_REPAIRS_PER_RUN
+			})
+		);
 }

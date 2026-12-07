@@ -1836,6 +1836,18 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			expect(await forgedLeft()).toBe(5);
 			await reconcileExchange(ctx, EX, ORG);
 			expect(await forgedLeft()).toBe(0);
+
+			// The starvation attack: 25 forged rows with ids that sort first,
+			// then B's claim zeroed. The restore still happens in this run.
+			for (let i = 0; i < 25; i++) {
+				await writeRow(world, JOE, {
+					id: `i/0${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAA`,
+					description: text('never', `\nSigned: ${MAY}`)
+				});
+			}
+			await setCount(world, JOE, ROW_B, 0);
+			await reconcileExchange(ctx, EX, ORG);
+			expect((await row(world, ROW_B)).count).toBe(2);
 		});
 
 		it('fails soft on a Claims log past its page budget: no repair, mine or names for it, the answer still comes', async () => {
@@ -1858,7 +1870,11 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			expect(view.visible.mine[claimsId]).toBeUndefined();
 			expect(view.visible.signed[claimsId]).toBeUndefined();
 			expect((await row(world, ROW_B)).count).toBe(0);
-			expect(errors.some((e) => String(e[0]).includes('page budget'))).toBe(true);
+			// A structured ALERT, naming the Claims, the Exchange and the pages.
+			expect(errors).toContainEqual([
+				'hush: ALERT claims-audit-over-budget',
+				expect.objectContaining({ claimsId, exchangeId: EX, maxPages: 0 })
+			]);
 		});
 
 		it('done: a forged `Signed: <B>` on C’s row is removed; B’s named claim is signed by the service', async () => {
@@ -2027,6 +2043,35 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 						.reason
 				).toBe('not-found');
 				expect((await row(world, ROW_B)).description).not.toContain(`Signed: ${JOE}`);
+			});
+
+			it('never says signed when it couldn’t sign: a rewrite past djibb’s cap answers busy', async () => {
+				const { world, ctx } = await tampered();
+				let long = `Exchange: ${EX}\nSign: never\n`;
+				while (long.length + 13 <= 19_999) long += 'Item:a\n';
+				long = `${long}Item:`.padEnd(19_999, 'a');
+				await writeRow(world, MAY, { id: ROW_B2, description: long });
+				expect(
+					(await refused(signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B2 })))
+						.reason
+				).toBe('busy');
+				expect((await row(world, ROW_B2)).description).toBe(long);
+				// The same with `Sign: now`: still not signed, so still busy.
+				const longNow = long.replace('Sign: never', 'Sign: now  ');
+				await writeRow(world, MAY, { id: 'i/MayLongNowAAAAAAAAAA', description: longNow });
+				expect(
+					(
+						await refused(
+							signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: 'i/MayLongNowAAAAAAAAAA' })
+						)
+					).reason
+				).toBe('busy');
+				// Already signed (the service's text names B): that's a yes.
+				await signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B });
+				expect(await signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B })).toEqual({
+					claimId: ROW_B,
+					signed: true
+				});
 			});
 
 			it('reads the log only after the row and the caller check out', async () => {

@@ -144,13 +144,16 @@ export function createHttpGateway({
 		let before = null;
 		let pages = 0;
 		do {
+			const page = await auditPage(id, before);
 			if (pages >= maxPages) {
+				// djibb hands a cursor after a full last page; only a page
+				// that actually holds entries past the budget is too long.
+				if (page.entries.length === 0) break;
 				throw new GatewayError(
 					'tooLong',
 					`audit ${id}: longer than ${maxPages} pages`
 				);
 			}
-			const page = await auditPage(id, before);
 			pages++;
 			newestFirst.push(...page.entries);
 			before = page.nextBefore;

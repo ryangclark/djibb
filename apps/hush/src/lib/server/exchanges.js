@@ -24,7 +24,8 @@ import {
 	MAX_REPAIRS_PER_RUN,
 	claimLedger,
 	integritySteps,
-	planRepairs
+	planRepairs,
+	serviceSignedBy
 } from './reconcile/integrity.js';
 import { repair } from './reconcile/repair.js';
 import {
@@ -522,7 +523,17 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 	// S7: Claims repairs, after the role steps and apart from them. The
 	// runner never throws: a repair that fails is logged and left to the
 	// next reconcile, and this answer goes out regardless.
-	await repair(ctx.gateway, planRepairs(s));
+	/** @type {import('./reconcile/steps.js').Step[]} */
+	let repairs = [];
+	try {
+		repairs = planRepairs(s);
+	} catch (err) {
+		console.error('hush: planning the Claims repairs failed; none this run', {
+			exchangeId,
+			error: String(/** @type {any} */ (err)?.message ?? err)
+		});
+	}
+	await repair(ctx.gateway, repairs);
 	// A Claims entity this run created is the caller's to use at once: read
 	// the Claims back (the owner check is what makes an id visible), so
 	// the first giver to open a list can claim on it without a second call.
@@ -609,15 +620,21 @@ export async function signClaim(ctx, caller, { wishlistId, claimId }) {
 		maxRows: MAX_REPAIRS_PER_RUN
 	});
 	const results = await repair(ctx.gateway, steps);
-	// The caller's own row: a write that failed outright (not one a racing
-	// reconcile already made, which reads as superseded or unchanged).
-	if (
-		results.some(
-			(r) => r.step.itemId === claimId && r.outcome === 'failed'
-		)
-	) {
-		throw new Refusal('busy');
-	}
+	// Say signed only when it is: the caller's row's text step landed (or
+	// was already so), or no step was needed because the service's own
+	// text already names them. A row the length guard dropped, or a write
+	// that failed, is `busy`: the claim stays anonymous.
+	const mine = results.filter(
+		(r) => r.step.itemId === claimId && r.step.type === 'ensureItemFields'
+	);
+	const row = found.entity.items.find((i) => i.id === claimId);
+	const alreadySigned =
+		mine.length === 0 &&
+		row !== undefined &&
+		serviceSignedBy(row, ledger) === caller;
+	const landed =
+		mine.length > 0 && mine.every((r) => r.outcome === 'changed' || r.outcome === 'unchanged');
+	if (!alreadySigned && !landed) throw new Refusal('busy');
 	return { claimId, signed: true };
 }
 

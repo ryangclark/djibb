@@ -233,10 +233,14 @@ async function findOwnedWithAudit(gateway, candidates) {
 /**
  * The page budget for one Claims(W) log (200 entries a page): 10 pages,
  * 2,000 entries. ADR 0006 expects tens of rows per Wishlist per year, so a
- * real log stays far below it for decades, while a hostile one (a giver
- * looping `setItemQuantity`) costs at most 10 subrequests per Claims per
- * reconcile, which keeps a reconcile over a few Wishlists inside Workers'
- * subrequest limit. Past it, the fix is a checkpointed cursor (GH #199).
+ * real log stays far below it for decades. The budget bounds what one read
+ * costs (about 11 subrequests), keeping a reconcile over a few Wishlists
+ * inside Workers' subrequest limit. It does **not** bound the attack: a
+ * giver can push ~2,000 mutations once, and since the log never shrinks,
+ * integrity, "mine" and names stay off for that W from then on (an ALERT is
+ * logged every reconcile). That's a known v1 limit (bad faith inside one's
+ * own Exchange, like a sock puppet); the checkpointed cursor (GH #199) is
+ * required before X.
  */
 export const CLAIMS_AUDIT_PAGES = 10;
 
@@ -252,14 +256,15 @@ export const CLAIMS_AUDIT_PAGES = 10;
  * @param {import('../djibb/gateway.js').DjibbGateway} gateway
  * @param {import('../ids.js').Ids} ids
  * @param {string} wishlistId
- * @param {{ audit: boolean, maxPages?: number }} opts
+ * @param {{ audit: boolean, maxPages?: number, exchangeId?: string }} opts
+ *   `exchangeId`: the Exchange this read is for, named in an ALERT.
  * @returns {Promise<ClaimsEntity>}
  */
 export async function loadClaims(
 	gateway,
 	ids,
 	wishlistId,
-	{ audit, maxPages = CLAIMS_AUDIT_PAGES }
+	{ audit, maxPages = CLAIMS_AUDIT_PAGES, exchangeId }
 ) {
 	const candidates = await ids.acrossVersions('claims', wishlistId);
 	const found = await findOwned(gateway, candidates);
@@ -272,10 +277,16 @@ export async function loadClaims(
 			audited = true;
 		} catch (err) {
 			if (!(err instanceof GatewayError && err.code === 'tooLong')) throw err;
-			console.error(
-				'hush: a Claims audit log is past its page budget; no repair, mine or names for it this run',
-				{ claimsId: found.id, maxPages }
-			);
+			// An ALERT, not a shrug: the log never shrinks, so integrity,
+			// "mine" and names stay off for this W until a cursor (GH #199).
+			console.error('hush: ALERT claims-audit-over-budget', {
+				claimsId: found.id,
+				wishlistId,
+				exchangeId: exchangeId ?? null,
+				maxPages,
+				maxEntries: maxPages * 200,
+				effect: 'no repair, mine or names for this Claims until the log is read with a cursor'
+			});
 		}
 	}
 	return {
@@ -402,7 +413,8 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 		for (const w of wishlists) {
 			claims[w] = await loadClaims(gateway, ids, w, {
 				audit: opts.hidden !== false,
-				maxPages: opts.claimsAuditPages
+				maxPages: opts.claimsAuditPages,
+				exchangeId
 			});
 		}
 	}

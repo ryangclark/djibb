@@ -243,7 +243,22 @@ describe('http gateway', () => {
 		await expect(
 			gatewayWith(pages.fetch).readAudit(ID, { maxPages: 2 })
 		).rejects.toMatchObject({ name: 'GatewayError', code: 'tooLong' });
-		expect(pages.calls).toHaveLength(2);
+		// The budget's pages, plus one to see whether anything is past it.
+		expect(pages.calls).toHaveLength(3);
+
+		// Exactly the budget: djibb still hands a cursor after a full last
+		// page, and the page after it is empty. That isn't too long.
+		const exact = stubFetch((url) => {
+			const before = url.searchParams.get('before');
+			return before === null
+				? page([4, 3], 3)
+				: before === '3'
+					? page([2, 1], 1)
+					: page([], null);
+		});
+		expect(
+			(await gatewayWith(exact.fetch).readAudit(ID, { maxPages: 2 })).map((e) => e.seq)
+		).toEqual([1, 2, 3, 4]);
 
 		const recent = stubFetch(() => page([5, 4], 4));
 		const newest = await gatewayWith(recent.fetch).readRecentAudit(ID);

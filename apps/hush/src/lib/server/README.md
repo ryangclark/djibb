@@ -133,7 +133,8 @@ enforcing place is named; the rest is on the reviewer.
       rows whose text isn't already the service's (read exactly as the
       service last wrote it), never past djibb's text cap. Both
       compare-and-set; a restore is skipped if the newest log page shows its
-      author wrote since. At most 20 rows a run, run apart from the role
+      author wrote since. At most 20 rows per Claims a run (restores and
+      signings before strips), run apart from the role
       steps (`repair.js`), so a failed repair never fails a reconcile.
 
 And from ADR 0006 and the 2026-12-05 design review:

@@ -9,6 +9,7 @@ import {
 	claimLedger,
 	integritySteps,
 	minesOf,
+	planRepairs,
 	signerOf
 } from './integrity.js';
 import { hasSignedLine, withSigned } from '$lib/records/claimRecord.js';
@@ -236,6 +237,98 @@ describe('integritySteps: restore counts, strip and write `Signed:`', () => {
 				plannedFrom: { description: forged }
 			})
 		]);
+	});
+
+	it('can’t be starved: restores and `Sign: now` signings come before strips (25 forged low-id rows plus one zeroed claim)', () => {
+		const forgedRows = Array.from({ length: 25 }, (_, i) => ({
+			id: `i/0${String(i).padStart(2, '0')}forgedAAAAAAAAAAA`,
+			description: `${cText}\nSigned: ${B}`,
+			value: q(1)
+		}));
+		const zeroed = { id: 'i/zzzMayClaimAAAAAAAAA', description: withSignedB(bText), value: q(0) };
+		const named = { id: 'i/zzzMayNamedAAAAAAAAA', description: bText, value: q(1) };
+		const c = claimsEntity(
+			[...forgedRows, zeroed, named],
+			[
+				...forgedRows.map((r) => entry(C, 'createListItem', create(r.id, r.description))),
+				entry(B, 'createListItem', create(zeroed.id, bText)),
+				entry(SERVICE, 'setItemFields', {
+					id: zeroed.id,
+					fields: { description: withSignedB(bText) }
+				}),
+				entry(C, 'setItemQuantity', { itemId: zeroed.id, quantity: q(0) }),
+				entry(B, 'createListItem', create(named.id, bText))
+			]
+		);
+		const steps = integritySteps(c, SERVICE, { maxRows: 20 });
+		const rows = new Set(steps.map((s) => /** @type {any} */ (s).itemId));
+		expect(rows.size).toBe(20);
+		expect(steps).toContainEqual(
+			expect.objectContaining({ type: 'ensureItemQuantity', itemId: zeroed.id })
+		);
+		expect(steps).toContainEqual(
+			expect.objectContaining({ type: 'ensureItemFields', itemId: named.id })
+		);
+		// The strips fill what's left, in id order.
+		expect([...rows].filter((id) => id.startsWith('i/0'))).toEqual(
+			forgedRows.slice(0, 18).map((r) => r.id)
+		);
+	});
+
+	it('each W has its own budget: a flood on one W doesn’t starve another', () => {
+		const flood = Array.from({ length: 25 }, (_, i) => ({
+			id: `i/0${String(i).padStart(2, '0')}forgedAAAAAAAAAAA`,
+			description: `${cText}\nSigned: ${B}`,
+			value: q(0)
+		}));
+		const flooded = claimsEntity(
+			flood,
+			flood.flatMap((r) => [
+				entry(C, 'createListItem', create(r.id, r.description)),
+				entry(B, 'setItemQuantity', { itemId: r.id, quantity: q(0) })
+			])
+		);
+		const other = {
+			...claimsEntity(
+				[{ id: ROW_B, description: bText, value: q(0) }],
+				[
+					entry(B, 'createListItem', create(ROW_B, bText)),
+					entry(C, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) })
+				]
+			),
+			id: 'l/ClaimsOfMayAAAAAAAAAA'
+		};
+		const steps = planRepairs(
+			/** @type {any} */ ({
+				serviceAccountId: SERVICE,
+				claims: { 'l/AAAFirst': flooded, 'l/ZZZSecond': other }
+			})
+		);
+		const onFlooded = steps.flatMap((s) =>
+			'entityId' in s && s.entityId === CLAIMS ? [/** @type {any} */ (s).itemId] : []
+		);
+		expect(new Set(onFlooded).size).toBe(20);
+		expect(steps).toContainEqual(
+			expect.objectContaining({ type: 'ensureItemQuantity', itemId: ROW_B })
+		);
+	});
+
+	it('a row its author asked to sign comes first of all', () => {
+		const rows = Array.from({ length: 3 }, (_, i) => ({
+			id: `i/0${i}forgedAAAAAAAAAAAAA`,
+			description: `${cText}\nSigned: ${B}`,
+			value: q(0)
+		}));
+		const mine = { id: 'i/zzzJoeAnonAAAAAAAAAA', description: cText, value: q(1) };
+		const c = claimsEntity(
+			[...rows, mine],
+			[
+				...rows.map((r) => entry(C, 'createListItem', create(r.id, r.description))),
+				entry(C, 'createListItem', create(mine.id, cText))
+			]
+		);
+		const steps = integritySteps(c, SERVICE, { maxRows: 1, sign: new Set([mine.id]) });
+		expect(steps.map((s) => /** @type {any} */ (s).itemId)).toEqual([mine.id]);
 	});
 
 	it('repairs at most `maxRows` rows a run, in id order; the rest wait', () => {
