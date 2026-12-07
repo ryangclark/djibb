@@ -5,7 +5,7 @@
  * The client sends its user's djibb token; the service uses it only to
  * learn who is calling (`GET /auth/session`) and never stores it.
  *
- * Each call (reconcile, join, draw, seen-mark, …) is a method here, typed
+ * Each call (reconcile, join, sign, draw, seen-mark, …) is a method here, typed
  * by its request and response, so screens never build service URLs.
  */
 
@@ -52,6 +52,11 @@
  *
  * @typedef {object} Visible
  * @property {Record<string, { claimsId: string, wishlistId: string }>} claims
+ * @property {Record<string, string[]>} [mine] Claims id → the rows the
+ *   caller wrote there, from its audit log (S7): told only to the author.
+ * @property {Record<string, Record<string, string>>} [signed] Claims id →
+ *   claim row id → the signer's slot here, for claims the service vouches
+ *   as signed in this Exchange (S7). The only source of a giver's name.
  * @property {string | null} inbox
  */
 
@@ -251,5 +256,18 @@ export class HushServiceClient {
 			wishlistId,
 			on
 		});
+	}
+
+	/**
+	 * Sign the caller's own claim now (a named claim, S7). Refused as
+	 * `not-found` until the claim has reached djibb, and for a row that
+	 * isn't the caller's.
+	 *
+	 * @param {string} wishlistId W, whose Claims the row is in.
+	 * @param {string} claimId
+	 * @returns {Promise<{ claimId: string, signed: true }>}
+	 */
+	signClaim(wishlistId, claimId) {
+		return this.request('POST', '/api/claims/sign', { wishlistId, claimId });
 	}
 }

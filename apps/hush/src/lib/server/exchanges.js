@@ -15,7 +15,8 @@
 
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { ExecuteError, StepError, execute } from './reconcile/execute.js';
-import { loadSnapshot } from './reconcile/snapshot.js';
+import { loadClaims, loadSnapshot } from './reconcile/snapshot.js';
+import { claimLedger, integritySteps } from './reconcile/integrity.js';
 import {
 	claimsGrantWanted,
 	claimsOffFor,
@@ -502,28 +503,80 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 		s.bindings.some((b) => b.accountId === caller);
 	if (!member) throw new Refusal('not-member');
 	const steps = plan(s, (ctx.now ?? (() => new Date()))());
-	await run(ctx, steps, exchangeId);
+	const results = await run(ctx, steps, exchangeId);
 	// A Claims entity this run created is the caller's to use at once: read
 	// the Claims back (the owner check is what makes an id visible), so
 	// the first giver to open a list can claim on it without a second call.
-	const created = steps.some(
-		(st) =>
-			st.type === 'createOwned' &&
-			Object.values(s.claims).some((c) => c.id === st.entityId)
+	// Only the created ones are swapped in: the rest keep the audit log this
+	// run read ("mine" and named claims come from it).
+	const created = new Set(
+		steps.flatMap((st) => (st.type === 'createOwned' ? [st.entityId] : []))
 	);
-	const seen = created
-		? {
-				...s,
-				claims: (
+	const seen = Object.values(s.claims).some((c) => created.has(c.id))
+		? await (async () => {
+				const fresh = (
 					await load(ctx, exchangeId, {
 						hidden: false,
 						shared: false,
 						claims: true
 					})
-				).claims
-			}
+				).claims;
+				return {
+					...s,
+					claims: Object.fromEntries(
+						Object.entries(s.claims).map(([w, c]) => [
+							w,
+							created.has(c.id) && fresh[w] ? fresh[w] : c
+						])
+					)
+				};
+			})()
 		: s;
-	return { ...exchangeView(s, caller), visible: visibleTo(seen, caller) };
+	return {
+		...exchangeView(s, caller),
+		visible: visibleTo(seen, caller, results)
+	};
+}
+
+/**
+ * Sign the caller's own claim now (GH #114: a named claim, `Sign: now`, is
+ * signed by the service straight away; ADR 0003: signing your own claim at
+ * your request). Reads Claims(W) and its whole log once, checks in the log
+ * that the caller wrote the row, and writes `Signed: <caller>` on it. The
+ * same pass repairs the rest of Claims(W) (`integritySteps`): a forged
+ * `Signed:` is removed when a claim is made, not only at `reconcile`.
+ *
+ * Refused as `not-found` when Claims(W) isn't the service's, or the row
+ * isn't there yet or isn't the caller's: one answer for all, so a caller
+ * learns nothing about a row they didn't write. The client retries while
+ * its own write is still on the way to djibb.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} caller
+ * @param {{ wishlistId: string, claimId: string }} input
+ * @returns {Promise<{ claimId: string, signed: true }>}
+ */
+export async function signClaim(ctx, caller, { wishlistId, claimId }) {
+	const c = await loadClaims(ctx.gateway, ctx.ids, wishlistId, { audit: true });
+	if (!c.entity || !c.entity.items.some((i) => i.id === claimId)) {
+		throw new Refusal('not-found');
+	}
+	const ledger = claimLedger(c.audit, ctx.gateway.accountId);
+	if (ledger.get(claimId)?.author !== caller) throw new Refusal('not-found');
+	const steps = integritySteps(c, ctx.gateway.accountId, {
+		sign: new Set([claimId]),
+		ledger
+	});
+	try {
+		await execute(ctx.gateway, steps, { now: ctx.now });
+	} catch (err) {
+		// A row that moved since the read (a racing reconcile signed it) is
+		// `superseded`, not an error. This is a write that failed outright:
+		// the next reconcile signs a `Sign: now` row anyway.
+		if (!(err instanceof ExecuteError)) throw err;
+		throw new Refusal('busy');
+	}
+	return { claimId, signed: true };
 }
 
 /**

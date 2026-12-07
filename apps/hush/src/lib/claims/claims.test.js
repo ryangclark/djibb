@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	claimRows,
 	claimsSectionOf,
+	mineOf,
 	myClaimIds,
 	newClaimItem,
 	rememberClaim,
+	signWhenLanded,
 	snapshotOf
 } from './claims.js';
 import { parseClaimRecord } from '$lib/records/claimRecord.js';
@@ -184,5 +186,66 @@ describe('my claim ids', () => {
 		expect(myClaimIds(storage, 'a/other')).toEqual(new Set());
 		storage.setItem('hush:claims:a/b', '{not json');
 		expect(myClaimIds(storage, 'a/b')).toEqual(new Set());
+	});
+});
+
+describe('signWhenLanded (S7)', () => {
+	const noSleep = async () => {};
+	const notYet = Object.assign(new Error('not-found'), { reason: 'not-found' });
+
+	it('asks again while the claim is still on its way to djibb, then stops', async () => {
+		let calls = 0;
+		const ok = await signWhenLanded(
+			async () => {
+				if (++calls < 3) throw notYet;
+			},
+			{ sleep: noSleep }
+		);
+		expect(ok).toBe(true);
+		expect(calls).toBe(3);
+	});
+
+	it('gives up quietly: after its tries, or at once when the service is down', async () => {
+		let calls = 0;
+		expect(
+			await signWhenLanded(
+				async () => {
+					calls++;
+					throw notYet;
+				},
+				{ sleep: noSleep, delays: [1, 1] }
+			)
+		).toBe(false);
+		expect(calls).toBe(3);
+		calls = 0;
+		expect(
+			await signWhenLanded(
+				async () => {
+					calls++;
+					throw new TypeError('Failed to fetch');
+				},
+				{ sleep: noSleep }
+			)
+		).toBe(false);
+		expect(calls).toBe(1);
+	});
+});
+
+describe('mineOf: which claims are mine (S7)', () => {
+	it('the service’s answer is the truth, plus what this screen just claimed; the cache is not read', () => {
+		const storage = new MemoryStorage();
+		rememberClaim(storage, 'a/b', 'i/cached');
+		expect(mineOf(['i/c1', 'i/c2'], storage, 'a/b', new Set(['i/new']))).toEqual(
+			new Set(['i/c1', 'i/c2', 'i/new'])
+		);
+	});
+
+	it('without an answer (the service down), falls back to this device’s cache', () => {
+		const storage = new MemoryStorage();
+		rememberClaim(storage, 'a/b', 'i/cached');
+		expect(mineOf(undefined, storage, 'a/b', new Set(['i/new']))).toEqual(
+			new Set(['i/cached', 'i/new'])
+		);
+		expect(mineOf(undefined, storage, null, new Set())).toEqual(new Set());
 	});
 });

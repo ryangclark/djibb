@@ -224,7 +224,11 @@ test('May claims the scarf with a note', async () => {
     expect(row.description).toContain(NOTE);
     expect(row.description).toContain(`Exchange: ${exchangeId}`);
     expect(row.description).toContain(`Item: ${ITEM}`);
-    expect(row.description).not.toMatch(/Signed:/);
+    // The client never writes `Signed:`; since S7 the service signs a named
+    // (`Sign: now`) claim with its author, and only that.
+    for (const line of row.description.match(/^\s*signed\s*:.*$/gim) ?? []) {
+        expect(line).toBe(`Signed: ${b.hush.accountId}`);
+    }
 });
 
 test('Joe sees the scarf as Taken', async () => {

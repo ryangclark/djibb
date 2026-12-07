@@ -25,7 +25,8 @@ import {
 	reconcileExchange,
 	redeemJoin,
 	seeClaims,
-	shareList
+	shareList,
+	signClaim
 } from './exchanges.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
 import { plan, planShare } from './reconcile/plan.js';
@@ -1584,6 +1585,305 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			expect((await reconcileExchange(ctx, EX, MAY)).visible.claims[W.joe]).toBeUndefined();
 			await reconcileExchange(ctx, EX, ORG);
 			expect((await lineOf(ctx, SLOT.joe))?.revoked).toBe(true);
+		});
+	});
+
+	describe('Integrity, named claims and mine (S7)', () => {
+		// A = Ryan (the list), B = Aunt May, C = Cousin Joe: both givers.
+		const ROW_B = 'i/MayClaimAAAAAAAAAAAA';
+		const ROW_B2 = 'i/MaySecondClaimAAAAAA';
+		const ROW_C = 'i/JoeClaimAAAAAAAAAAAA';
+		const SCARF = 'i/RyanScarfAAAAAAAAAAA';
+
+		/** @param {'now' | 'on the day' | 'never'} sign @param {string} [extra] */
+		const text = (sign, extra = '') =>
+			`A note\n\nExchange: ${EX}\nSign: ${sign}\nItem: Scarf${extra}`;
+
+		/**
+		 * A row as a giver's client (or a raw push) writes it.
+		 *
+		 * @param {import('./djibb/memory.js').MemoryDjibb} world
+		 * @param {string} giver
+		 * @param {{ id: string, description: string, count?: number }} row
+		 */
+		async function writeRow(world, giver, { id, description, count = 1 }) {
+			const claimsId = await ids(ring).claims(W.ryan);
+			const entity = await world.gateway(giver).readEntity(claimsId);
+			const section = entity?.groups.find((g) => g.name === 'Claims');
+			if (!section) throw new Error(`${giver} can't see the Claims section`);
+			await world.gateway(giver).apply(claimsId, [
+				{
+					name: 'createListItem',
+					args: {
+						item: {
+							type: 'item',
+							id,
+							name: SCARF,
+							description,
+							parent_element_ref: section.id,
+							references_entity_id: W.ryan,
+							value: { value: count, target_value: 1, unit: '' },
+							time_created: '2026-12-06T00:00:00.000Z',
+							time_updated: '2026-12-06T00:00:00.000Z',
+							time_deleted: null,
+							version: 0
+						}
+					}
+				}
+			]);
+		}
+
+		/**
+		 * A raw `setItemQuantity`, as any checker may send on any row.
+		 *
+		 * @param {import('./djibb/memory.js').MemoryDjibb} world
+		 * @param {string} by
+		 * @param {string} id
+		 * @param {number} value
+		 */
+		async function setCount(world, by, id, value) {
+			await world.gateway(by).apply(await ids(ring).claims(W.ryan), [
+				{
+					name: 'setItemQuantity',
+					args: {
+						itemId: id,
+						quantity: { target_value: 1, unit: '', value }
+					}
+				}
+			]);
+		}
+
+		/** @param {import('./djibb/memory.js').MemoryDjibb} world @param {string} id */
+		async function row(world, id) {
+			const e = world.entities.get(await ids(ring).claims(W.ryan));
+			const el = e?.elements.get(id);
+			return { count: el?.value.value, description: el?.description ?? '' };
+		}
+
+		/**
+		 * The service's own succeeded writes on Claims(W.ryan), by mutator.
+		 *
+		 * @param {import('./djibb/memory.js').MemoryDjibb} world
+		 */
+		async function serviceWrites(world) {
+			const e = world.entities.get(await ids(ring).claims(W.ryan));
+			return (e?.audit ?? []).filter(
+				(a) =>
+					a.accountId === SERVICE_ACCOUNT_ID &&
+					a.status === 'succeeded' &&
+					(a.name === 'setItemQuantity' || a.name === 'setItemFields')
+			);
+		}
+
+		/** B claims (named), B raises it to 2, C claims with a forged `Signed: <B>`. */
+		async function tampered() {
+			const { world, ctx } = await sharedThree();
+			await writeRow(world, MAY, { id: ROW_B, description: text('now') });
+			await setCount(world, MAY, ROW_B, 2);
+			await writeRow(world, JOE, {
+				id: ROW_C,
+				description: text('never', `\nSigned: ${MAY}`)
+			});
+			return { world, ctx };
+		}
+
+		it('done: C zeroes B’s claim with a raw push, and the next reconcile restores it to B’s last count', async () => {
+			const { world, ctx } = await tampered();
+			await reconcileExchange(ctx, EX, ORG);
+			await setCount(world, JOE, ROW_B, 0);
+			expect((await row(world, ROW_B)).count).toBe(0);
+			await reconcileExchange(ctx, EX, ORG);
+			expect((await row(world, ROW_B)).count).toBe(2);
+			// Inflated, too.
+			await setCount(world, JOE, ROW_B, 9);
+			await reconcileExchange(ctx, EX, JOE);
+			expect((await row(world, ROW_B)).count).toBe(2);
+		});
+
+		it('an author’s own change, even to 0, is never “restored”; nor is a count changed after the snapshot', async () => {
+			const { world, ctx } = await tampered();
+			await reconcileExchange(ctx, EX, ORG);
+			await setCount(world, MAY, ROW_B, 0);
+			await reconcileExchange(ctx, EX, ORG);
+			expect((await row(world, ROW_B)).count).toBe(0);
+
+			// C tampers; a reconcile reads it; B's own write lands before the
+			// restore does: the restore is superseded and B's write stands.
+			await setCount(world, JOE, ROW_B, 5);
+			const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
+			await setCount(world, MAY, ROW_B, 1);
+			const results = await executePlan(ctx, EX, plan(s, new Date()));
+			expect(
+				results.find((r) => r.step.type === 'ensureItemQuantity')?.outcome
+			).toBe('superseded');
+			expect((await row(world, ROW_B)).count).toBe(1);
+		});
+
+		it('done: a forged `Signed: <B>` on C’s row is removed; B’s named claim is signed by the service', async () => {
+			const { world, ctx } = await tampered();
+			await reconcileExchange(ctx, EX, ORG);
+			const c = await row(world, ROW_C);
+			expect(c.description).not.toContain('Signed:');
+			expect(c.description).toBe(`A note\n\nExchange: ${EX}\nSign: never\nItem: Scarf`);
+			expect((await row(world, ROW_B)).description).toBe(
+				`A note\n\nExchange: ${EX}\nSign: now\nSigned: ${MAY}\nItem: Scarf`
+			);
+		});
+
+		it('a repeat create of B’s row id by C is a no-op: B stays its author', async () => {
+			const { world, ctx } = await tampered();
+			await writeRow(world, JOE, {
+				id: ROW_B,
+				description: text('now', `\nSigned: ${JOE}`),
+				count: 0
+			});
+			const joe = await reconcileExchange(ctx, EX, JOE);
+			const claimsId = await ids(ring).claims(W.ryan);
+			expect(joe.visible.mine[claimsId]).toEqual([ROW_C]);
+			expect((await row(world, ROW_B)).description).toContain(`Signed: ${MAY}`);
+			expect((await row(world, ROW_B)).count).toBe(2);
+		});
+
+		it('done: “mine” for B lists only B’s rows, and C’s only C’s; the giftee is told nothing', async () => {
+			const { world, ctx } = await tampered();
+			await writeRow(world, MAY, { id: ROW_B2, description: text('never') });
+			const claimsId = await ids(ring).claims(W.ryan);
+			const may = await reconcileExchange(ctx, EX, MAY);
+			expect(may.visible.mine[claimsId]).toEqual([ROW_B2, ROW_B].sort());
+			const joe = await reconcileExchange(ctx, EX, JOE);
+			expect(joe.visible.mine[claimsId]).toEqual([ROW_C]);
+			const ryan = await reconcileExchange(ctx, EX, ORG);
+			expect(JSON.stringify(ryan)).not.toContain(claimsId);
+			expect(JSON.stringify(ryan)).not.toContain(ROW_B);
+		});
+
+		it('names only claims the service signed, in this Exchange, by the signer’s slot here', async () => {
+			const { world, ctx } = await tampered();
+			// An anonymous claim by B, and one B made "in another Exchange".
+			await writeRow(world, MAY, { id: ROW_B2, description: text('never') });
+			await writeRow(world, MAY, {
+				id: 'i/MayElsewhereAAAAAAAA',
+				description: `Exchange: l/AnotherExchangeAAAAAA\nSign: now`
+			});
+			const claimsId = await ids(ring).claims(W.ryan);
+			const joe = await reconcileExchange(ctx, EX, JOE);
+			expect(joe.visible.signed[claimsId]).toEqual({ [ROW_B]: SLOT.may });
+		});
+
+		it('is idempotent: a second reconcile plans and writes nothing more', async () => {
+			const { world, ctx } = await tampered();
+			await setCount(world, JOE, ROW_B, 0);
+			await reconcileExchange(ctx, EX, ORG);
+			const writes = (await serviceWrites(world)).length;
+			expect(writes).toBe(3); // restore B, sign B, strip C
+			const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
+			expect(
+				plan(s, new Date()).filter((st) =>
+					['ensureItemQuantity', 'ensureItemFields'].includes(st.type) &&
+					'entityId' in st &&
+					st.entityId === s.claims[W.ryan].id
+				)
+			).toEqual([]);
+			await reconcileExchange(ctx, EX, JOE);
+			expect((await serviceWrites(world)).length).toBe(writes);
+		});
+
+		it('done: two concurrent reconciles make the same plan and reach one end state', async () => {
+			const { world, ctx } = await tampered();
+			await reconcileExchange(ctx, EX, ORG);
+			await setCount(world, JOE, ROW_B, 0);
+			await writeRow(world, JOE, {
+				id: 'i/JoeForgedAgainAAAAAA',
+				description: text('on the day', `\nSigned: ${MAY}`)
+			});
+			const before = (await serviceWrites(world)).length;
+
+			const [s1, s2] = await Promise.all([
+				loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true }),
+				loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true })
+			]);
+			const [p1, p2] = [plan(s1, new Date()), plan(s2, new Date())];
+			expect(p1).toEqual(p2);
+			expect(p1.filter((st) => st.type === 'ensureItemQuantity')).toHaveLength(1);
+
+			const [r1, r2] = await Promise.all([
+				executePlan(ctx, EX, p1),
+				executePlan(ctx, EX, p2)
+			]);
+			// One end state: restored once, stripped once.
+			expect((await row(world, ROW_B)).count).toBe(2);
+			expect((await row(world, 'i/JoeForgedAgainAAAAAA')).description).not.toContain(
+				'Signed:'
+			);
+			expect((await serviceWrites(world)).length - before).toBe(2);
+			// Each run says so: one wrote, the other found it done or moved.
+			const q = (/** @type {typeof r1} */ r) =>
+				r.find((x) => x.step.type === 'ensureItemQuantity')?.outcome;
+			expect([q(r1), q(r2)].sort()).toEqual(
+				expect.arrayContaining(['changed'])
+			);
+			expect([q(r1), q(r2)].filter((o) => o === 'changed')).toHaveLength(1);
+
+			// And two whole reconciles at once converge too.
+			await setCount(world, JOE, ROW_B, 7);
+			await Promise.all([
+				reconcileExchange(ctx, EX, MAY),
+				reconcileExchange(ctx, EX, JOE)
+			]);
+			expect((await row(world, ROW_B)).count).toBe(2);
+		});
+
+		it('reads each Claims(W) audit log once per reconcile, and no other one', async () => {
+			const { ctx } = await tampered();
+			const counted = counting(ctx);
+			await reconcileExchange(counted.ctx, EX, MAY);
+			const claimsIds = await Promise.all(
+				[W.ryan, W.may, W.joe].map((w) => ids(ring).claims(w))
+			);
+			for (const id of claimsIds) {
+				expect(counted.audits.filter((a) => a === id)).toHaveLength(1);
+			}
+		});
+
+		describe('the sign call (`Sign: now` straight away)', () => {
+			it('signs the caller’s own row, and repairs the rest of Claims(W) in the same pass', async () => {
+				const { world, ctx } = await tampered();
+				expect(await signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B })).toEqual({
+					claimId: ROW_B,
+					signed: true
+				});
+				expect((await row(world, ROW_B)).description).toContain(`Signed: ${MAY}`);
+				expect((await row(world, ROW_C)).description).not.toContain('Signed:');
+				// Asking again changes nothing.
+				const writes = (await serviceWrites(world)).length;
+				await signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B });
+				expect((await serviceWrites(world)).length).toBe(writes);
+			});
+
+			it('signs an anonymous claim at its author’s request', async () => {
+				const { world, ctx } = await tampered();
+				await writeRow(world, MAY, { id: ROW_B2, description: text('never') });
+				await reconcileExchange(ctx, EX, ORG);
+				await signClaim(ctx, MAY, { wishlistId: W.ryan, claimId: ROW_B2 });
+				expect((await row(world, ROW_B2)).description).toContain(`Signed: ${MAY}`);
+				// And it stays: the text is the service's now.
+				await reconcileExchange(ctx, EX, ORG);
+				expect((await row(world, ROW_B2)).description).toContain(`Signed: ${MAY}`);
+			});
+
+			it('refuses someone else’s row, a row not there yet, and a Claims that isn’t the service’s, alike', async () => {
+				const { world, ctx } = await tampered();
+				for (const [caller, input] of /** @type {const} */ ([
+					[JOE, { wishlistId: W.ryan, claimId: ROW_B }],
+					[MAY, { wishlistId: W.ryan, claimId: 'i/NotThereYetAAAAAAAAA' }],
+					[MAY, { wishlistId: 'l/NoSuchWishlistAAAAAA', claimId: ROW_B }]
+				])) {
+					expect((await refused(signClaim(ctx, caller, input))).reason).toBe(
+						'not-found'
+					);
+				}
+				expect((await row(world, ROW_B)).description).not.toContain(`Signed: ${JOE}`);
+			});
 		});
 	});
 });

@@ -1,6 +1,6 @@
 # ADR 0006: The service finds its entities at ids derived from a secret
 
-- **Status:** Accepted (provisional)
+- **Status:** Accepted (provisional); the audit-log and race rules re-checked at build (S7, GH #135)
 - **Date:** 2026-12-05
 - **Layer:** Hush service (no protocol change)
 - **Decided in:** GH #113 (map: GH #76). Builds on Hush ADR 0002 (the service owns hidden entities), ADR 0003 (one Claims entity per Wishlist) and ADR 0005 (inboxes and rosters).
@@ -52,3 +52,9 @@ The service does not remember how far it has read each audit log. Claims logs ar
 
 - **Roster lines are derived too:** `rosterSlot(exchange, slot)` is the item id of a slot's line in its roster, so a first write that races converges on one item.
 - **Join-link secrets use the same keyring** but are not ids: `join:<exchange>:<slot>:<generation>`, the key version first, never stored (Hush ADR 0002, S4 amendment). The code carries the generation in the clear (`<exchange>.<slot>.<generation>.<secret>`), so the service checks the HMAC before any read and only then compares the generation with the roster. The `join:` prefix keeps them apart from every id kind.
+
+## Amendment (S7, GH #135): audit logs and the race, re-checked at build
+
+- **No cursor, still.** A full reconcile reads each Claims(W) and its whole log once, and everything derived from a log in that run (count restores, `Signed:` repair, "mine", named claims) shares that one read. A log the run didn't read (`audited: false`: the join, link and share calls) plans nothing: an empty log there means "not read", never "nobody wrote". The cost is the one already paid since S6 (GH #199 tracks the per-run read volume); S7 adds no read to a reconcile. A cursor stays unneeded at tens of rows per Wishlist per year.
+- **The planner stays read-only.** The integrity rules are pure over the snapshot's entity and log (`reconcile/integrity.js`) and emit only `ensureItemQuantity` and `ensureItemFields` from the closed union; no new step type was needed.
+- **Two concurrent reconciles: same plan, one end state.** Both read the same entity and log, so they plan the same steps (tested). Each step is compare-and-set on what it was planned from: the first to land writes; the other then reads the item already as wanted (`unchanged`), or moved (`superseded`), and writes nothing. So a tampered count is restored once and a forged line removed once, whichever runs first (tested in memory, and three reconciles at once end to end). A giver's own write that lands between the read and the restore wins (`superseded`), and the next reconcile judges it from the log.

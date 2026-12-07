@@ -36,7 +36,12 @@ import { parseRosterSlot } from '$lib/records/rosterSlot.js';
  * be created at (ADR 0006 §Sections are derived too), so the planner can
  * create it whole without touching the keyring.
  *
- * @typedef {AuditedEntity & { sections: { claims: string, suggestions: string } }} ClaimsEntity
+ * `audited`: its whole audit log was read this run (a full reconcile, or
+ * the sign call). Only then does `audit` say who wrote what; an empty
+ * `audit` without it means "not read", never "nobody wrote anything", so
+ * the integrity rules (`integrity.js`) plan nothing on it.
+ *
+ * @typedef {AuditedEntity & { sections: { claims: string, suggestions: string }, audited?: boolean }} ClaimsEntity
  */
 
 /**
@@ -226,6 +231,32 @@ async function findOwnedWithAudit(gateway, candidates) {
 }
 
 /**
+ * Claims(W) at its derived id (any key version), owned by the service or
+ * read as missing, with its whole audit log when `audit` (the one read of
+ * it per run: the integrity rules, "mine" and named claims all share it).
+ *
+ * @param {import('../djibb/gateway.js').DjibbGateway} gateway
+ * @param {import('../ids.js').Ids} ids
+ * @param {string} wishlistId
+ * @param {{ audit: boolean }} opts
+ * @returns {Promise<ClaimsEntity>}
+ */
+export async function loadClaims(gateway, ids, wishlistId, { audit }) {
+	const candidates = await ids.acrossVersions('claims', wishlistId);
+	const found = audit
+		? await findOwnedWithAudit(gateway, candidates)
+		: { ...(await findOwned(gateway, candidates)), audit: [] };
+	return {
+		...found,
+		audited: audit && found.entity !== null,
+		sections: {
+			claims: await ids.section(found.id, 'claims'),
+			suggestions: await ids.section(found.id, 'suggestions')
+		}
+	};
+}
+
+/**
  * Read everything a reconcile of one Exchange needs: the Exchange List,
  * its roster, the Claims entity of every linked Wishlist and the inbox of
  * every bound account, with the audit logs of the service-owned ones.
@@ -333,18 +364,9 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 			.filter((id) => typeof id === 'string')
 			.sort(byId);
 		for (const w of wishlists) {
-			const candidates = await ids.acrossVersions('claims', w);
-			const found =
-				opts.hidden === false
-					? { ...(await findOwned(gateway, candidates)), audit: [] }
-					: await findOwnedWithAudit(gateway, candidates);
-			claims[w] = {
-				...found,
-				sections: {
-					claims: await ids.section(found.id, 'claims'),
-					suggestions: await ids.section(found.id, 'suggestions')
-				}
-			};
+			claims[w] = await loadClaims(gateway, ids, w, {
+				audit: opts.hidden !== false
+			});
 		}
 	}
 

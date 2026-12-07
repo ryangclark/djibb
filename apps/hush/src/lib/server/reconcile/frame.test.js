@@ -237,11 +237,67 @@ describe('visibleTo', () => {
 	it("gives a giver the Claims of every other participant's shared Wishlist, never their own, keyed by the list they browse", async () => {
 		const i = ids(ringA);
 		const s = await loadRostered(await rosteredWorld(ringA), ringA);
+		const w2 = await i.claims('l/W2');
 		expect(visibleTo(s, 'a/grandma')).toEqual({
 			claims: {
-				'l/W2': { claimsId: await i.claims('l/W2'), wishlistId: 'l/W2' }
+				'l/W2': { claimsId: w2, wishlistId: 'l/W2' }
 			},
+			mine: { [w2]: [] },
+			signed: { [w2]: {} },
 			inbox: await i.inbox('a/grandma')
+		});
+	});
+
+	describe('follows the run’s outcome, not only the snapshot (GH #208)', () => {
+		/**
+		 * @param {string} entityId
+		 * @param {import('./execute.js').StepResult['outcome']} outcome
+		 * @returns {import('./execute.js').StepResult}
+		 */
+		const granted = (entityId, outcome) => ({
+			step: {
+				type: 'ensureRole',
+				entityId,
+				accountId: 'a/grandma',
+				role: 'checker',
+				mode: 'exact',
+				grant: 'claims',
+				wishlistId: 'l/W2'
+			},
+			outcome
+		});
+
+		it('hands out no id for a grant the executor skipped (superseded)', async () => {
+			const s = await loadRostered(await rosteredWorld(ringA), ringA);
+			const w2 = await ids(ringA).claims('l/W2');
+			expect(visibleTo(s, 'a/grandma', [granted(w2, 'changed')]).claims).toHaveProperty('l/W2');
+			const v = visibleTo(s, 'a/grandma', [granted(w2, 'superseded')]);
+			expect(v.claims).toEqual({});
+			expect(v.mine).toEqual({});
+			expect(JSON.stringify(v)).not.toContain(w2);
+		});
+
+		it('hands out no id for a grant taken back after its check, or a revoke this run', async () => {
+			const s = await loadRostered(await rosteredWorld(ringA), ringA);
+			const w2 = await ids(ringA).claims('l/W2');
+			/** @type {import('./execute.js').StepResult} */
+			const takenBack = {
+				step: { type: 'ensureAbsent', entityId: w2, accountId: 'a/grandma' },
+				outcome: 'changed'
+			};
+			expect(
+				visibleTo(s, 'a/grandma', [granted(w2, 'changed'), takenBack]).claims
+			).toEqual({});
+			expect(visibleTo(s, 'a/grandma', [takenBack]).claims).toEqual({});
+			// Someone else's revoke leaves the caller's id alone.
+			expect(
+				visibleTo(s, 'a/grandma', [
+					{
+						step: { type: 'ensureAbsent', entityId: w2, accountId: 'a/mom' },
+						outcome: 'changed'
+					}
+				]).claims
+			).toHaveProperty('l/W2');
 		});
 	});
 
@@ -274,14 +330,24 @@ describe('visibleTo', () => {
 		const world = await rosteredWorld(ringA);
 		world.setRole(EXCHANGE, 'a/aunt', 'viewer');
 		const s = await loadRostered(world, ringA);
-		expect(visibleTo(s, 'a/aunt')).toEqual({ claims: {}, inbox: null });
+		expect(visibleTo(s, 'a/aunt')).toEqual({
+			claims: {},
+			mine: {},
+			signed: {},
+			inbox: null
+		});
 		expect(Object.keys(visibleTo(s, 'a/grandma').claims)).not.toEqual([]);
 	});
 
 	it('gives a caller whose slot was removed nothing, and nobody the Wishlist only a removed slot brought', async () => {
 		const world = await rosteredWorld(ringA, { removed: ['i/grandma'] });
 		const s = await loadRostered(world, ringA);
-		expect(visibleTo(s, 'a/grandma')).toEqual({ claims: {}, inbox: null });
+		expect(visibleTo(s, 'a/grandma')).toEqual({
+			claims: {},
+			mine: {},
+			signed: {},
+			inbox: null
+		});
 		// W1 was grandma's: only her removed line brought it.
 		expect(visibleTo(s, 'a/mom').claims['l/W1']).toBeUndefined();
 	});
@@ -296,10 +362,13 @@ describe('visibleTo', () => {
 			await rosteredWorld(ringA, { world }),
 			ringA
 		);
+		const w2 = await i.claims('l/W2');
 		expect(visibleTo(s, 'a/grandma')).toEqual({
 			claims: {
-				'l/W2': { claimsId: await i.claims('l/W2'), wishlistId: 'l/W2' }
+				'l/W2': { claimsId: w2, wishlistId: 'l/W2' }
 			},
+			mine: { [w2]: [] },
+			signed: { [w2]: {} },
 			inbox: null
 		});
 		expect(visibleTo(s, 'a/mom').claims).toEqual({});

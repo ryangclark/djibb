@@ -28,9 +28,10 @@
 	import {
 		claimRows,
 		claimsSectionOf,
-		myClaimIds,
+		mineOf,
 		newClaimItem,
 		rememberClaim,
+		signWhenLanded,
 		snapshotOf
 	} from '$lib/claims/claims.js';
 	import {
@@ -53,6 +54,10 @@
 	 * new row there. The service never hands anyone the Claims of a list
 	 * they brought, so on your own list there is nothing to open: no Claim
 	 * buttons, and no claims read or shown.
+	 *
+	 * S7: which claims are yours, and whose name a claim shows, come from
+	 * the same reconcile answer (`visible.mine`, `visible.signed`). A named
+	 * claim is signed by the service just after it lands.
 	 *
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 * @typedef {import('$lib/claims/giverView.js').ItemState} ItemState
@@ -153,20 +158,58 @@
 	const claimData = $derived(
 		claims && claimsId ? claimRows(claims.data, claimsId) : []
 	);
-	let mine = $state.raw(
-		accountId ? myClaimIds(localStore, accountId) : new Set()
+	// Which claims are mine (S7): the service's answer, from Claims(W)'s
+	// audit log and told only to me, plus what I claimed on this screen.
+	// Without an answer (the service down), this device's cache stands in.
+	let session = $state.raw(/** @type {Set<string>} */ (new Set()));
+	const mine = $derived(
+		mineOf(
+			claimsId ? view?.visible?.mine?.[claimsId] : undefined,
+			localStore,
+			accountId,
+			session
+		)
+	);
+	// Names on claims (S7): only the ones the service vouched for, as the
+	// name everyone here knows the signer by. Never a row's own `Signed:`.
+	const named = $derived(
+		Object.fromEntries(
+			Object.entries(
+				(claimsId ? view?.visible?.signed?.[claimsId] : undefined) ?? {}
+			).flatMap(([row, slot]) => {
+				const name = personOf(exchange.data, slot)?.name;
+				return name ? [[row, name]] : [];
+			})
+		)
 	);
 	const states = $derived(
 		/** @type {(ItemState & { row: import('$lib/wishlist/items.js').Row })[]} */ (
 			giverView(
 				rows,
 				claimData,
-				{ id: exchangeId, dates: { [exchangeId]: settings?.date ?? null } },
+				{
+					id: exchangeId,
+					dates: { [exchangeId]: settings?.date ?? null },
+					named
+				},
 				new Date(),
 				mine
 			).filter((s) => s.row)
 		)
 	);
+
+	// A claim of mine reads 0: someone else zeroed it (there's no Unclaim
+	// until S8). Ask for a reconcile once, which restores it from the audit
+	// log (S7), so the others see it right again too.
+	let repairAsked = false;
+	$effect(() => {
+		if (repairAsked || !states.some((s) => s.mine.some((m) => m.zeroed))) return;
+		repairAsked = true;
+		hushService
+			.reconcile(exchangeId)
+			.then((v) => (view = v))
+			.catch(() => {});
+	});
 	const wanted = $derived(states.filter((s) => !s.taken));
 	const taken = $derived(states.filter((s) => s.taken));
 	let showTaken = $state(false);
@@ -279,9 +322,14 @@
 			console.error('Could not claim the item', err);
 			return 'Couldn’t claim that. Please try again.';
 		}
-		if (accountId) {
-			rememberClaim(localStore, accountId, id);
-			mine = myClaimIds(localStore, accountId);
+		session = new Set([...session, id]);
+		if (accountId) rememberClaim(localStore, accountId, id);
+		// A named claim (`Sign: now`, GH #114): the service signs it once it
+		// reaches djibb. Never awaited: the claim is already made, and if
+		// the service is down it stays anonymous until the next reconcile.
+		if (settings.signing === 'now') {
+			const wishlistId = visibleClaims.wishlistId;
+			void signWhenLanded(() => hushService.signClaim(wishlistId, id));
 		}
 		toast = { key: ++toastKey, message: `Claimed “${item.name}”.` };
 		return null;

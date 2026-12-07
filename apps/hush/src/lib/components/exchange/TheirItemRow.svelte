@@ -1,7 +1,7 @@
 <script>
 	import Button from '$lib/components/ui/Button.svelte';
 	import ListRowText from '$lib/components/ui/ListRowText.svelte';
-	import { claimLine } from '$lib/claims/giverView.js';
+	import { claimLine, namedLine } from '$lib/claims/giverView.js';
 
 	/**
 	 * One item on someone else's list (the giver's view, GH #94): name, then
@@ -22,6 +22,8 @@
 
 	const row = $derived(item.row);
 	const status = $derived(claimLine(item));
+	// "Claimed by Aunt May": named claims only, as the service vouched (S7).
+	const who = $derived(namedLine(item));
 	const meta = $derived(
 		[
 			row.fields.price,
@@ -65,6 +67,9 @@
 				struck={item.taken}
 				full={open}
 			/>
+			{#if who}
+				<span class="block truncate text-[13.5px] font-medium text-soft">{who}</span>
+			{/if}
 		</button>
 		{#if onclaim}
 			<Button

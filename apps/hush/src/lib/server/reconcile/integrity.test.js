@@ -1,0 +1,338 @@
+// @ts-check
+/**
+ * S7 (issue #135): the pure integrity rules over one Claims(W) and its
+ * audit log. The end-to-end twin over the in-memory djibb is in
+ * `exchanges.test.js` ("Integrity, named claims and mine (S7)").
+ */
+import { describe, expect, it } from 'vitest';
+import {
+	claimLedger,
+	integritySteps,
+	minesOf,
+	signerOf
+} from './integrity.js';
+
+const SERVICE = 'a/hush';
+const B = 'a/may';
+const C = 'a/joe';
+const W = 'l/RyanWishlistAAAAAAAAA';
+const CLAIMS = 'l/ClaimsOfRyanAAAAAAAA';
+const SECTION = 'g/ClaimsSectionAAAAAAA';
+const EX = 'l/TestBirthdayExchangeA';
+const ROW_B = 'i/MayClaimAAAAAAAAAAAA';
+const ROW_C = 'i/JoeClaimAAAAAAAAAAAA';
+
+/** @param {number} value */
+const q = (value) => ({ target_value: 1, unit: '', value });
+
+let seq = 0;
+/**
+ * @param {string | null} accountId
+ * @param {string} name
+ * @param {Record<string, unknown>} args
+ * @param {string} [status]
+ * @returns {import('../djibb/gateway.js').AuditEntry}
+ */
+const entry = (accountId, name, args, status = 'succeeded') => ({
+	seq: ++seq,
+	accountId,
+	credentialId: null,
+	name,
+	status,
+	args,
+	timeServer: null
+});
+
+/**
+ * @param {string} id
+ * @param {string} description
+ * @param {number} [count]
+ */
+const create = (id, description, count = 1) => ({
+	item: {
+		type: 'item',
+		id,
+		name: 'i/RyanScarfAAAAAAAAAAA',
+		description,
+		parent_element_ref: SECTION,
+		references_entity_id: W,
+		value: { value: count, target_value: 1, unit: '' }
+	}
+});
+
+const bText = `The blue one\n\nExchange: ${EX}\nSign: now\nItem: Scarf`;
+const cText = `\n\nExchange: ${EX}\nSign: never\nItem: Scarf`;
+
+/**
+ * @param {{ id: string, description: string, value: import('../djibb/gateway.js').Quantity }[]} rows
+ * @param {import('../djibb/gateway.js').AuditEntry[]} audit
+ * @returns {import('./snapshot.js').ClaimsEntity}
+ */
+function claimsEntity(rows, audit) {
+	return {
+		id: CLAIMS,
+		olderIds: [],
+		audited: true,
+		audit,
+		sections: { claims: SECTION, suggestions: 'g/Suggestions' },
+		entity: {
+			id: CLAIMS,
+			name: 'Hush claims',
+			description: `Hush claims for: ${W}`,
+			rules: {
+				authorized_accounts: {
+					[SERVICE]: { role: 'owner' },
+					[B]: { role: 'checker' },
+					[C]: { role: 'checker' }
+				},
+				default_role: 'restricted',
+				set_by: 'user'
+			},
+			childIds: [SECTION],
+			groups: [],
+			items: rows.map((r) => ({
+				id: r.id,
+				name: 'i/RyanScarfAAAAAAAAAAA',
+				description: r.description,
+				parentId: SECTION,
+				referencesEntityId: W,
+				value: r.value
+			}))
+		}
+	};
+}
+
+describe('claimLedger: who wrote each row, from the audit log', () => {
+	it('the author is the first succeeded create; a repeat create of the same id by someone else is a no-op', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText, 2)),
+				entry(C, 'createListItem', create(ROW_B, 'mine now', 0))
+			],
+			SERVICE
+		);
+		expect(ledger.get(ROW_B)).toEqual({
+			author: B,
+			authorQuantity: q(2),
+			serviceText: false
+		});
+	});
+
+	it('the author’s count is their latest succeeded write; others’ writes and skipped ones don’t count', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText, 1)),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(3) }),
+				entry(C, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) }),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(5) }, 'skipped'),
+				entry(SERVICE, 'setItemQuantity', { itemId: ROW_B, quantity: q(3) })
+			],
+			SERVICE
+		);
+		expect(ledger.get(ROW_B)?.authorQuantity).toEqual(q(3));
+	});
+
+	it('the text is the service’s once its own setItemFields wrote the description last', () => {
+		const ledger = claimLedger(
+			[
+				entry(C, 'createListItem', create(ROW_C, cText)),
+				entry(SERVICE, 'setItemFields', {
+					id: ROW_C,
+					fields: { description: cText }
+				})
+			],
+			SERVICE
+		);
+		expect(ledger.get(ROW_C)?.serviceText).toBe(true);
+	});
+
+	it('knows nothing of a row whose create it never saw, or one with no author', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(1) }),
+				entry(null, 'createListItem', create(ROW_C, cText))
+			],
+			SERVICE
+		);
+		expect(ledger.get(ROW_B)).toBeUndefined();
+		expect(ledger.get(ROW_C)?.author).toBeNull();
+	});
+});
+
+describe('integritySteps: restore counts, strip and write `Signed:`', () => {
+	const audit = () => [
+		entry(B, 'createListItem', create(ROW_B, bText, 1)),
+		entry(C, 'createListItem', create(ROW_C, `${cText}\nSigned: ${B}`))
+	];
+
+	it('restores a count someone else changed to the author’s last value, compare-and-set on what was read', () => {
+		const c = claimsEntity(
+			[
+				{ id: ROW_B, description: withSignedB(bText), value: q(0) },
+				{ id: ROW_C, description: cText, value: q(1) }
+			],
+			[
+				...audit(),
+				entry(SERVICE, 'setItemFields', {
+					id: ROW_B,
+					fields: { description: withSignedB(bText) }
+				}),
+				entry(SERVICE, 'setItemFields', { id: ROW_C, fields: { description: cText } }),
+				entry(C, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) })
+			]
+		);
+		expect(integritySteps(c, SERVICE)).toEqual([
+			{
+				type: 'ensureItemQuantity',
+				entityId: CLAIMS,
+				itemId: ROW_B,
+				value: q(1),
+				plannedFrom: q(0)
+			}
+		]);
+	});
+
+	it('removes a `Signed:` the service didn’t write, and signs a `Sign: now` row with its author', () => {
+		const c = claimsEntity(
+			[
+				{ id: ROW_B, description: bText, value: q(1) },
+				{ id: ROW_C, description: `${cText}\nSigned: ${B}`, value: q(1) }
+			],
+			audit()
+		);
+		expect(integritySteps(c, SERVICE)).toEqual([
+			{
+				type: 'ensureItemFields',
+				entityId: CLAIMS,
+				itemId: ROW_C,
+				fields: { description: `Exchange: ${EX}\nSign: never\nItem: Scarf` },
+				plannedFrom: { description: `${cText}\nSigned: ${B}` }
+			},
+			{
+				type: 'ensureItemFields',
+				entityId: CLAIMS,
+				itemId: ROW_B,
+				fields: { description: withSignedB(bText) },
+				plannedFrom: { description: bText }
+			}
+		].sort((a, b) => (a.itemId < b.itemId ? -1 : 1)));
+	});
+
+	it('a forged name on a `Sign: now` row becomes its author’s own', () => {
+		const forged = `${bText.replace('The blue one', '')}\nSigned: ${B}`;
+		const c = claimsEntity(
+			[{ id: ROW_C, description: forged, value: q(1) }],
+			[entry(C, 'createListItem', create(ROW_C, forged))]
+		);
+		const [step] = integritySteps(c, SERVICE);
+		expect(step).toMatchObject({ type: 'ensureItemFields', itemId: ROW_C });
+		const text = /** @type {any} */ (step).fields.description;
+		expect(text).toContain(`Signed: ${C}`);
+		expect(text).not.toContain(B);
+	});
+
+	it('leaves the service’s own text alone, and is idempotent: after its writes, nothing is planned', () => {
+		const signedB = withSignedB(bText);
+		const c = claimsEntity(
+			[
+				{ id: ROW_B, description: signedB, value: q(1) },
+				{ id: ROW_C, description: `Exchange: ${EX}\nSign: never\nItem: Scarf`, value: q(1) }
+			],
+			[
+				...audit(),
+				entry(C, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) }),
+				entry(SERVICE, 'setItemFields', { id: ROW_B, fields: { description: signedB } }),
+				entry(SERVICE, 'setItemFields', {
+					id: ROW_C,
+					fields: { description: `Exchange: ${EX}\nSign: never\nItem: Scarf` }
+				}),
+				entry(SERVICE, 'setItemQuantity', { itemId: ROW_B, quantity: q(1) })
+			]
+		);
+		expect(integritySteps(c, SERVICE)).toEqual([]);
+	});
+
+	it('plans nothing for a row it can’t attribute (no create in the log), except removing a `Signed:`', () => {
+		const c = claimsEntity(
+			[
+				{ id: ROW_B, description: bText, value: q(0) },
+				{ id: ROW_C, description: `${cText}\nSigned: ${B}`, value: q(1) }
+			],
+			[]
+		);
+		expect(integritySteps(c, SERVICE)).toEqual([
+			expect.objectContaining({
+				type: 'ensureItemFields',
+				itemId: ROW_C,
+				fields: { description: `Exchange: ${EX}\nSign: never\nItem: Scarf` }
+			})
+		]);
+	});
+
+	it('plans nothing on a Claims whose log wasn’t read', () => {
+		const c = {
+			...claimsEntity(
+				[{ id: ROW_C, description: `${cText}\nSigned: ${B}`, value: q(0) }],
+				[]
+			),
+			audited: false
+		};
+		expect(integritySteps(c, SERVICE)).toEqual([]);
+	});
+
+	it('signs a row its author asks to sign, even after the service wrote its text', () => {
+		const c = claimsEntity(
+			[{ id: ROW_C, description: `Exchange: ${EX}\nSign: never\nItem: Scarf`, value: q(1) }],
+			[
+				entry(C, 'createListItem', create(ROW_C, cText)),
+				entry(SERVICE, 'setItemFields', {
+					id: ROW_C,
+					fields: { description: `Exchange: ${EX}\nSign: never\nItem: Scarf` }
+				})
+			]
+		);
+		expect(integritySteps(c, SERVICE, { sign: new Set([ROW_C]) })).toEqual([
+			expect.objectContaining({
+				itemId: ROW_C,
+				fields: {
+					description: `Exchange: ${EX}\nSign: never\nSigned: ${C}\nItem: Scarf`
+				}
+			})
+		]);
+	});
+});
+
+describe('who a row is signed by, and whose rows are whose', () => {
+	it('signerOf: the service’s `Signed:`, or the author of a `Sign: now` row; never a forged line', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText)),
+				entry(C, 'createListItem', create(ROW_C, `${cText}\nSigned: ${B}`))
+			],
+			SERVICE
+		);
+		expect(signerOf({ id: ROW_B, description: bText }, ledger)).toBe(B);
+		expect(
+			signerOf({ id: ROW_C, description: `${cText}\nSigned: ${B}` }, ledger)
+		).toBeNull();
+	});
+
+	it('minesOf: only the caller’s own rows', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText)),
+				entry(C, 'createListItem', create(ROW_C, cText)),
+				entry(C, 'createListItem', create(ROW_B, cText))
+			],
+			SERVICE
+		);
+		expect(minesOf(ledger, B)).toEqual([ROW_B]);
+		expect(minesOf(ledger, C)).toEqual([ROW_C]);
+		expect(minesOf(ledger, 'a/someone')).toEqual([]);
+	});
+});
+
+/** @param {string} text */
+function withSignedB(text) {
+	return text.replace('Sign: now', `Sign: now\nSigned: ${B}`);
+}
