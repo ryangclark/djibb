@@ -9,14 +9,12 @@
 		"preview": "npm run build && wrangler pages dev",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json --watch",
-		"test": "playwright test",
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write .",
 		"deploy": "npm run build && wrangler pages deploy"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20260610.1",
-		"@playwright/test": "^1.43.1",
 		"@sveltejs/adapter-auto": "^7.0.1",
 		"@sveltejs/adapter-cloudflare": "^7.2.8",
 		"@sveltejs/kit": "^2.64.0",

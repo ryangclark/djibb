@@ -2,7 +2,8 @@
 
 > For a one-command, self-starting, isolated stack with Playwright suites
 > (djibb + djibb.com + Hush), see `npm run e2e` and
-> [`docs/agents/local-e2e.md`](../docs/agents/local-e2e.md). The scripts here
+> [`docs/agents/local-e2e.md`](../docs/agents/local-e2e.md) (first time:
+> `npm run e2e:install`, then `npm run e2e:doctor`). The scripts here
 > expect you to start the dev servers yourself.
 
 End-to-end scripts that exercise the running app through a real browser via

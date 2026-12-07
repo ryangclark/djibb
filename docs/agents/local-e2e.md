@@ -6,10 +6,18 @@ everything down. Built for agents (GH #192); humans can use it too.
 
 ## Run it
 
-From the repo root, after `npm install`:
+From the repo root, once:
 
 ```bash
-npm run e2e                       # start stack → run every suite → tear down; exits with Playwright's code
+npm install
+npm run e2e:install               # Playwright's Chromium, into Playwright's cache (~/Library/Caches/ms-playwright)
+npm run e2e:doctor                # check everything below before the first run
+```
+
+Then:
+
+```bash
+npm run e2e                       # doctor → start stack → run every suite → tear down; exits with Playwright's code
 npm run e2e -- hush-s4            # one suite (any `playwright test` args after --)
 E2E_HEADED=1 npm run e2e          # watch the browsers
 ```
@@ -28,10 +36,45 @@ Only one stack runs at a time. A second `npm run e2e` or `e2e:stack` while
 one is up refuses with "an e2e stack is already running (pid N)". Use
 `npm run e2e:test` against it, or stop it first.
 
-Needs Google Chrome installed: the suites use system Chrome
-(`channel: 'chrome'`), so no Playwright browser download is needed. Use
-`E2E_BROWSER_CHANNEL=` (empty) for Playwright's bundled Chromium after
-`npx playwright install chromium`.
+**Browser.** The suites use Playwright's own Chromium, the build pinned to
+the installed `@playwright/test` (headless runs use its headless shell).
+`npm run e2e:install` fetches both. After a Playwright upgrade, run it
+again. To use installed Google Chrome instead, set
+`E2E_BROWSER_CHANNEL=chrome` (any Playwright channel works). If the
+browser is missing, `npm run e2e` and `npm run e2e:test` stop before
+anything starts and name the install command.
+
+## Doctor
+
+`npm run e2e:doctor` checks the prerequisites and prints one line per
+check, with a fix for each failure:
+
+```
+[e2e] doctor
+   ok   node_modules           root, packages/server-cf, apps/djibb-com, apps/hush
+   ok   wrangler               wrangler 4.99.0
+  FAIL  browser                Playwright's Chromium (headless shell) is not installed for this Playwright version
+                               fix: npm run e2e:install   (or E2E_BROWSER_CHANNEL=chrome to use installed Google Chrome)
+   ok   port 8790 (worker)     free
+   ok   port 9330 (inspector)  free
+  FAIL  port 5190 (djibbCom)   in use by pid 36475 (node)
+                               fix: stop that process, or set E2E_DJIBB_COM_PORT=<free port>
+   ok   port 5191 (hush)       free
+   ok   D1 migrations          19 applied to a scratch D1
+```
+
+| Check | Passes when |
+|---|---|
+| `node_modules` | every dependency of the root, `packages/server-cf`, `apps/djibb-com` and `apps/hush` resolves, and `playwright`, `wrangler` and `vite` are in `node_modules/.bin` |
+| `wrangler` | `wrangler --version` runs |
+| `browser` | the browser the suites will use (same channel and headless setting) launches and closes |
+| `port …` | each stack port is free, or held by the harness: a live stack (use `npm run e2e:test`) or a crashed run's leftovers (the next start reaps them). Uses `lsof` to name the holder |
+| `D1 migrations` | every migration applies to a scratch local D1 in a temp dir (about 3 s; `.e2e/state` is untouched) |
+
+`npm run e2e` runs the same checks first and won't start the stack if any
+fails. It skips the trial migration, because the stack's first step
+applies the migrations anyway. `npm run e2e:test` checks only the browser.
+`node scripts/e2e/doctor.mjs --only ports,browser` runs a subset.
 
 ## What it starts
 
@@ -71,6 +114,12 @@ These rules hold by construction. Keep them when you change the harness.
   Otherwise an exported `VITE_DJIBB_ORIGIN` would beat the generated
   `.env`. The harness's own `DJIBB_ENV_DIR` is added back. If a tool
   needs another variable, add it to `ENV_ALLOW` in `stack.mjs`.
+  Two quieting switches are set on every child on purpose:
+  - `NODE_OPTIONS` gets `--disable-warning=DEP0205` appended (to whatever
+    you had), which silences only that one deprecation warning. The
+    Playwright process gets it too.
+  - `WRANGLER_HIDE_BANNER=true` drops wrangler's "⛅️ wrangler x.y (update
+    available …)" banner and the update check behind it.
 - **Preflight.** Before any suite runs, the stack asks the worker's
   magic-link dev seam for a link. If `ENV=dev` or `API_ORIGIN` didn't take,
   it fails there with a named cause.
@@ -186,7 +235,8 @@ the helper's error names it.
 ```
 scripts/e2e/
   stack.mjs              start/stop the stack (npm run e2e:stack)
-  run.mjs                stack + playwright + teardown (npm run e2e)
+  run.mjs                doctor + stack + playwright + teardown (npm run e2e)
+  doctor.mjs             prerequisite checks (npm run e2e:doctor); the suites' browser options
   playwright.config.mjs  reads .e2e/stack.json; artifacts → .e2e/artifacts
   lib/accounts.mjs       newAccount, signInHush, signInDjibbCom, djibbPull/Members/Role
   lib/hushRoster.mjs     rosterBindings: Hush's roster, read from djibb as a/hush
@@ -199,4 +249,6 @@ scripts/e2e/
 The harness lives at the repo root, not inside an app, because it drives
 three packages together. The older `e2e/*.sh` scripts (agent-browser,
 servers started by hand) are separate, and still work against the owner's
-own dev servers.
+own dev servers. djibb.com no longer has its own Playwright setup: its
+`test` script ran the leftover SvelteKit template test (a "Welcome to
+SvelteKit" heading the app doesn't have), and nothing called it.

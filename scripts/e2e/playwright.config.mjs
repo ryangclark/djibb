@@ -3,6 +3,7 @@
 // (npm run e2e:stack); this config only reads its URLs from .e2e/stack.json.
 import { defineConfig } from '@playwright/test';
 import { join } from 'node:path';
+import { browserOptions } from './doctor.mjs';
 import { E2E_DIR } from './stack.mjs';
 
 export default defineConfig({
@@ -21,10 +22,10 @@ export default defineConfig({
     timeout: 120_000,
     expect: { timeout: 15_000 },
     use: {
-        // System Chrome by default: no Playwright browser download needed.
-        // E2E_BROWSER_CHANNEL='' uses Playwright's bundled Chromium instead.
-        channel: process.env.E2E_BROWSER_CHANNEL ?? 'chrome',
-        headless: !process.env.E2E_HEADED,
+        // Playwright's own Chromium (npm run e2e:install) by default;
+        // E2E_BROWSER_CHANNEL=chrome opts into installed Google Chrome.
+        // E2E_HEADED=1 shows the browsers. Shared with e2e:doctor's check.
+        ...browserOptions(),
         trace: 'retain-on-failure',
         screenshot: 'only-on-failure',
         actionTimeout: 15_000,
