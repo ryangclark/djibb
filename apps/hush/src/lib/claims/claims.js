@@ -156,13 +156,71 @@ export function snapshotOf(row) {
 	};
 }
 
+/**
+ * Ask the service to sign a named claim (`Sign: now`, GH #114) once it has
+ * reached djibb. The claim itself is the giver's own write and never waits
+ * on this. The service answers `not-found` until the row (and its audit
+ * entry) is there, so that one answer is retried, a few times with
+ * growing waits; anything else (the service down, a refusal) stops at
+ * once. Either way the claim stays anonymous until the next reconcile
+ * signs it, erring toward privacy.
+ *
+ * @param {() => Promise<unknown>} sign
+ * @param {{ delays?: number[], sleep?: (ms: number) => Promise<void> }} [opts]
+ * @returns {Promise<boolean>} Whether the service signed it.
+ */
+export async function signWhenLanded(
+	sign,
+	{
+		delays = [500, 1000, 2000, 4000],
+		sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+	} = {}
+) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await sign();
+			return true;
+		} catch (err) {
+			const notYet = /** @type {any} */ (err)?.reason === 'not-found';
+			if (!notYet || attempt >= delays.length) return false;
+			await sleep(delays[attempt]);
+		}
+	}
+}
+
 /** @param {string} accountId */
 const mineKey = (accountId) => `hush:claims:${accountId}`;
 
 /**
+ * Which claim rows are the viewer's own (GH #114, S7). The service's
+ * answer (`visible.mine[claimsId]`, read from Claims(W)'s audit log and
+ * given only to its author) is the truth for every row its log knows
+ * (`visible.known[claimsId]`). A row this device wrote that the log doesn't
+ * know yet is still on its way to djibb, so the device cache and this
+ * screen's claims count for those. Without an answer (the service down, or
+ * not yet back), the cache stands in for all: offline only.
+ *
+ * @param {{ mine: readonly string[], known: readonly string[] } | undefined} answer
+ * @param {Pick<Storage, 'getItem'>} storage
+ * @param {string | null} accountId
+ * @param {ReadonlySet<string>} session The ids claimed on this screen.
+ * @returns {Set<string>}
+ */
+export function mineOf(answer, storage, accountId, session) {
+	const cached = accountId ? myClaimIds(storage, accountId) : new Set();
+	if (!answer) return new Set([...cached, ...session]);
+	const known = new Set(answer.known);
+	return new Set([
+		...answer.mine,
+		...[...cached, ...session].filter((id) => !known.has(id))
+	]);
+}
+
+/**
  * The claim ids this device has written for the account. A cache, never
- * the truth: the service's "which claims are mine" (S7) is. Only ids are
- * kept, nothing about the item or the person.
+ * the truth: the service's "which claims are mine" (S7, `mineOf`) is, and
+ * this is read only when that answer isn't there. Only ids are kept,
+ * nothing about the item or the person.
  *
  * @param {Pick<Storage, 'getItem'>} storage
  * @param {string} accountId

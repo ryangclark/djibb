@@ -15,7 +15,19 @@
 
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { ExecuteError, StepError, execute } from './reconcile/execute.js';
-import { loadSnapshot } from './reconcile/snapshot.js';
+import {
+	CLAIMS_AUDIT_PAGES,
+	loadClaims,
+	loadSnapshot
+} from './reconcile/snapshot.js';
+import {
+	MAX_REPAIRS_PER_RUN,
+	claimLedger,
+	integritySteps,
+	planRepairs,
+	serviceSignedBy
+} from './reconcile/integrity.js';
+import { repair } from './reconcile/repair.js';
 import {
 	claimsGrantWanted,
 	claimsOffFor,
@@ -56,6 +68,8 @@ import {
  * @property {import('./djibb/gateway.js').DjibbGateway} gateway Acting as the service.
  * @property {import('./ids.js').Ids} ids
  * @property {() => Date} [now]
+ * @property {number} [claimsAuditPages] The page budget per Claims(W) log
+ *   (`CLAIMS_AUDIT_PAGES` by default; tests lower it).
  */
 
 /**
@@ -134,7 +148,7 @@ export class Refusal extends Error {
 /**
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
- * @param {{ hidden?: boolean, shared?: boolean, claims?: boolean }} [opts]
+ * @param {{ hidden?: boolean, shared?: boolean, claims?: boolean, claimsAuditPages?: number }} [opts]
  */
 async function load(ctx, exchangeId, opts = { hidden: false }) {
 	try {
@@ -495,35 +509,133 @@ const slotName = (s, slotId) =>
  * @param {string} caller
  */
 export async function reconcileExchange(ctx, exchangeId, caller) {
-	const s = await load(ctx, exchangeId, { hidden: true });
+	const s = await load(ctx, exchangeId, {
+		hidden: true,
+		claimsAuditPages: ctx.claimsAuditPages
+	});
 	if (!isExchange(s)) throw new Refusal('not-found');
 	const member =
 		roleOn(s, caller) !== null ||
 		s.bindings.some((b) => b.accountId === caller);
 	if (!member) throw new Refusal('not-member');
 	const steps = plan(s, (ctx.now ?? (() => new Date()))());
-	await run(ctx, steps, exchangeId);
+	const results = await run(ctx, steps, exchangeId);
+	// S7: Claims repairs, after the role steps and apart from them. The
+	// runner never throws: a repair that fails is logged and left to the
+	// next reconcile, and this answer goes out regardless.
+	/** @type {import('./reconcile/steps.js').Step[]} */
+	let repairs = [];
+	try {
+		repairs = planRepairs(s);
+	} catch (err) {
+		console.error('hush: planning the Claims repairs failed; none this run', {
+			exchangeId,
+			error: String(/** @type {any} */ (err)?.message ?? err)
+		});
+	}
+	await repair(ctx.gateway, repairs);
 	// A Claims entity this run created is the caller's to use at once: read
 	// the Claims back (the owner check is what makes an id visible), so
 	// the first giver to open a list can claim on it without a second call.
-	const created = steps.some(
-		(st) =>
-			st.type === 'createOwned' &&
-			Object.values(s.claims).some((c) => c.id === st.entityId)
+	// Only the created ones are swapped in: the rest keep the audit log this
+	// run read ("mine" and named claims come from it).
+	const created = new Set(
+		steps.flatMap((st) => (st.type === 'createOwned' ? [st.entityId] : []))
 	);
-	const seen = created
-		? {
-				...s,
-				claims: (
+	const seen = Object.values(s.claims).some((c) => created.has(c.id))
+		? await (async () => {
+				const fresh = (
 					await load(ctx, exchangeId, {
 						hidden: false,
 						shared: false,
 						claims: true
 					})
-				).claims
-			}
+				).claims;
+				return {
+					...s,
+					claims: Object.fromEntries(
+						Object.entries(s.claims).map(([w, c]) => [
+							w,
+							created.has(c.id) && fresh[w] ? fresh[w] : c
+						])
+					)
+				};
+			})()
 		: s;
-	return { ...exchangeView(s, caller), visible: visibleTo(seen, caller) };
+	return {
+		...exchangeView(s, caller),
+		visible: visibleTo(seen, caller, results)
+	};
+}
+
+/**
+ * Sign the caller's own claim now (GH #114: a named claim, `Sign: now`, is
+ * signed by the service straight away; ADR 0003: signing your own claim at
+ * your request). Reads Claims(W) and its whole log once, checks in the log
+ * that the caller wrote the row, and writes `Signed: <caller>` on it. The
+ * same pass repairs the rest of Claims(W) (`integritySteps`): a forged
+ * `Signed:` is removed when a claim is made, not only at `reconcile`.
+ *
+ * Refused as `not-found` when Claims(W) isn't the service's, or the row
+ * isn't there yet or isn't the caller's: one answer for all, so a caller
+ * learns nothing about a row they didn't write. The client retries while
+ * its own write is still on the way to djibb.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} caller
+ * @param {{ wishlistId: string, claimId: string }} input
+ * @returns {Promise<{ claimId: string, signed: true }>}
+ */
+export async function signClaim(ctx, caller, { wishlistId, claimId }) {
+	// The entity first, and only then its log: a row that isn't there, or a
+	// caller who isn't a giver on it now, costs no log read.
+	const found = await loadClaims(ctx.gateway, ctx.ids, wishlistId, {
+		audit: false
+	});
+	if (
+		!found.entity ||
+		!found.entity.items.some((i) => i.id === claimId) ||
+		found.entity.rules.authorized_accounts[caller]?.role !== 'checker'
+	) {
+		throw new Refusal('not-found');
+	}
+	/** @type {import('./djibb/gateway.js').AuditEntry[]} */
+	let audit;
+	try {
+		audit = await ctx.gateway.readAudit(found.id, {
+			maxPages: ctx.claimsAuditPages ?? CLAIMS_AUDIT_PAGES
+		});
+	} catch (err) {
+		if (err instanceof GatewayError && err.code === 'tooLong') {
+			throw new Refusal('busy');
+		}
+		throw err;
+	}
+	const c = { ...found, audit, audited: true };
+	const ledger = claimLedger(audit, ctx.gateway.accountId);
+	if (ledger.get(claimId)?.author !== caller) throw new Refusal('not-found');
+	const steps = integritySteps(c, ctx.gateway.accountId, {
+		sign: new Set([claimId]),
+		ledger,
+		maxRows: MAX_REPAIRS_PER_RUN
+	});
+	const results = await repair(ctx.gateway, steps);
+	// Say signed only when it is: the caller's row's text step landed (or
+	// was already so), or no step was needed because the service's own
+	// text already names them. A row the length guard dropped, or a write
+	// that failed, is `busy`: the claim stays anonymous.
+	const mine = results.filter(
+		(r) => r.step.itemId === claimId && r.step.type === 'ensureItemFields'
+	);
+	const row = found.entity.items.find((i) => i.id === claimId);
+	const alreadySigned =
+		mine.length === 0 &&
+		row !== undefined &&
+		serviceSignedBy(row, ledger) === caller;
+	const landed =
+		mine.length > 0 && mine.every((r) => r.outcome === 'changed' || r.outcome === 'unchanged');
+	if (!alreadySigned && !landed) throw new Refusal('busy');
+	return { claimId, signed: true };
 }
 
 /**

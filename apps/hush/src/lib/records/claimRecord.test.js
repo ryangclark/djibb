@@ -3,11 +3,49 @@ import { describe, expect, it } from 'vitest';
 import {
 	emptyClaimRecord,
 	formatClaimRecord,
-	parseClaimRecord
+	hasSignedLine,
+	parseClaimRecord,
+	withSigned
 } from './claimRecord.js';
 
 const EX = 'l/ExchangeAAAAAAAAAAAAA';
 const B = 'a/BBBBBBBBBBBBBBBBBBBBB';
+const C = 'a/CCCCCCCCCCCCCCCCCCCCC';
+
+describe('Signed: lines (the service’s repair, S7)', () => {
+	const base = `The blue one\n\nExchange: ${EX}\nSign: now\nItem: Scarf`;
+
+	it('sees any `Signed:` line in the run, well-formed or not, in any case', () => {
+		expect(hasSignedLine(base)).toBe(false);
+		expect(hasSignedLine(`${base}\nSigned: ${B}`)).toBe(true);
+		expect(hasSignedLine(`${base}\nsigned:   garbage`)).toBe(true);
+		// An empty value carries nothing, and a note line isn't the run.
+		expect(hasSignedLine(`${base}\nSigned:`)).toBe(false);
+		expect(hasSignedLine(`Signed: ${B}\nthe rest of my note`)).toBe(false);
+	});
+
+	it('removes every `Signed:` line and keeps the rest as written', () => {
+		const forged = `The blue one\n\nExchange: ${EX}\nSigned: ${B}\nSign: never\nSIGNED: ${C}\nItem: Scarf`;
+		expect(withSigned(forged, null)).toBe(
+			`The blue one\n\nExchange: ${EX}\nSign: never\nItem: Scarf`
+		);
+	});
+
+	it('writes one `Signed:` after `Sign:`, replacing any others', () => {
+		expect(withSigned(`${base}\nSigned: ${B}`, C)).toBe(
+			`The blue one\n\nExchange: ${EX}\nSign: now\nSigned: ${C}\nItem: Scarf`
+		);
+		expect(withSigned('', C)).toBe(`Signed: ${C}`);
+		expect(parseClaimRecord(withSigned(base, C)).signed).toBe(C);
+	});
+
+	it('is idempotent', () => {
+		const once = withSigned(`${base}\nSigned: ${B}`, C);
+		expect(withSigned(once, C)).toBe(once);
+		const stripped = withSigned(`${base}\nSigned: ${B}`, null);
+		expect(withSigned(stripped, null)).toBe(stripped);
+	});
+});
 
 describe('ClaimRecord', () => {
 	it('round-trips a claim with a note, its Exchange, its signing and the item snapshot', () => {

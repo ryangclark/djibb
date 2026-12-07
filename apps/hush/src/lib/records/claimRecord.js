@@ -29,7 +29,8 @@
  * Trust rules: any checker can create a row with any of these lines, so
  * nothing here is vouched for. `Signed:` in particular is only what the
  * row says; the service removes every `Signed:` it didn't write (S7,
- * GH #114), and until then the UI must not treat it as proof of anything.
+ * GH #114, `withSigned`), and the UI never reads a name from it: names
+ * come only from the service's reconcile answer (`visible.signed`).
  * This reader keeps only a well-formed Exchange id and account id, the
  * first of a repeated line, and one-line values, so a malformed line
  * carries nothing.
@@ -124,6 +125,42 @@ export function parseClaimRecord(description) {
 				: null,
 		extra
 	};
+}
+
+/**
+ * Does the row's key run hold any `Signed:` line (well-formed or not)?
+ * Only the run counts: a `Signed:` inside the notes is note text, and is
+ * never read as a name.
+ *
+ * @param {string | null | undefined} description
+ */
+export function hasSignedLine(description) {
+	return readRecord(description, recognise).fields.some(
+		(f) => f.key === 'Signed'
+	);
+}
+
+/**
+ * The service's one rewrite of a claim's text (S7, GH #114): every
+ * `Signed:` line removed, and, with `signer`, one `Signed: <signer>` put
+ * after `Sign:` (or `Exchange:`, or first). Every other line is kept as
+ * written, in order. Idempotent.
+ *
+ * @param {string | null | undefined} description
+ * @param {string | null} signer
+ * @returns {string}
+ */
+export function withSigned(description, signer) {
+	const { notes, fields } = readRecord(description, recognise);
+	const kept = fields.filter((f) => f.key !== 'Signed');
+	if (signer) {
+		let at = 0;
+		kept.forEach((f, i) => {
+			if (f.key === 'Exchange' || f.key === 'Sign') at = i + 1;
+		});
+		kept.splice(at, 0, { key: 'Signed', value: oneLine(signer) });
+	}
+	return writeRecord({ notes, fields: kept }, recognise);
 }
 
 /**

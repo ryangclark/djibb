@@ -71,10 +71,13 @@
  *   W through another active Exchange gets `checker` back when that one
  *   reconciles (the same known limit as shared lists, GH #196).
  *
+ * S7's Claims repairs (count restores, `Signed:` repair) are planned apart,
+ * by `planRepairs` in `integrity.js`, and run after this plan by the repair
+ * runner (`repair.js`), so a repair that fails never fails a reconcile.
+ *
  * Later slices add their cases here:
  *
- * - Claims: count repair (`ensureItemQuantity`) and `Signed:` removal
- *   (`ensureItemFields`) (S7); closing (S18).
+ * - Claims: closing (S18).
  * - Draw slices: inboxes, assignments as inbox items (`ensureItem`), pending
  *   pairings, `ensureNotice` for names-drawn.
  * - Closing: the service's own `admin` → `viewer`, unbinding, revoking.

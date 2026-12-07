@@ -221,6 +221,51 @@ describe('http gateway', () => {
 		expect(calls[1].url.searchParams.get('before')).toBe('3');
 	});
 
+	it('stops at a page budget with a tooLong GatewayError, and reads one newest page on its own', async () => {
+		const page = (
+			/** @type {number[]} */ seqs,
+			/** @type {number | null} */ nextBefore
+		) =>
+			json({
+				entries: seqs.map((seq) => ({
+					seq,
+					account_id: 'a/x',
+					credential_id: null,
+					name: 'setItemQuantity',
+					status: 'succeeded',
+					args: JSON.stringify({ seq })
+				})),
+				nextBefore
+			});
+		const pages = stubFetch((url) =>
+			url.searchParams.get('before') === null ? page([5, 4], 4) : page([3, 2], 2)
+		);
+		await expect(
+			gatewayWith(pages.fetch).readAudit(ID, { maxPages: 2 })
+		).rejects.toMatchObject({ name: 'GatewayError', code: 'tooLong' });
+		// The budget's pages, plus one to see whether anything is past it.
+		expect(pages.calls).toHaveLength(3);
+
+		// Exactly the budget: djibb still hands a cursor after a full last
+		// page, and the page after it is empty. That isn't too long.
+		const exact = stubFetch((url) => {
+			const before = url.searchParams.get('before');
+			return before === null
+				? page([4, 3], 3)
+				: before === '3'
+					? page([2, 1], 1)
+					: page([], null);
+		});
+		expect(
+			(await gatewayWith(exact.fetch).readAudit(ID, { maxPages: 2 })).map((e) => e.seq)
+		).toEqual([1, 2, 3, 4]);
+
+		const recent = stubFetch(() => page([5, 4], 4));
+		const newest = await gatewayWith(recent.fetch).readRecentAudit(ID);
+		expect(newest.map((e) => e.seq)).toEqual([5, 4]);
+		expect(recent.calls).toHaveLength(1);
+	});
+
 	it('reports audit times in epoch milliseconds (djibb sends seconds)', async () => {
 		const entry = (
 			/** @type {number} */ seq,

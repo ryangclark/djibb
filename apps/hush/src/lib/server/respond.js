@@ -47,9 +47,12 @@ export function listId(v, field = 'exchangeId') {
 	return v;
 }
 
-/** @param {unknown} v */
-export function itemId(v) {
-	if (typeof v !== 'string' || !ITEM_ID.test(v)) error(400, 'bad slotId');
+/**
+ * @param {unknown} v
+ * @param {string} [field] Named in the 400.
+ */
+export function itemId(v, field = 'slotId') {
+	if (typeof v !== 'string' || !ITEM_ID.test(v)) error(400, `bad ${field}`);
 	return v;
 }
 

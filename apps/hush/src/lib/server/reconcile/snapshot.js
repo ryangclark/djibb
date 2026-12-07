@@ -36,7 +36,12 @@ import { parseRosterSlot } from '$lib/records/rosterSlot.js';
  * be created at (ADR 0006 §Sections are derived too), so the planner can
  * create it whole without touching the keyring.
  *
- * @typedef {AuditedEntity & { sections: { claims: string, suggestions: string } }} ClaimsEntity
+ * `audited`: its whole audit log was read this run (a full reconcile, or
+ * the sign call). Only then does `audit` say who wrote what; an empty
+ * `audit` without it means "not read", never "nobody wrote anything", so
+ * the integrity rules (`integrity.js`) plan nothing on it.
+ *
+ * @typedef {AuditedEntity & { sections: { claims: string, suggestions: string }, audited?: boolean }} ClaimsEntity
  */
 
 /**
@@ -226,6 +231,76 @@ async function findOwnedWithAudit(gateway, candidates) {
 }
 
 /**
+ * The page budget for one Claims(W) log (200 entries a page): 10 pages,
+ * 2,000 entries. ADR 0006 expects tens of rows per Wishlist per year, so a
+ * real log stays far below it for decades. The budget bounds what one read
+ * costs (about 11 subrequests), keeping a reconcile over a few Wishlists
+ * inside Workers' subrequest limit. It does **not** bound the attack: a
+ * giver can push ~2,000 mutations once, and since the log never shrinks,
+ * integrity, "mine" and names stay off for that W from then on (an ALERT is
+ * logged every reconcile). That's a known v1 limit (bad faith inside one's
+ * own Exchange, like a sock puppet); the checkpointed cursor (GH #199) is
+ * required before X.
+ */
+export const CLAIMS_AUDIT_PAGES = 10;
+
+/**
+ * Claims(W) at its derived id (any key version), owned by the service or
+ * read as missing, with its whole audit log when `audit` (the one read of
+ * it per run: the integrity rules, "mine" and named claims all share it).
+ *
+ * A log past `maxPages` pages fails soft: it is logged, and the Claims
+ * reads as not audited, so this run plans no repair on it and tells nobody
+ * "mine" or names there; everything else in the reconcile goes on.
+ *
+ * @param {import('../djibb/gateway.js').DjibbGateway} gateway
+ * @param {import('../ids.js').Ids} ids
+ * @param {string} wishlistId
+ * @param {{ audit: boolean, maxPages?: number, exchangeId?: string }} opts
+ *   `exchangeId`: the Exchange this read is for, named in an ALERT.
+ * @returns {Promise<ClaimsEntity>}
+ */
+export async function loadClaims(
+	gateway,
+	ids,
+	wishlistId,
+	{ audit, maxPages = CLAIMS_AUDIT_PAGES, exchangeId }
+) {
+	const candidates = await ids.acrossVersions('claims', wishlistId);
+	const found = await findOwned(gateway, candidates);
+	/** @type {AuditEntry[]} */
+	let log = [];
+	let audited = false;
+	if (audit && found.entity) {
+		try {
+			log = await gateway.readAudit(found.id, { maxPages });
+			audited = true;
+		} catch (err) {
+			if (!(err instanceof GatewayError && err.code === 'tooLong')) throw err;
+			// An ALERT, not a shrug: the log never shrinks, so integrity,
+			// "mine" and names stay off for this W until a cursor (GH #199).
+			console.error('hush: ALERT claims-audit-over-budget', {
+				claimsId: found.id,
+				wishlistId,
+				exchangeId: exchangeId ?? null,
+				maxPages,
+				maxEntries: maxPages * 200,
+				effect: 'no repair, mine or names for this Claims until the log is read with a cursor'
+			});
+		}
+	}
+	return {
+		...found,
+		audit: log,
+		audited,
+		sections: {
+			claims: await ids.section(found.id, 'claims'),
+			suggestions: await ids.section(found.id, 'suggestions')
+		}
+	};
+}
+
+/**
  * Read everything a reconcile of one Exchange needs: the Exchange List,
  * its roster, the Claims entity of every linked Wishlist and the inbox of
  * every bound account, with the audit logs of the service-owned ones.
@@ -237,8 +312,11 @@ async function findOwnedWithAudit(gateway, candidates) {
  *   parseBindings?: (roster: EntitySnapshot | null) => Binding[],
  *   hidden?: boolean,
  *   shared?: boolean,
- *   claims?: boolean
+ *   claims?: boolean,
+ *   claimsAuditPages?: number
  * }} [opts]
+ *   `claimsAuditPages`: the page budget per Claims(W) log
+ *   (`CLAIMS_AUDIT_PAGES` by default).
  *   `parseBindings` overrides the bindings read from the roster (tests of
  *   the hidden side). `hidden: false` skips Claims, inboxes and every audit log, for the
  *   join and link calls, which need only the Exchange and its roster.
@@ -333,18 +411,11 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 			.filter((id) => typeof id === 'string')
 			.sort(byId);
 		for (const w of wishlists) {
-			const candidates = await ids.acrossVersions('claims', w);
-			const found =
-				opts.hidden === false
-					? { ...(await findOwned(gateway, candidates)), audit: [] }
-					: await findOwnedWithAudit(gateway, candidates);
-			claims[w] = {
-				...found,
-				sections: {
-					claims: await ids.section(found.id, 'claims'),
-					suggestions: await ids.section(found.id, 'suggestions')
-				}
-			};
+			claims[w] = await loadClaims(gateway, ids, w, {
+				audit: opts.hidden !== false,
+				maxPages: opts.claimsAuditPages,
+				exchangeId
+			});
 		}
 	}
 

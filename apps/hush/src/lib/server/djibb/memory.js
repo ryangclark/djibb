@@ -158,8 +158,10 @@ const refuse = (status, reason) => ({ status, reason });
 /**
  * @param {object} [opts]
  * @param {Record<string, string>} [opts.tokens] Bearer token → account id, for `whoIs`.
+ * @param {number} [opts.auditPage] Audit entries per page (djibb: 200), for
+ *   `readAudit`'s page budget and `readRecentAudit`.
  */
-export function createMemoryDjibb({ tokens = {} } = {}) {
+export function createMemoryDjibb({ tokens = {}, auditPage = 200 } = {}) {
 	/** @type {Map<string, MemoryEntity>} */
 	const entities = new Map();
 	let seq = 0;
@@ -419,6 +421,20 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 	 * @returns {import('./gateway.js').DjibbGateway}
 	 */
 	function gateway(accountId) {
+		/** The log, owner/admin only, as `/list/audit` gates it. @param {string} id */
+		const auditOf = (id) => {
+			const e = entities.get(id);
+			if (!e)
+				throw new GatewayError('notFound', `audit ${id}: 404`, {
+					status: 404
+				});
+			if (!OWNER_ROLES.includes(roleOf(e, accountId))) {
+				throw new GatewayError('forbidden', `audit ${id}: 403`, {
+					status: 403
+				});
+			}
+			return e.audit;
+		};
 		/** @type {import('./gateway.js').DjibbGateway} */
 		const gw = {
 			accountId,
@@ -467,18 +483,19 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 				});
 			},
 
-			async readAudit(id) {
-				const e = entities.get(id);
-				if (!e)
-					throw new GatewayError('notFound', `audit ${id}: 404`, {
-						status: 404
-					});
-				if (!OWNER_ROLES.includes(roleOf(e, accountId))) {
-					throw new GatewayError('forbidden', `audit ${id}: 403`, {
-						status: 403
-					});
+			async readAudit(id, { maxPages = Infinity } = {}) {
+				const log = auditOf(id);
+				if (Math.ceil(log.length / auditPage) > maxPages) {
+					throw new GatewayError(
+						'tooLong',
+						`audit ${id}: longer than ${maxPages} pages`
+					);
 				}
-				return structuredClone(e.audit);
+				return structuredClone(log);
+			},
+
+			async readRecentAudit(id) {
+				return structuredClone(auditOf(id).slice(-auditPage).reverse());
 			},
 
 			async apply(id, mutations) {

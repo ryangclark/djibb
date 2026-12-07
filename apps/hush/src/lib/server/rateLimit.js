@@ -39,6 +39,9 @@ export const LIMITS = /** @type {const} */ ({
 	// Opting in or out of seeing a list's claims: a roster write, an owner
 	// proof and a few Claims roles (GH #204). Like `share`.
 	'see-claims': { by: 'account', limit: 10, periodSeconds: 60 },
+	// Signing your own claim (S7): one Claims read, its log, a write or two.
+	// The client retries a few times while its claim reaches djibb.
+	sign: { by: 'account', limit: 30, periodSeconds: 60 },
 	preview: { by: 'address', limit: 30, periodSeconds: 60 }
 });
 

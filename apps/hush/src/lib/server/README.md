@@ -14,7 +14,7 @@ server/
   joinCode.js         join codes: format, parse, constant-time check (S4)
   exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me",
                       share (bring a shared list, S5), see-claims (a keeper's
-                      opt-in, GH #204)
+                      opt-in, GH #204), sign (a named claim, S7)
   respond.js          JSON route shape: body parsing, Refusal → status, no request logging
   rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
@@ -25,6 +25,10 @@ server/
     steps.js          the closed Step union
     snapshot.js       loadSnapshot: every read
     plan.js           plan(snapshot, now), planBind/planReissue/planRelease: pure
+    integrity.js      Claims(W) from its audit log: authors, count restore,
+                      Signed: repair, "mine", named claims (S7): pure
+    repair.js         runs the repairs after the role plan: batched per
+                      Claims, restores re-checked, never fails a reconcile
     view.js           isOpen, isOrganizer, exchangeView: pure
     visibleTo.js      visibleTo(snapshot, caller): pure
     execute.js        the executor: idempotent steps, role deltas with reread
@@ -104,7 +108,12 @@ enforcing place is named; the rest is on the reviewer.
       your own claim at your request, delivering signed claims and
       assignments to a giftee's inbox in a reveal, and "which claims are
       mine" to the author's own token, each after checking authorship in
-      the audit log.
+      the audit log. As built (S7): `visible.mine` lists only the caller's
+      own rows (`minesOf`), only for Claims ids handed to them;
+      `visible.signed` names only rows the service signs (`signerOf`: its
+      own `Signed:`, or a `Sign: now` row's author), never an anonymous
+      one; `/api/claims/sign` answers `not-found` alike for "not yours",
+      "not there yet" and "not ours".
 - [ ] **7. Store a user's token.** Enforced by shape: `requireCaller`
       returns only the account id; `whoIs` builds a one-call transport.
       Never log a request's headers. The one other use (ADR 0003): once, to
@@ -116,7 +125,17 @@ enforcing place is named; the rest is on the reviewer.
       GH #93, #95, #114): restoring a claim changed by someone other than
       its author, writing or removing `Signed:` lines, rewriting `Sign:`
       timing at its giver's request, and editing or archiving a suggestion
-      at its suggester's request after checking authorship.
+      at its suggester's request after checking authorship. As built (S7,
+      `reconcile/integrity.js`): a restore sets a row back to exactly its
+      author's last written Quantity (author = first succeeded create);
+      the only text rewrite is `withSigned` (every `Signed:` out, one
+      `Signed: <author>` in for `Sign: now` or the author's request), on
+      rows whose text isn't already the service's (read exactly as the
+      service last wrote it), never past djibb's text cap. Both
+      compare-and-set; a restore is skipped if the newest log page shows its
+      author wrote since. At most 20 rows per Claims a run (restores and
+      signings before strips), run apart from the role
+      steps (`repair.js`), so a failed repair never fails a reconcile.
 
 And from ADR 0006 and the 2026-12-05 design review:
 

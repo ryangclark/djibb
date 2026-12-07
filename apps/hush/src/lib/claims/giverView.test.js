@@ -1,6 +1,6 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
-import { claimLine, claimStatus, giverView } from './giverView.js';
+import { claimLine, claimStatus, giverView, namedLine } from './giverView.js';
 import { emptyClaimRecord } from '$lib/records/claimRecord.js';
 import { emptyItemFields } from '$lib/records/itemFields.js';
 
@@ -174,7 +174,45 @@ describe('giverView', () => {
 		expect(claimLine(s)).toBe('');
 	});
 
-	it('the viewer’s own claim read at 0 is still theirs and still claimed: a checker can zero anyone’s count until S7 repairs it', () => {
+	it('names other givers’ claims only where the service vouched for the name (S7)', () => {
+		const forged = claim('c4', 'i/a');
+		forged.record.signed = 'a/may';
+		const [s] = giverView(
+			[item('i/a', { count: null })],
+			[
+				claim('c1', 'i/a'),
+				claim('c2', 'i/a'),
+				claim('c3', 'i/a'),
+				claim('c5', 'i/a', { count: 0 }),
+				forged
+			],
+			{ ...exchange, named: { c1: 'Aunt May', c3: 'Me', c5: 'Cousin Joe' } },
+			NOW,
+			new Set(['c3'])
+		);
+		// Not the viewer's own, not a retracted one, never a forged line.
+		expect(s.signedBy).toEqual(['Aunt May']);
+		expect(namedLine(s)).toBe('Claimed by Aunt May');
+	});
+
+	it('says who claimed, once each, in plain words', () => {
+		const at = (/** @type {Record<string, string>} */ named, n = 3) =>
+			namedLine(
+				giverView(
+					[item('i/a', { count: null })],
+					Array.from({ length: n }, (_, i) => claim(`c${i}`, 'i/a')),
+					{ ...exchange, named },
+					NOW,
+					none
+				)[0]
+			);
+		expect(at({})).toBe('');
+		expect(at({ c0: 'May', c1: 'May' })).toBe('Claimed by May');
+		expect(at({ c0: 'May', c1: 'Joe' })).toBe('Claimed by May and Joe');
+		expect(at({ c0: 'May', c1: 'Joe', c2: 'Bea' })).toBe('Claimed by May, Joe and Bea');
+	});
+
+	it('the viewer’s own claim read at 0 is still theirs and still claimed: S8 has the Unclaim, and the next reconcile restores a count someone else zeroed (S7)', () => {
 		const [s] = giverView(
 			[item('i/a')],
 			[claim('c1', 'i/a', { count: 0, note: 'blue' })],

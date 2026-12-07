@@ -21,9 +21,17 @@
  *   #90). Claims from every Exchange count: Claims(W) is shared by all.
  * - **The viewer's own claim at 0** still reads as theirs and claimed
  *   (`zeroed`). A `checker` can change any row's count (djibb can't tell
- *   rows apart by author), so until S7 repairs it from the audit log, and
- *   S8 gives the viewer their own Unclaim, a 0 on the viewer's own row is
- *   someone else's doing, not theirs.
+ *   rows apart by author). The service restores a count someone else
+ *   changed at the next reconcile (S7), and the screen asks for one when
+ *   it sees a zeroed row; until S8 gives the viewer their own Unclaim, a 0
+ *   on the viewer's own row is someone else's doing, so it is shown as the
+ *   claim it is about to be again. (S8 revisits this: once the viewer can
+ *   retract, a 0 they wrote is theirs, and "mine" can't tell the two.)
+ * - **Named claims** (S7): another giver's live claim shows their name
+ *   only where the service vouched for it (`ExchangeContext.named`, from
+ *   the reconcile's `visible.signed`). A `Signed:` line in the row's own
+ *   text is never read: any checker can write one. With the service down,
+ *   every claim reads as anonymous, erring toward privacy.
  * - **Over-claimed**: claimed counts above a fixed want-count (GH #118).
  *   Nothing is retracted; the givers sort it out.
  * - **Changed since you claimed**: the viewer's own claim saved the item's
@@ -86,6 +94,8 @@
  * @property {boolean} overClaimed
  * @property {boolean} removed
  * @property {MyClaim[]} mine The viewer's own claims on it, oldest first.
+ * @property {string[]} signedBy The names on other givers' live claims,
+ *   once each, oldest first: only those the service vouched for.
  */
 
 /**
@@ -94,6 +104,8 @@
  * @property {Record<string, string | null>} dates Each Exchange the viewer
  *   knows → its occasion date (`YYYY-MM-DD`), or `null` for none (a standing
  *   list). An Exchange not here is unknown: its claims stay claimed.
+ * @property {Record<string, string>} [named] Claim row id → the signer's
+ *   name, for the claims the service vouched as signed in this Exchange.
  */
 
 /**
@@ -211,6 +223,20 @@ export function giverView(
 			0
 		);
 
+	/** Others' live, vouched-for names. @param {ClaimRow[]} claims */
+	const signedBy = (claims) => [
+		...new Set(
+			claims.flatMap((c) => {
+				const name = exchange.named?.[c.id];
+				return name &&
+					!mine.has(c.id) &&
+					claimStatus(c, exchange, now) !== 'retracted'
+					? [name]
+					: [];
+			})
+		)
+	];
+
 	/** @type {ItemState[]} */
 	const out = [];
 	const shown = new Set();
@@ -232,7 +258,8 @@ export function giverView(
 			taken: row.received || (want !== null && claimed + given >= want),
 			overClaimed: want !== null && claimed + given > want,
 			removed: false,
-			mine: myClaims(claims, row)
+			mine: myClaims(claims, row),
+			signedBy: signedBy(claims)
 		});
 	}
 
@@ -253,10 +280,28 @@ export function giverView(
 			taken: false,
 			overClaimed: false,
 			removed: true,
-			mine: own
+			mine: own,
+			signedBy: signedBy(claims)
 		});
 	}
 	return out;
+}
+
+/**
+ * Who else is getting it, by name, or `''`: "Claimed by Aunt May",
+ * "Claimed by May and Joe", "Claimed by May, Joe and Bea". Only names the
+ * service vouched for (`signedBy`); anonymous claims aren't counted here.
+ *
+ * @param {ItemState} s
+ */
+export function namedLine(s) {
+	const names = s.signedBy;
+	if (names.length === 0) return '';
+	const list =
+		names.length === 1
+			? names[0]
+			: `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+	return `Claimed by ${list}`;
 }
 
 /**
