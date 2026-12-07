@@ -9,7 +9,12 @@ SvelteKit refuses to bundle it into client code.
 server/
   service.js          composition root: the only module that reads the secrets
   caller.js           caller identity: Bearer → whoIs → account id, token dropped
-  ids.js              derived ids (ADR 0006): HMAC over kind + source, key version first
+  ids.js              derived ids (ADR 0006): HMAC over kind + source, key version first;
+                      also join-link secrets (never stored)
+  joinCode.js         join codes: format, parse, constant-time check (S4)
+  exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me"
+  respond.js          JSON route shape: body parsing, Refusal → status, no request logging
+  rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
     gateway.js        the DjibbGateway port: types, errors, never-do allowlist, createOwned
     http.js           adapter: real djibb over @djibb/client (Bearer + Origin)
@@ -17,7 +22,8 @@ server/
   reconcile/
     steps.js          the closed Step union
     snapshot.js       loadSnapshot: every read
-    plan.js           plan(snapshot, now): pure
+    plan.js           plan(snapshot, now), planBind/planReissue/planRelease: pure
+    view.js           isOpen, isOrganizer, exchangeView: pure
     visibleTo.js      visibleTo(snapshot, caller): pure
     execute.js        the executor: idempotent steps, role deltas with reread
 ```
@@ -104,6 +110,21 @@ And from ADR 0006 and the 2026-12-05 design review:
       carries an account, a kind and a dedupe key, nothing else.
 - [ ] **Never read the keyring or the token from `$env` outside
       `service.js`.**
+- [ ] **Never store, log or echo a join code** (S4). Enforced by shape:
+      the secret is derived (`ids.joinSecret`) from the roster's `Link:`
+      generation and never written anywhere; codes travel in the URL
+      fragment and request bodies, never a URL path or query; `respond.js`
+      logs only an error's name, code and message, and no refusal carries
+      a code. Only the Organizer and co-organizers get one
+      (`linkForSlot`), and its secret is checked with `sameSecret`
+      (constant time) before anything is read from djibb.
+- [ ] **Every service route checks its rate limit** (`rateLimit.js`):
+      per account, per client address for the join preview, tighter for
+      reissue. The default limiter enforces nothing yet (follow-up).
+- [ ] **Never trust the Exchange List for who is in an Exchange.** Only
+      the roster's lines at their derived ids (`parseRoster`), in a roster
+      the service owns, bind anyone; the Exchange List gives display names
+      and live slots only.
 - [ ] **Never log cookies or whole request headers** in a server route,
       hook or error handler (from S1, #156). The app's `hush_token` cookie
       holds the user's djibb token and is `Path=/`, so the browser sends it

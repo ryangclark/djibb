@@ -29,7 +29,8 @@ describe('ids', () => {
 			i.section('l/one', 'claims'),
 			i.section('l/one', 'suggestions'),
 			i.inboxCopy('i/one'),
-			i.notice('a/x', 'names-drawn', 'l/one')
+			i.notice('a/x', 'names-drawn', 'l/one'),
+			i.rosterSlot('l/one', 'i/one')
 		]);
 		expect(new Set(all.map((id) => id.slice(2))).size).toBe(all.length);
 	});
@@ -57,7 +58,8 @@ describe('ids', () => {
 			[await i.roster('l/x'), 'list'],
 			[await i.section('l/x', 'claims'), 'group'],
 			[await i.inboxCopy('i/c'), 'item'],
-			[await i.notice('a/x', 'reveal', 'k'), 'item']
+			[await i.notice('a/x', 'reveal', 'k'), 'item'],
+			[await i.rosterSlot('l/x', 'i/s'), 'item']
 		]);
 		for (const [id, type] of cases) {
 			const parsed = parseKey(id);
@@ -147,5 +149,39 @@ describe('ids', () => {
 		} finally {
 			spy.mockRestore();
 		}
+	});
+
+	describe('joinSecret', () => {
+		it('is 21 URL-alphabet chars, the key version first', async () => {
+			const s = await ids(ringB).joinSecret('l/x', 'i/s', 1);
+			expect(s).toMatch(SUFFIX_RE);
+			expect(s[0]).toBe('B');
+		});
+
+		it('changes with the Exchange, the slot and the generation', async () => {
+			const i = ids(ringA);
+			const all = await Promise.all([
+				i.joinSecret('l/x', 'i/s', 1),
+				i.joinSecret('l/x', 'i/s', 2),
+				i.joinSecret('l/x', 'i/t', 1),
+				i.joinSecret('l/y', 'i/s', 1)
+			]);
+			expect(new Set(all).size).toBe(all.length);
+		});
+
+		it('never equals a derived id suffix for the same source', async () => {
+			const i = ids(ringA);
+			expect(await i.joinSecret('l/x', 'i/s', 1)).not.toBe(
+				(await i.rosterSlot('l/x', 'i/s')).slice(2)
+			);
+		});
+
+		it('can be made under an older key version, and not under an unknown one', async () => {
+			const i = ids(ringB);
+			expect(await i.joinSecret('l/x', 'i/s', 1, 'A')).toBe(
+				await ids(ringA).joinSecret('l/x', 'i/s', 1)
+			);
+			await expect(i.joinSecret('l/x', 'i/s', 1, 'Z')).rejects.toThrow();
+		});
 	});
 });

@@ -50,7 +50,8 @@ const KINDS = /** @type {const} */ ({
 	roster: IdTypes.list,
 	section: IdTypes.group,
 	inboxCopy: IdTypes.item,
-	notice: IdTypes.item
+	notice: IdTypes.item,
+	rosterSlot: IdTypes.item
 });
 
 /** @typedef {keyof typeof KINDS} IdKind */
@@ -145,18 +146,27 @@ export function ids(keyring) {
 	}
 
 	/**
+	 * The version character plus 20 characters of HMAC over `input`.
+	 *
+	 * @param {string} input
+	 * @param {string} version
+	 */
+	async function mac(input, version) {
+		const bytes = await crypto.subtle.sign(
+			'HMAC',
+			await cryptoKey(version),
+			encoder.encode(input)
+		);
+		return version + base64url(new Uint8Array(bytes, 0, HMAC_BYTES));
+	}
+
+	/**
 	 * @param {IdKind} kind
 	 * @param {string} source
 	 * @param {string} version
 	 */
 	async function derive(kind, source, version) {
-		const mac = await crypto.subtle.sign(
-			'HMAC',
-			await cryptoKey(version),
-			encoder.encode(`${kind}:${source}`)
-		);
-		const suffix = base64url(new Uint8Array(mac, 0, HMAC_BYTES));
-		return `${KINDS[kind]}/${version}${suffix}`;
+		return `${KINDS[kind]}/${await mac(`${kind}:${source}`, version)}`;
 	}
 
 	/** Versions, current first, then the rest in a stable order. */
@@ -184,7 +194,11 @@ export function ids(keyring) {
 			/** @type {string} */ accountId,
 			/** @type {string} */ kind,
 			/** @type {string} */ dedupeKey
-		) => `${accountId}:${kind}:${dedupeKey}`
+		) => `${accountId}:${kind}:${dedupeKey}`,
+		rosterSlot: (
+			/** @type {string} */ exchangeListId,
+			/** @type {string} */ slotId
+		) => `${exchangeListId}:${slotId}`
 	};
 
 	return {
@@ -223,6 +237,41 @@ export function ids(keyring) {
 				sources.notice(accountId, kind, dedupeKey),
 				keyring.current
 			),
+
+		/**
+		 * A participant slot's item in its Exchange's roster (GH #112), so a
+		 * repeated first write converges instead of adding a second line.
+		 *
+		 * @param {string} exchangeListId
+		 * @param {string} slotId The slot's item id on the Exchange List.
+		 */
+		rosterSlot: (exchangeListId, slotId) =>
+			derive(
+				'rosterSlot',
+				sources.rosterSlot(exchangeListId, slotId),
+				keyring.current
+			),
+
+		/**
+		 * The secret part of a slot's join link (`joinCode.js`): not an id,
+		 * and never stored. Derived from the Exchange, the slot and the
+		 * link's generation in the roster, so "copy again" recomputes it and
+		 * reissuing (a new generation) kills the old one. 21 URL-alphabet
+		 * characters, the key version first, like a derived id's suffix; the
+		 * `join:` input prefix keeps it apart from every id kind.
+		 *
+		 * @param {string} exchangeListId
+		 * @param {string} slotId
+		 * @param {number} generation
+		 * @param {string} [version] Defaults to the current key; a link made
+		 *   under an older key is checked under that key.
+		 */
+		joinSecret: (
+			exchangeListId,
+			slotId,
+			generation,
+			version = keyring.current
+		) => mac(`join:${exchangeListId}:${slotId}:${generation}`, version),
 
 		/**
 		 * The same derived id under every key version, current first. Use it

@@ -544,6 +544,27 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 		 */
 		plant(accountId, id, name = 'Planted') {
 			return gateway(accountId).apply(id, [initListMutation(id, { name })]);
+		},
+		/**
+		 * Set one member's role directly, as a human's own client would with
+		 * `changeMemberRole` (e.g. the Organizer making the service `admin`
+		 * on their Exchange List), which the service's gateway refuses to
+		 * send.
+		 *
+		 * @param {string} id
+		 * @param {string} accountId
+		 * @param {import('./gateway.js').AuthorizationRole | null} role `null` removes them.
+		 */
+		setRole(id, accountId, role) {
+			const e = entities.get(id);
+			if (!e) throw new Error(`no entity ${id}`);
+			const { [accountId]: _was, ...rest } = e.rules.authorized_accounts;
+			e.rules = {
+				...e.rules,
+				authorized_accounts: role
+					? { ...rest, [accountId]: { role: /** @type {any} */ (role) } }
+					: rest
+			};
 		}
 	};
 }
