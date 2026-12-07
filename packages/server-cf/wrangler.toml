@@ -51,6 +51,18 @@ name = "RL_AUTH_IP"         # auth endpoints (OAuth callback, session detach, co
 namespace_id = "1003"
 simple = { limit = 20, period = 60 }
 
+# Every anonymous websocket handshake, per IP (GH #211). Browsers can't send
+# a Bearer on a socket, so off-domain clients (Hush) open every socket
+# anonymously. A socket to an entity that already exists mints no DO, so
+# this is its only charge; a socket to a NOT-yet-existing entity pays this
+# AND the brutal RL_ANON_WRITE (src/list/fetch.ts). 600/min covers ~25
+# devices behind one NAT/CGNAT egress reconnecting at once (arithmetic in
+# apps/hush/src/lib/reconnect.js).
+[[ratelimits]]
+name = "RL_ANON_SOCKET"     # every anonymous websocket handshake, per IP
+namespace_id = "1004"
+simple = { limit = 600, period = 60 }
+
 # Durable Object migrations.
 # Docs: https://developers.cloudflare.com/workers/learning/using-durable-objects#configure-durable-object-classes-with-migrations
 [[migrations]]

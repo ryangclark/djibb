@@ -272,6 +272,20 @@ export function asLocalList(stub: unknown): DjibbList {
     return stub as DjibbList;
 }
 
+/**
+ * Most open (hibernated) websockets one entity's DO accepts (GH #211
+ * review). The per-IP `RL_ANON_SOCKET` bucket bounds handshake RATE, not
+ * how many sockets pile up on one DO; every poke fans out to all of them,
+ * so without a ceiling one IP could stack sockets on a hot DO (the homepage
+ * Contributed List) and crowd out real clients. Past the cap a handshake
+ * gets 503 + Retry-After and the client's backoff takes over.
+ *
+ * 1000 sits far under Cloudflare's per-DO hibernatable-socket limit
+ * (32,768), keeps a poke's fan-out to ~1000 sends, and is ~8x a large real
+ * Exchange: 30 people × 2 devices × 2 tabs on a shared Claims list ≈ 120.
+ */
+export const MAX_OPEN_SOCKETS_PER_ENTITY = 1000;
+
 export class DjibbList extends DurableObject {
     id: DurableObjectId;
     sql: SqlStorage;
@@ -1946,6 +1960,16 @@ export class DjibbList extends DurableObject {
                 'Expected request header `Sec-WebSocket-Key`.',
                 { status: 400 }
             );
+        }
+
+        // Per-entity open-socket ceiling; see MAX_OPEN_SOCKETS_PER_ENTITY.
+        // Refuse the newcomer rather than evict an existing socket, so a
+        // flood can't cycle live clients off the DO.
+        if (this.ctx.getWebSockets().length >= MAX_OPEN_SOCKETS_PER_ENTITY) {
+            return new Response('Too many open sockets for this entity.', {
+                status: 503,
+                headers: { 'Retry-After': '60' },
+            });
         }
 
         // The Websocket standard requires that the WebSocket server

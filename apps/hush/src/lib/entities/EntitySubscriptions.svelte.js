@@ -3,6 +3,7 @@ import { getContext, setContext } from 'svelte';
 import { decodeWSMessage } from '@djibb/protocol/websocket/constants';
 import { initList } from '$lib/replicache/index.svelte.js';
 import { initialize as initWebsocket } from '$lib/websocket.js';
+import { keepSocketFresh } from '$lib/reconnect.js';
 
 /**
  * The one door from Hush's components to djibb entity sync. Components ask
@@ -35,6 +36,7 @@ import { initialize as initWebsocket } from '$lib/websocket.js';
  * @typedef {object} Entry
  * @property {ReturnType<typeof initList>} list
  * @property {import('partysocket').WebSocket} socket
+ * @property {() => void} stopFresh Removes `keepSocketFresh`'s listeners.
  * @property {number} refs
  */
 
@@ -72,7 +74,10 @@ export function createEntitySubscriptions({ accountId }) {
 					});
 				}
 			});
-			entry = { list, socket, refs: 0 };
+			// Pull on reopen (pokes are lost while down) and reconnect at once
+			// on focus / back online (GH #211).
+			const stopFresh = keepSocketFresh({ socket, pull: () => list.client.pull() });
+			entry = { list, socket, stopFresh, refs: 0 };
 			entries.set(entityId, entry);
 		}
 		entry.refs += 1;
@@ -99,6 +104,7 @@ export function createEntitySubscriptions({ accountId }) {
 		const entry = entries.get(entityId);
 		if (!entry) return;
 		entries.delete(entityId);
+		entry.stopFresh();
 		entry.socket.close(1000);
 		entry.list.syncStatus.close();
 		await entry.list.client.close();

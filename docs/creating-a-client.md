@@ -204,6 +204,17 @@ end-to-end; item 4 (the first real off-domain consumer) will stress it.
   djibb-com's `src/lib/websocket.js` (30 lines, partysocket) is the
   only implementation. Second consumer ⇒ extract it, including the
   `entityPath` routing it duplicates.
+- [ ] **Back off on refused handshakes.** A browser can't send a Bearer on
+  a websocket handshake, so off-domain sockets are anonymous and djibb
+  rate-limits them per client IP (`RL_ANON_SOCKET` for existing entities,
+  the strict `RL_ANON_WRITE` for one that doesn't exist yet; see
+  `packages/server-cf/src/auth/README.md`). A 429 looks like any failed
+  handshake to the browser, as does the 503 an entity answers when it
+  already holds its maximum of open sockets. Don't retry flat. Pokes sent
+  while the socket is down are lost, so pull on every reopen, and reconnect
+  at once when the tab becomes visible or the network comes back. Hush's
+  `src/lib/reconnect.js` (1s doubling to a 60s cap, × 0.5–1.5 jitter) is
+  the reference (#211).
 - [ ] **Writing without a Replicache instance?** Use
   `pushMutation`/`pullEntity` from `@djibb/client/oneshot`. The DO's mutator
   pipeline is the only write door (ADR 0003), so a one-shot writer speaks the
