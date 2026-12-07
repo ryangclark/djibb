@@ -12,6 +12,11 @@
 
 import { GatewayError, ownerOf } from '../djibb/gateway.js';
 import { parseRosterSlot } from '$lib/records/rosterSlot.js';
+import { parseClaimRecord } from '$lib/records/claimRecord.js';
+import {
+	isExchangeDescription,
+	parseExchangeSettings
+} from '$lib/records/exchangeSettings.js';
 
 /** @typedef {import('../djibb/gateway.js').EntitySnapshot} EntitySnapshot */
 /** @typedef {import('../djibb/gateway.js').AuditEntry} AuditEntry */
@@ -155,10 +160,104 @@ export function roleLogOf(audit) {
  *   the planner then plans nothing on it and writes off no debt it might
  *   owe there. The audit logs are read only on a full reconcile.
  * @property {Record<string, DerivedEntity>} inboxes Keyed by account id.
+ * @property {Record<string, OtherExchange | null>} [otherExchanges] The
+ *   other Exchanges claims in these Claims entities were made in (S8, GH
+ *   #136), keyed by Exchange id: only their occasion date and time zone, so
+ *   `visibleTo` can say which rows are given. `null`: the service can't
+ *   read it, or it isn't an Exchange. Read on a full reconcile only.
  */
+
+/**
+ * What the service keeps of another Exchange: when its occasion is. Never
+ * its name, its people or anything else on it.
+ *
+ * @typedef {object} OtherExchange
+ * @property {string | null} date `YYYY-MM-DD`, or `null` for none.
+ * @property {string | null} timeZone Its Organizer's `Time zone:`, if set.
+ */
+
+/**
+ * At most this many other Exchanges are read per Claims(W) per run. Any
+ * giver can write any `Exchange:` line on their own row, so the reads are
+ * bounded (see `otherExchangeIds` for which win).
+ */
+export const OTHER_EXCHANGES_PER_CLAIMS = 8;
 
 /** @param {string} a @param {string} b */
 const byId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** @param {unknown} err */
+function unreadable(err) {
+	if (
+		err instanceof GatewayError &&
+		(err.code === 'forbidden' || err.code === 'notFound')
+	)
+		return null;
+	throw err;
+}
+
+/**
+ * The other Exchanges worth reading for an audited Claims(W): the ones its
+ * **live** rows (count above 0) say they were made in, at most
+ * `OTHER_EXCHANGES_PER_CLAIMS` per Claims. Pure.
+ *
+ * Only live rows count: a retracted row can't make an item look taken, so
+ * it needs no date, and old or forged ids on retracted rows use up nothing.
+ * The slots are shared out **per author, round-robin**, each author's most
+ * recent Exchanges first (by when the log created their row): a giver
+ * flooding their own rows with made-up `Exchange:` lines gets one slot a
+ * round like everyone else, so they can't crowd out another giver's real
+ * Exchange, and a list kept for years keeps reading its newest Exchanges.
+ * Authors take turns in order of their most recent live row. A row the
+ * log can't attribute is left out (it is never repaired or named either).
+ *
+ * @param {Record<string, ClaimsEntity>} claims
+ * @param {string} exchangeId This reconcile's own Exchange: never "other".
+ * @returns {string[]} Sorted, distinct.
+ */
+export function otherExchangeIds(claims, exchangeId) {
+	const out = new Set();
+	for (const c of Object.values(claims)) {
+		if (!c.audited || !c.entity) continue;
+		/** Row id → its first create's author and position in the log. */
+		/** @type {Map<string, { author: string, seq: number }>} */
+		const created = new Map();
+		for (const e of c.audit) {
+			if (e.status !== 'succeeded' || e.name !== 'createListItem') continue;
+			const id = /** @type {any} */ (e.args)?.item?.id;
+			if (typeof id !== 'string' || created.has(id)) continue;
+			if (e.accountId) created.set(id, { author: e.accountId, seq: e.seq });
+		}
+		/** Author → their live rows' Exchanges, newest row first. */
+		/** @type {Map<string, { ex: string, seq: number }[]>} */
+		const byAuthor = new Map();
+		for (const item of c.entity.items) {
+			const made = created.get(item.id);
+			if (!made || !(Number(item.value?.value) > 0)) continue;
+			const ex = parseClaimRecord(item.description).exchangeId;
+			if (!ex || ex === exchangeId) continue;
+			const list = byAuthor.get(made.author) ?? [];
+			list.push({ ex, seq: made.seq });
+			byAuthor.set(made.author, list);
+		}
+		const queues = [...byAuthor.values()]
+			.map((rows) => rows.sort((a, b) => b.seq - a.seq))
+			.sort((a, b) => b[0].seq - a[0].seq);
+		/** @type {Set<string>} */
+		const picked = new Set();
+		while (picked.size < OTHER_EXCHANGES_PER_CLAIMS && queues.some((q) => q.length)) {
+			for (const q of queues) {
+				if (picked.size >= OTHER_EXCHANGES_PER_CLAIMS) break;
+				// This author's newest Exchange not picked yet.
+				while (q.length && picked.has(q[0].ex)) q.shift();
+				const next = q.shift();
+				if (next) picked.add(next.ex);
+			}
+		}
+		for (const ex of picked) out.add(ex);
+	}
+	return [...out].sort(byId);
+}
 
 /**
  * The roster's trusted lines. Only an item at its slot's derived id (under
@@ -365,15 +464,6 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 				.flatMap((r) => [r.lensId ?? r.wishlistId, ...r.unshared])
 				.filter((id) => typeof id === 'string')
 		);
-		/** @param {unknown} err */
-		const unreadable = (err) => {
-			if (
-				err instanceof GatewayError &&
-				(err.code === 'forbidden' || err.code === 'notFound')
-			)
-				return null;
-			throw err;
-		};
 		for (const id of [...lists].sort(byId)) {
 			// A list the service can't read (not yet made admin, deleted, a
 			// 403) plans nothing; it never stops the rest of the reconcile.
@@ -419,6 +509,35 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 		}
 	}
 
+	// The other Exchanges these claims were made in (S8): only their date
+	// and zone, so last year's gifts read as given here.
+	/** @type {Record<string, OtherExchange | null>} */
+	const otherExchanges = {};
+	if (opts.hidden !== false) {
+		for (const id of otherExchangeIds(claims, exchangeId)) {
+			// Optional reads: any failure (transport, 5xx, a rate limit)
+			// leaves that Exchange unknown, so its claims stay claimed, and
+			// never stops the reconcile.
+			/** @type {EntitySnapshot | null} */
+			let entity = null;
+			try {
+				entity = await gateway.readEntity(id);
+			} catch (err) {
+				const e = /** @type {any} */ (err);
+				console.warn('hush: another Exchange unreadable; its claims stay claimed', {
+					exchangeId,
+					error: String(e?.code ?? e?.name ?? 'error')
+				});
+			}
+			if (!entity || !isExchangeDescription(entity.description)) {
+				otherExchanges[id] = null;
+				continue;
+			}
+			const { date, timeZone } = parseExchangeSettings(entity.description);
+			otherExchanges[id] = { date, timeZone };
+		}
+	}
+
 	/** @type {Record<string, DerivedEntity>} */
 	const inboxes = {};
 	if (opts.hidden !== false) {
@@ -443,6 +562,7 @@ export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 		bindings,
 		sharedLists,
 		claims,
-		inboxes
+		inboxes,
+		otherExchanges
 	};
 }

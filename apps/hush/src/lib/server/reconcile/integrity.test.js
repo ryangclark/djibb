@@ -9,6 +9,7 @@ import {
 	claimLedger,
 	integritySteps,
 	minesOf,
+	myCountsOf,
 	planRepairs,
 	signerOf
 } from './integrity.js';
@@ -487,6 +488,59 @@ describe('who a row is signed by, and whose rows are whose', () => {
 		expect(minesOf(ledger, B)).toEqual([ROW_B]);
 		expect(minesOf(ledger, C)).toEqual([ROW_C]);
 		expect(minesOf(ledger, 'a/someone')).toEqual([]);
+	});
+
+	it('myCountsOf: each of the caller’s rows at the count they last wrote, never anyone else’s write (S8)', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText, 2)),
+				entry(C, 'createListItem', create(ROW_C, cText)),
+				// C zeroes B's row: not B's count.
+				entry(C, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) }),
+				// C retracts their own: C's count is 0.
+				entry(C, 'setItemQuantity', { itemId: ROW_C, quantity: q(0) }),
+				// A skipped write of B's changed nothing.
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(5) }, 'skipped')
+			],
+			SERVICE
+		);
+		expect(myCountsOf(ledger, B)).toEqual({ [ROW_B]: 2 });
+		expect(myCountsOf(ledger, C)).toEqual({ [ROW_C]: 0 });
+		expect(myCountsOf(ledger, 'a/someone')).toEqual({});
+	});
+
+	it('myCountsOf: an author’s retraction to 0, then a re-claim, reads as the latest', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText)),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) })
+			],
+			SERVICE
+		);
+		expect(myCountsOf(ledger, B)).toEqual({ [ROW_B]: 0 });
+		const raised = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText)),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(0) }),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(1) })
+			],
+			SERVICE
+		);
+		expect(myCountsOf(raised, B)).toEqual({ [ROW_B]: 1 });
+	});
+
+	it('myCountsOf: reads a count as the client does, whole and never below 0', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText)),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(2.7) }),
+				entry(C, 'createListItem', create(ROW_C, cText)),
+				entry(C, 'setItemQuantity', { itemId: ROW_C, quantity: q(-3) })
+			],
+			SERVICE
+		);
+		expect(myCountsOf(ledger, B)).toEqual({ [ROW_B]: 2 });
+		expect(myCountsOf(ledger, C)).toEqual({ [ROW_C]: 0 });
 	});
 });
 

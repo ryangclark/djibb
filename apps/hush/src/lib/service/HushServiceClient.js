@@ -54,6 +54,13 @@
  * @property {Record<string, { claimsId: string, wishlistId: string }>} claims
  * @property {Record<string, string[]>} [mine] Claims id → the rows the
  *   caller wrote there, from its audit log (S7): told only to the author.
+ * @property {Record<string, Record<string, number>>} [myCounts] Claims id →
+ *   each of the caller's rows → the count they last wrote to it (S8): a 0
+ *   there is their own Unclaim; a row reading other than this was changed
+ *   by someone else, and the next reconcile restores it.
+ * @property {Record<string, string[]>} [given] Claims id → the rows made in
+ *   another Exchange whose occasion is over (S8): given, so last year's
+ *   gift doesn't make the item look taken. Row ids only.
  * @property {Record<string, string[]>} [known] Claims id → every row the
  *   log knows of: `mine` speaks for these; a device's own claim not among
  *   them hasn't reached djibb yet.

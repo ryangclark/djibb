@@ -1,13 +1,28 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
-import { claimLine, claimStatus, giverView, namedLine } from './giverView.js';
-import { emptyClaimRecord } from '$lib/records/claimRecord.js';
+import {
+	claimLine,
+	claimStatus,
+	giverView,
+	localDate,
+	namedLine,
+	raiseTarget
+} from './giverView.js';
+import {
+	emptyClaimRecord,
+	formatClaimRecord,
+	parseClaimRecord
+} from '$lib/records/claimRecord.js';
 import { emptyItemFields } from '$lib/records/itemFields.js';
 
 const EX = 'l/ThisExchangeAAAAAAAAA';
 const OTHER = 'l/OtherExchangeAAAAAAAA';
 const NOW = new Date('2027-03-01T12:00:00Z');
-const exchange = { id: EX, dates: { [EX]: '2027-03-14', [OTHER]: '2026-12-25' } };
+const exchange = {
+	id: EX,
+	dates: { [EX]: '2027-03-14', [OTHER]: '2026-12-25' },
+	timeZone: 'UTC'
+};
 
 /**
  * @param {string} id
@@ -104,9 +119,39 @@ describe('giverView', () => {
 		);
 		expect(s.taken).toBe(true);
 		expect(s.mine).toEqual([
-			{ id: 'c1', count: 1, status: 'claimed', note: 'blue', changed: null, zeroed: false }
+			{
+				id: 'c1',
+				count: 1,
+				status: 'claimed',
+				note: 'blue',
+				exchangeId: EX,
+				snapshot: { name: 'i/a', link: '', price: '' },
+				changed: null,
+				tampered: false
+			}
 		]);
 		expect(claimLine(s)).toBe('You’re getting this');
+	});
+
+	it('says so when someone else is getting it too (GH #208)', () => {
+		const want3 = item('i/a', { count: 3 });
+		const line = (/** @type {import('./giverView.js').ClaimRow[]} */ rows) =>
+			claimLine(giverView([want3], rows, exchange, NOW, new Set(['c1']))[0]);
+		expect(line([claim('c1', 'i/a'), claim('c2', 'i/a')])).toBe('You and 1 other');
+		expect(line([claim('c1', 'i/a'), claim('c2', 'i/a'), claim('c3', 'i/a', { count: 0 })])).toBe(
+			'You and 1 other'
+		);
+		expect(
+			claimLine(
+				giverView(
+					[item('i/a', { count: null })],
+					[claim('c1', 'i/a', { count: 2 }), claim('c2', 'i/a'), claim('c3', 'i/a')],
+					exchange,
+					NOW,
+					new Set(['c1'])
+				)[0]
+			)
+		).toBe('You (2) and 2 others');
 	});
 
 	it('a fixed count above 1 reads "1 of 2" until covered, then Taken', () => {
@@ -139,6 +184,16 @@ describe('giverView', () => {
 		expect(s).toMatchObject({ claimed: 2, taken: true, overClaimed: true });
 		expect(s.mine.map((m) => m.status)).toEqual(['claimed']);
 		expect(claimLine(s)).toBe('More claimed than wanted (2 of 1)');
+		// Everyone else just reads Taken.
+		const [other] = giverView(
+			[item('i/a')],
+			[claim('c1', 'i/a'), claim('c2', 'i/a')],
+			exchange,
+			NOW,
+			new Set(['c9'])
+		);
+		expect(other.overClaimed).toBe(true);
+		expect(claimLine(other)).toBe('Taken');
 	});
 
 	it('the owner’s received mark makes it Taken, with no claims at all', () => {
@@ -212,36 +267,141 @@ describe('giverView', () => {
 		expect(at({ c0: 'May', c1: 'Joe', c2: 'Bea' })).toBe('Claimed by May, Joe and Bea');
 	});
 
-	it('the viewer’s own claim read at 0 is still theirs and still claimed: S8 has the Unclaim, and the next reconcile restores a count someone else zeroed (S7)', () => {
-		const [s] = giverView(
-			[item('i/a')],
-			[claim('c1', 'i/a', { count: 0, note: 'blue' })],
-			exchange,
-			NOW,
-			new Set(['c1'])
-		);
-		expect(s).toMatchObject({ claimed: 1, taken: true });
-		expect(s.mine).toEqual([
-			{ id: 'c1', count: 1, status: 'claimed', note: 'blue', changed: null, zeroed: true }
-		]);
-		expect(claimLine(s)).toBe('You’re getting this');
+	describe('the viewer’s own rows read at the count they wrote (S8)', () => {
+		it('a 0 someone else wrote: still theirs, at their count, and flagged for a reconcile to restore', () => {
+			const [s] = giverView(
+				[item('i/a', { count: 3 })],
+				[claim('c1', 'i/a', { count: 0, note: 'blue' })],
+				exchange,
+				NOW,
+				new Map([['c1', 2]])
+			);
+			expect(s).toMatchObject({ claimed: 2, taken: false, myRetracted: [] });
+			expect(s.mine).toEqual([
+				expect.objectContaining({ id: 'c1', count: 2, status: 'claimed', tampered: true })
+			]);
+			expect(claimLine(s)).toBe('You’re getting 2');
+		});
+
+		it('an inflated row reads at the viewer’s count too', () => {
+			const [s] = giverView(
+				[item('i/a', { count: 3 })],
+				[claim('c1', 'i/a', { count: 9 })],
+				exchange,
+				NOW,
+				new Map([['c1', 1]])
+			);
+			expect(s).toMatchObject({ claimed: 1, overClaimed: false });
+			expect(s.mine[0]).toMatchObject({ count: 1, tampered: true });
+		});
+
+		it('a 0 the viewer wrote is their Unclaim: retracted, hidden, and kept only to raise again', () => {
+			const [s] = giverView(
+				[item('i/a')],
+				[claim('c1', 'i/a', { count: 0 })],
+				exchange,
+				NOW,
+				new Map([['c1', 0]])
+			);
+			expect(s).toMatchObject({ claimed: 0, taken: false, mine: [] });
+			expect(s.myRetracted).toEqual([
+				expect.objectContaining({ id: 'c1', count: 0, status: 'retracted', tampered: false })
+			]);
+			expect(claimLine(s)).toBe('');
+		});
+
+		it('the viewer’s Unclaim not yet seen by the service: their own write stands (the screen hands it in)', () => {
+			// The row reads 1 (the push hasn't landed); the viewer wrote 0.
+			const [s] = giverView(
+				[item('i/a')],
+				[claim('c1', 'i/a', { count: 1 })],
+				exchange,
+				NOW,
+				new Map([['c1', 0]])
+			);
+			expect(s).toMatchObject({ claimed: 0, taken: false, mine: [] });
+		});
+
+		it('with no count known (the service down), the row reads as it is', () => {
+			const [s] = giverView(
+				[item('i/a')],
+				[claim('c1', 'i/a', { count: 0 })],
+				exchange,
+				NOW,
+				new Map([['c1', null]])
+			);
+			expect(s).toMatchObject({ taken: false, mine: [] });
+			expect(s.myRetracted).toHaveLength(1);
+		});
 	});
 
-	it('a given claim from the viewer’s own Exchange still counts toward Taken after its date', () => {
-		const after = new Date('2027-03-20T12:00:00Z');
-		const [s] = giverView([item('i/a')], [claim('c1', 'i/a')], exchange, after, none);
-		expect(s).toMatchObject({ claimed: 0, given: 1, taken: true });
-		expect(claimLine(s)).toBe('Taken');
-		const [two] = giverView(
-			[item('i/a', { count: 2 })],
-			[claim('c1', 'i/a')],
-			exchange,
-			after,
-			new Set(['c1'])
-		);
-		expect(two).toMatchObject({ given: 1, taken: false });
-		expect(two.mine[0].status).toBe('given');
-		expect(claimLine(two)).toBe('1 of 2 claimed');
+	describe('given: once the occasion is over where the viewer is (S8)', () => {
+		it('the viewer’s claim reads given and the item no longer looks taken (GH #112)', () => {
+			const after = new Date('2027-03-20T12:00:00Z');
+			const [s] = giverView([item('i/a')], [claim('c1', 'i/a')], exchange, after, new Set(['c1']));
+			expect(s).toMatchObject({ claimed: 0, given: 1, taken: false });
+			expect(s.mine[0].status).toBe('given');
+			expect(claimLine(s)).toBe('You gave this');
+			// Someone else's given claim says nothing at all.
+			const [other] = giverView([item('i/a')], [claim('c1', 'i/a')], exchange, after, none);
+			expect(other.taken).toBe(false);
+			expect(claimLine(other)).toBe('');
+		});
+
+		it('the occasion is a calendar date: given once it is over in the viewer’s own zone', () => {
+			const c = claim('c', 'i');
+			// 03:00 UTC on the 15th: still the 14th in Los Angeles, the 15th in UTC.
+			const early = new Date('2027-03-15T03:00:00Z');
+			expect(claimStatus(c, { ...exchange, timeZone: 'America/Los_Angeles' }, early)).toBe(
+				'claimed'
+			);
+			expect(claimStatus(c, { ...exchange, timeZone: 'UTC' }, early)).toBe('given');
+			// 12:00 UTC on the 14th: already the 15th in Auckland.
+			const noon = new Date('2027-03-14T12:00:00Z');
+			expect(claimStatus(c, { ...exchange, timeZone: 'Pacific/Auckland' }, noon)).toBe('given');
+			expect(claimStatus(c, { ...exchange, timeZone: 'UTC' }, noon)).toBe('claimed');
+		});
+
+		it('the Exchange’s own time zone wins over the viewer’s, so every giver agrees', () => {
+			const c = claim('c', 'i');
+			const early = new Date('2027-03-15T03:00:00Z');
+			const inLA = { ...exchange, timeZone: 'UTC', timeZones: { [EX]: 'America/Los_Angeles' } };
+			expect(claimStatus(c, inLA, early)).toBe('claimed');
+			const noZone = { ...exchange, timeZone: 'UTC', timeZones: { [EX]: null } };
+			expect(claimStatus(c, noZone, early)).toBe('given');
+		});
+
+		it('a claim from another Exchange is given when the service says so, and no longer counts toward taken', () => {
+			const LAST = 'l/LastYearExchangeAAAAA';
+			const rows = [
+				claim('c1', 'i/a', { exchangeId: LAST }),
+				claim('c2', 'i/a', { exchangeId: LAST })
+			];
+			// Unknown to this screen: claimed, so taken.
+			const [before] = giverView([item('i/a', { count: 2 })], rows, exchange, NOW, new Set(['c2']));
+			expect(before).toMatchObject({ claimed: 2, taken: true, others: 1 });
+			const [after] = giverView(
+				[item('i/a', { count: 2 })],
+				rows,
+				{ ...exchange, given: new Set(['c1', 'c2']) },
+				NOW,
+				new Set(['c2'])
+			);
+			expect(after).toMatchObject({ claimed: 0, taken: false, others: 0, overClaimed: false });
+			expect(after.mine[0].status).toBe('given');
+			expect(claimLine(after)).toBe('You gave this');
+			// A retracted row stays retracted.
+			expect(
+				claimStatus(claim('c3', 'i/a', { count: 0 }), { ...exchange, given: new Set(['c3']) }, NOW)
+			).toBe('retracted');
+		});
+
+		it('localDate: the calendar date in a zone', () => {
+			const t = new Date('2027-01-01T05:00:00Z');
+			expect(localDate(t, 'UTC')).toBe('2027-01-01');
+			expect(localDate(t, 'America/New_York')).toBe('2027-01-01');
+			expect(localDate(t, 'America/Los_Angeles')).toBe('2026-12-31');
+		});
 	});
 
 	it('a given claim from an older Exchange doesn’t make the item taken this year (ADR 0003, GH #112)', () => {
@@ -324,10 +484,50 @@ describe('giverView', () => {
 		]);
 		expect(states[1]).toMatchObject({ row: null, name: 'Lamp', taken: false });
 		expect(states[1].mine[0]).toMatchObject({ id: 'c1', status: 'claimed', changed: null });
+		expect(claimLine(states[1])).toBe('Removed from the list');
 	});
 
 	it('only the viewer’s own claims bring a removed item back: someone else’s show nothing', () => {
 		expect(giverView([], [claim('c1', 'i/gone')], exchange, NOW, none)).toEqual([]);
+	});
+
+	it('a retracted claim on a removed item brings nothing back', () => {
+		expect(
+			giverView([], [claim('c1', 'i/gone', { count: 0 })], exchange, NOW, new Map([['c1', 0]]))
+		).toEqual([]);
+	});
+
+	it('removed after the occasion: the gift was given', () => {
+		const after = new Date('2027-03-20T12:00:00Z');
+		const [s] = giverView([], [claim('c1', 'i/gone')], exchange, after, new Set(['c1']));
+		expect(s).toMatchObject({ removed: true, received: false });
+		expect(claimLine(s)).toBe('You gave this');
+	});
+
+	it('decides standing per claim: a dated claim on the same removed item still reads removed', () => {
+		const STANDING = 'l/StandingListAAAAAAAAA';
+		const ctx = { id: EX, dates: { [EX]: '2027-03-14', [STANDING]: null }, timeZone: 'UTC' };
+		const [s] = giverView(
+			[],
+			[claim('c1', 'i/gone'), claim('c2', 'i/gone', { exchangeId: STANDING })],
+			ctx,
+			NOW,
+			new Set(['c1', 'c2'])
+		);
+		expect(s.mine.map((m) => [m.id, m.status])).toEqual([
+			['c1', 'claimed'],
+			['c2', 'given']
+		]);
+		expect(s.received).toBe(false);
+		expect(claimLine(s)).toBe('Removed from the list');
+	});
+
+	it('on a standing list, removed means received: the claim reads given', () => {
+		const standing = { id: EX, dates: { [EX]: null }, timeZone: 'UTC' };
+		const [s] = giverView([], [claim('c1', 'i/gone')], standing, NOW, new Set(['c1']));
+		expect(s).toMatchObject({ removed: true, received: true });
+		expect(s.mine[0].status).toBe('given');
+		expect(claimLine(s)).toBe('Marked received');
 	});
 
 	it('maps browsed items to their master ids (lenses, S14)', () => {
@@ -362,5 +562,63 @@ describe('giverView', () => {
 			new Set(['c1'])
 		);
 		expect(claimLine(s)).toBe('You’re getting 2');
+	});
+});
+
+describe('raiseTarget: claiming again raises your own row (GH #118)', () => {
+	/** @param {import('./giverView.js').ClaimRow[]} rows @param {Map<string, number | null>} mine */
+	const view = (rows, mine, row = item('i/a', { count: 3 })) =>
+		giverView([row], rows, exchange, NOW, mine)[0];
+
+	it('raises the viewer’s live claim with the same note', () => {
+		const s = view([claim('c1', 'i/a', { note: 'blue' })], new Map([['c1', 1]]));
+		expect(raiseTarget(s, 'blue', EX)).toEqual({ id: 'c1', count: 1 });
+	});
+
+	it('a multi-line note, as it round-trips through the row’s text, still raises the row', () => {
+		const note = 'The blue one\nfrom Target, size M';
+		const record = parseClaimRecord(
+			formatClaimRecord({
+				...emptyClaimRecord(),
+				notes: note,
+				exchangeId: EX,
+				snapshot: { name: 'i/a', link: '', price: '' }
+			})
+		);
+		const row = { id: 'c1', itemId: 'i/a', count: 1, record };
+		const s = view([row], new Map([['c1', 1]]));
+		expect(s.mine[0].note).toBe(note);
+		expect(raiseTarget(s, note, EX)).toEqual({ id: 'c1', count: 1 });
+	});
+
+	it('brings back a claim the viewer retracted, from 0', () => {
+		const s = view([claim('c1', 'i/a', { count: 0 })], new Map([['c1', 0]]));
+		expect(raiseTarget(s, '', EX)).toEqual({ id: 'c1', count: 0 });
+	});
+
+	it('prefers the live claim over a retracted one', () => {
+		const s = view(
+			[claim('c0', 'i/a', { count: 0 }), claim('c1', 'i/a')],
+			new Map([
+				['c0', 0],
+				['c1', 1]
+			])
+		);
+		expect(raiseTarget(s, '', EX)).toEqual({ id: 'c1', count: 1 });
+	});
+
+	it('a new row for a different note, another Exchange’s claim, a changed item, or someone else’s', () => {
+		expect(raiseTarget(view([claim('c1', 'i/a', { note: 'blue' })], new Map([['c1', 1]])), 'red', EX)).toBeNull();
+		expect(
+			raiseTarget(view([claim('c1', 'i/a', { exchangeId: 'l/Elsewhere' })], new Map([['c1', 1]])), '', EX)
+		).toBeNull();
+		expect(
+			raiseTarget(
+				view([claim('c1', 'i/a', { snapshot: { name: 'Old name' } })], new Map([['c1', 1]])),
+				'',
+				EX
+			)
+		).toBeNull();
+		expect(raiseTarget(view([claim('c1', 'i/a')], new Map()), '', EX)).toBeNull();
 	});
 });

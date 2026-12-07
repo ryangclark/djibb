@@ -6,17 +6,23 @@
 	/**
 	 * One item on someone else's list (the giver's view, GH #94): name, then
 	 * price · how many · where its claims stand ("Taken", "1 of 2 claimed",
-	 * "You’re getting this"). Tapping it shows the notes and links. With
-	 * `onclaim`, a Claim button sits at the row's end, in reach of a thumb;
-	 * without it (no Claims to write to, such as your own list) the row is
-	 * read-only.
+	 * "You’re getting this", "You and 1 other", "You gave this"). With
+	 * `onclaim`, a Claim button sits at the row's end, in reach of a thumb,
+	 * even once you've claimed (claiming again raises your own claim, GH
+	 * #208); without it (no Claims to write to, such as your own list) the
+	 * row is read-only.
+	 *
+	 * Your own claim, when the item changed since you claimed it, says what
+	 * it was (GH #118). Tapping the row shows the notes and links, and your
+	 * claim with Unclaim (S8).
 	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState & { row: import('$lib/wishlist/items.js').Row },
-	 *   onclaim?: () => void
+	 *   onclaim?: () => void,
+	 *   onunclaim?: (claim: import('$lib/claims/giverView.js').MyClaim) => void
 	 * }}
 	 */
-	let { item, onclaim } = $props();
+	let { item, onclaim, onunclaim } = $props();
 
 	let open = $state(false);
 
@@ -35,8 +41,21 @@
 			status
 		].filter(Boolean)
 	);
+	/** Your live claims: the ones you can still Unclaim. */
+	const live = $derived(item.mine.filter((m) => m.status === 'claimed'));
+	/** What changed since you claimed, once, from your oldest live claim. */
+	const changed = $derived(live.find((m) => m.changed)?.changed ?? null);
+	const was = $derived(
+		changed
+			? [changed.name && `“${changed.name}”`, changed.price, changed.link && linkLabel(changed.link)]
+					.filter(Boolean)
+					.join(' · ')
+			: ''
+	);
 	const hasMore = $derived(
-		Boolean(row.fields.notes) || row.fields.links.length > 0
+		Boolean(row.fields.notes) ||
+			row.fields.links.length > 0 ||
+			(live.length > 0 && Boolean(onunclaim))
 	);
 
 	/** @param {string} url */
@@ -64,11 +83,16 @@
 			<ListRowText
 				name={row.name}
 				meta={meta.join(' · ')}
-				struck={item.taken}
+				struck={item.taken && live.length === 0}
 				full={open}
 			/>
 			{#if who}
 				<span class="block truncate text-[13.5px] font-medium text-soft">{who}</span>
+			{/if}
+			{#if was}
+				<span class="block text-[13.5px] font-semibold text-warn">
+					Changed since you claimed: was {was}
+				</span>
 			{/if}
 		</button>
 		{#if onclaim}
@@ -100,6 +124,26 @@
 					<span class="truncate text-soft">{url}</span>
 				{/if}
 			{/each}
+			{#if onunclaim}
+				{#each live as m (m.id)}
+					<div class="flex items-center justify-between gap-3 rounded-2xl bg-sun-wash px-3 py-2">
+						<span class="min-w-0 text-sm">
+							<span class="font-bold">Your claim{m.count > 1 ? ` · ${m.count}` : ''}</span>
+							{#if m.note}
+								<span class="block truncate text-soft">“{m.note}”</span>
+							{/if}
+						</span>
+						<Button
+							variant="outline"
+							size="sm"
+							tone="warn"
+							class="flex-none"
+							aria-label="Unclaim {row.name}"
+							onclick={() => onunclaim(m)}>Unclaim</Button
+						>
+					</div>
+				{/each}
+			{/if}
 		</div>
 	{/if}
 </li>

@@ -243,8 +243,10 @@ describe('visibleTo', () => {
 				'l/W2': { claimsId: w2, wishlistId: 'l/W2' }
 			},
 			mine: { [w2]: [] },
+			myCounts: { [w2]: {} },
 			known: { [w2]: [] },
 			signed: { [w2]: {} },
+			given: { [w2]: [] },
 			inbox: await i.inbox('a/grandma')
 		});
 	});
@@ -334,8 +336,10 @@ describe('visibleTo', () => {
 		expect(visibleTo(s, 'a/aunt')).toEqual({
 			claims: {},
 			mine: {},
+			myCounts: {},
 			known: {},
 			signed: {},
+			given: {},
 			inbox: null
 		});
 		expect(Object.keys(visibleTo(s, 'a/grandma').claims)).not.toEqual([]);
@@ -347,8 +351,10 @@ describe('visibleTo', () => {
 		expect(visibleTo(s, 'a/grandma')).toEqual({
 			claims: {},
 			mine: {},
+			myCounts: {},
 			known: {},
 			signed: {},
+			given: {},
 			inbox: null
 		});
 		// W1 was grandma's: only her removed line brought it.
@@ -371,8 +377,10 @@ describe('visibleTo', () => {
 				'l/W2': { claimsId: w2, wishlistId: 'l/W2' }
 			},
 			mine: { [w2]: [] },
+			myCounts: { [w2]: {} },
 			known: { [w2]: [] },
 			signed: { [w2]: {} },
+			given: { [w2]: [] },
 			inbox: null
 		});
 		expect(visibleTo(s, 'a/mom').claims).toEqual({});

@@ -518,7 +518,8 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 		roleOn(s, caller) !== null ||
 		s.bindings.some((b) => b.accountId === caller);
 	if (!member) throw new Refusal('not-member');
-	const steps = plan(s, (ctx.now ?? (() => new Date()))());
+	const now = (ctx.now ?? (() => new Date()))();
+	const steps = plan(s, now);
 	const results = await run(ctx, steps, exchangeId);
 	// S7: Claims repairs, after the role steps and apart from them. The
 	// runner never throws: a repair that fails is logged and left to the
@@ -564,7 +565,7 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 		: s;
 	return {
 		...exchangeView(s, caller),
-		visible: visibleTo(seen, caller, results)
+		visible: visibleTo(seen, caller, results, now)
 	};
 }
 

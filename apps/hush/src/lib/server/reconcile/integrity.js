@@ -200,6 +200,31 @@ export function minesOf(ledger, account) {
 }
 
 /**
+ * Each row `account` wrote, at the count they last wrote to it (S8, GH
+ * #136): the author's count, the very number a restore puts back. Told
+ * only to that account, beside `minesOf`. It is what lets their client
+ * tell a 0 they wrote (an Unclaim: retracted, theirs) from a 0 someone
+ * else wrote (restored at the next reconcile, still their claim). A row
+ * whose count the log can't read is left out.
+ *
+ * @param {Map<string, RowLedger>} ledger
+ * @param {string} account
+ * @returns {Record<string, number>}
+ */
+export function myCountsOf(ledger, account) {
+	/** @type {Record<string, number>} */
+	const out = {};
+	for (const [id, e] of [...ledger].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+		// Read as the client reads a row's count (`claimRows`): whole, never below 0.
+		if (e.author === account && e.authorQuantity) {
+			const v = e.authorQuantity.value;
+			out[id] = Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+		}
+	}
+	return out;
+}
+
+/**
  * The repair steps for one Claims(W): restore counts, strip and write
  * `Signed:` (see the header). Nothing unless its log was read this run.
  *

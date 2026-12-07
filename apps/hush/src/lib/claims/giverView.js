@@ -2,48 +2,65 @@
 /**
  * `giverView`: what a giver sees of each item on someone's list, derived
  * from the list's items and the rows of its Claims entity (Hush ADR 0003,
- * GH #90, #112, #118). Pure: no djibb, no clock, no storage. S6 renders
- * claim, Taken and "1 of 2" from it; S8, S9 and S13 render the rest.
+ * GH #90, #112, #118). Pure: no djibb, no storage; the clock and the time
+ * zone are handed in. S6 rendered claim, Taken and "1 of 2"; S8 renders
+ * the rest (Unclaim, given, changed, over-claimed, removed); S9 and S13
+ * reuse it.
  *
  * Every state is derived, never set by a giver, and the giftee learns
  * nothing from any of it: they never hold Claims(W), so none of this runs
  * for them.
  *
  * - A claim row is **retracted** when its count is 0, **given** once its
- *   Exchange's occasion date has passed, and **claimed** until then. A
- *   claim whose Exchange (or date) the viewer doesn't know stays claimed.
+ *   Exchange's occasion date is over (S8: the date is a calendar date,
+ *   read in the Exchange's own `Time zone:`, or the viewer's when it has
+ *   none; it is over once that calendar has moved past it, so the item
+ *   stays taken through the whole day of the party), and **claimed**
+ *   until then. A claim made in another Exchange is given when the service
+ *   says that Exchange's occasion is over (`ExchangeContext.given`, from the
+ *   reconcile's `visible.given`), so last year's gift doesn't make the item
+ *   look taken this year; one whose Exchange nobody can tell stays claimed.
  * - An item is **taken** when its owner marked it received, or when its
- *   claimed counts, plus the given counts from the viewer's own Exchange,
- *   cover a fixed want-count. So an item doesn't read as wanted again the
- *   day after this Exchange's occasion, while a gift given in an older
- *   Exchange still doesn't make it look taken this year (ADR 0003, GH
- *   #112). An open-ended item is taken only when its owner marks it (GH
- *   #90). Claims from every Exchange count: Claims(W) is shared by all.
- * - **The viewer's own claim at 0** still reads as theirs and claimed
- *   (`zeroed`). A `checker` can change any row's count (djibb can't tell
- *   rows apart by author). The service restores a count someone else
- *   changed at the next reconcile (S7), and the screen asks for one when
- *   it sees a zeroed row; until S8 gives the viewer their own Unclaim, a 0
- *   on the viewer's own row is someone else's doing, so it is shown as the
- *   claim it is about to be again. (S8 revisits this: once the viewer can
- *   retract, a 0 they wrote is theirs, and "mine" can't tell the two.)
+ *   claimed counts cover a fixed want-count. Only claimed rows count
+ *   (GH #112, S8): once the occasion is over a claim is given and the item
+ *   reads as wanted again, so a gift given this year doesn't make it look
+ *   taken next year. An open-ended item is taken only when its owner
+ *   marks it, and reads "Still open · N so far", summed across every
+ *   Exchange (GH #90). Claims from every Exchange count: Claims(W) is
+ *   shared by all.
+ * - **The viewer's own rows** (`mine`) carry the count the viewer last
+ *   wrote to each (S8: the service's `visible.myCounts`, from the audit
+ *   log, and this screen's own writes since). That count is the truth
+ *   for the viewer: a 0 they wrote is their Unclaim (retracted, hidden);
+ *   a row that reads anything else was changed by someone else, shows at
+ *   the viewer's count (`tampered`), and the next reconcile restores it
+ *   for everyone (S7). With no count known (the service down), the row
+ *   reads as it is.
+ * - **Retracted rows are hidden**: from the viewer's `mine` too. They are
+ *   kept apart (`myRetracted`) so claiming again raises the viewer's own
+ *   row rather than adding one (`raiseTarget`, GH #118).
  * - **Named claims** (S7): another giver's live claim shows their name
  *   only where the service vouched for it (`ExchangeContext.named`, from
  *   the reconcile's `visible.signed`). A `Signed:` line in the row's own
  *   text is never read: any checker can write one. With the service down,
  *   every claim reads as anonymous, erring toward privacy.
  * - **Over-claimed**: claimed counts above a fixed want-count (GH #118).
- *   Nothing is retracted; the givers sort it out.
+ *   Nothing is retracted; claimers read "More claimed than wanted", and
+ *   everyone else just reads "Taken".
  * - **Changed since you claimed**: the viewer's own claim saved the item's
  *   name, main link and price; any that no longer match are listed with
  *   their old value (GH #118).
  * - **Removed**: the viewer still has a claimed or given claim on an item
  *   that isn't on the list any more (archived, deleted, or out of the lens
  *   they browse). It is listed after the items, named from its snapshot.
+ *   On a standing list (an Exchange with no date) removal means the owner
+ *   is done with it: the claim reads given and the item **received**
+ *   ("Marked received").
  */
 
 /** @typedef {import('$lib/wishlist/items.js').Row} Row */
 /** @typedef {import('$lib/records/claimRecord.js').ClaimRecord} ClaimRecord */
+/** @typedef {import('$lib/records/claimRecord.js').ClaimSnapshot} ClaimSnapshot */
 
 /**
  * One row of Claims(W)'s Claims section.
@@ -72,12 +89,14 @@
  *
  * @typedef {object} MyClaim
  * @property {string} id
- * @property {number} count
+ * @property {number} count The count the viewer last wrote (see the header).
  * @property {ClaimStatus} status
  * @property {string} note
+ * @property {string | null} exchangeId The Exchange it was made in.
+ * @property {ClaimSnapshot | null} snapshot The item as it was when claimed.
  * @property {Changed | null} changed `null`: nothing changed, or no snapshot to tell.
- * @property {boolean} zeroed The row reads 0, but it's the viewer's own:
- *   counted as 1 and still claimed (see the header).
+ * @property {boolean} tampered The row reads other than the viewer wrote:
+ *   someone else changed it, and a reconcile will put it back.
  */
 
 /**
@@ -88,12 +107,18 @@
  * @property {number | null} want The fixed want-count; `null` is open-ended.
  * @property {number} claimed The sum of claimed counts, across Exchanges.
  * @property {number} given The sum of given counts from the viewer's own
- *   Exchange (its occasion has passed); they still count toward taken.
- * @property {boolean} received The owner marked it received.
+ *   Exchange (its occasion is over). They don't count toward taken.
+ * @property {number} others Other givers' live claims on it (rows, not
+ *   people: an anonymous giver can't be told apart).
+ * @property {boolean} received The owner marked it received (or, on a
+ *   standing list, removed it while the viewer had a claim).
  * @property {boolean} taken
  * @property {boolean} overClaimed
  * @property {boolean} removed
- * @property {MyClaim[]} mine The viewer's own claims on it, oldest first.
+ * @property {MyClaim[]} mine The viewer's own claimed or given claims on
+ *   it, oldest first. Retracted ones are hidden.
+ * @property {MyClaim[]} myRetracted The viewer's own retracted rows on it:
+ *   never shown, only raised again (`raiseTarget`).
  * @property {string[]} signedBy The names on other givers' live claims,
  *   once each, oldest first: only those the service vouched for.
  */
@@ -106,20 +131,40 @@
  *   list). An Exchange not here is unknown: its claims stay claimed.
  * @property {Record<string, string>} [named] Claim row id → the signer's
  *   name, for the claims the service vouched as signed in this Exchange.
+ * @property {Record<string, string | null>} [timeZones] Each Exchange →
+ *   its Organizer's `Time zone:`, or `null` for none set. The occasion
+ *   date is read in that zone, so every giver agrees when it's over.
+ * @property {ReadonlySet<string>} [given] Claim rows the service says were
+ *   made in another Exchange whose occasion is over (`visible.given`, S8):
+ *   given, whatever this screen knows of that Exchange (nothing, usually).
+ * @property {string} [timeZone] The fallback for an Exchange with no zone:
+ *   the viewer's own; the runtime's zone when absent (the browser's, on a
+ *   phone).
  */
 
 /**
- * The calendar date `now` falls on, as `YYYY-MM-DD` (UTC). The Exchange's
- * own time zone ("on the day", GH #125) is S8's refinement.
+ * The calendar date `now` falls on in `timeZone` (the runtime's own zone
+ * when absent), as `YYYY-MM-DD`.
  *
  * @param {Date} now
+ * @param {string} [timeZone]
  */
-function today(now) {
-	return now.toISOString().slice(0, 10);
+export function localDate(now, timeZone) {
+	const parts = new Intl.DateTimeFormat('en-US', {
+		timeZone,
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit'
+	}).formatToParts(now);
+	/** @param {string} type */
+	const part = (type) => parts.find((p) => p.type === type)?.value ?? '';
+	return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
 /**
- * A claim row's status, derived from its count and its Exchange's date.
+ * A claim row's status, derived from its count and its Exchange's date:
+ * given once that date is over in the Exchange's time zone (the viewer's
+ * own when the Organizer set none).
  *
  * @param {ClaimRow} claim
  * @param {ExchangeContext} exchange
@@ -128,9 +173,12 @@ function today(now) {
  */
 export function claimStatus(claim, exchange, now) {
 	if (claim.count <= 0) return 'retracted';
+	if (exchange.given?.has(claim.id)) return 'given';
 	const ex = claim.record.exchangeId;
 	const date = ex ? exchange.dates[ex] : undefined;
-	return date && today(now) > date ? 'given' : 'claimed';
+	if (!ex || !date) return 'claimed';
+	const zone = exchange.timeZones?.[ex] ?? exchange.timeZone;
+	return localDate(now, zone) > date ? 'given' : 'claimed';
 }
 
 /**
@@ -156,7 +204,9 @@ function changedSince(record, row) {
  * @param {ClaimRow[]} claimRows Every row of Claims(W)'s Claims section.
  * @param {ExchangeContext} exchange
  * @param {Date} now
- * @param {ReadonlySet<string>} mine The claim ids the viewer wrote.
+ * @param {ReadonlyMap<string, number | null> | ReadonlySet<string>} mine
+ *   The claim ids the viewer wrote, each with the count they last wrote to
+ *   it (`null`: not known, read the row). A plain set knows no counts.
  * @param {(itemId: string) => string} [resolveMaster] A browsed item's
  *   master Wishlist item id. The identity until lenses (S14).
  * @returns {ItemState[]}
@@ -169,14 +219,21 @@ export function giverView(
 	mine,
 	resolveMaster = (id) => id
 ) {
-	// The viewer's own rows read at 0 count as 1 (see the header).
-	const rows = claimRows.map((c) =>
-		mine.has(c.id) && c.count <= 0 ? { ...c, count: 1, zeroed: true } : c
-	);
-	/** @param {ClaimRow & { zeroed?: boolean }} c */
-	const zeroedOf = (c) => c.zeroed === true;
+	/** @type {ReadonlyMap<string, number | null>} */
+	const own =
+		mine instanceof Map
+			? mine
+			: new Map([...mine.keys()].map((id) => [id, null]));
 
-	/** @type {Map<string, (ClaimRow & { zeroed?: boolean })[]>} */
+	// The viewer's own rows read at the count they wrote (see the header).
+	/** @type {(ClaimRow & { tampered?: boolean })[]} */
+	const rows = claimRows.map((c) => {
+		const wrote = own.get(c.id);
+		if (wrote === null || wrote === undefined || wrote === c.count) return c;
+		return { ...c, count: Math.max(0, Math.floor(wrote)), tampered: true };
+	});
+
+	/** @type {Map<string, (ClaimRow & { tampered?: boolean })[]>} */
 	const byItem = new Map();
 	for (const c of rows) {
 		const list = byItem.get(c.itemId) ?? [];
@@ -184,26 +241,41 @@ export function giverView(
 		byItem.set(c.itemId, list);
 	}
 
+	/** Made in a known Exchange with no date (a standing list). @param {string | null} ex */
+	const standingIn = (ex) => ex !== null && exchange.dates[ex] === null;
+
 	/**
-	 * @param {(ClaimRow & { zeroed?: boolean })[]} claims
-	 * @param {Row | null} row
+	 * Each claim on its own: on a removed item, one made in a standing
+	 * Exchange reads given (the owner is done with it); others as ever.
+	 *
+	 * @param {ClaimRow} c
+	 * @param {boolean} removed The item is gone from the list.
+	 */
+	const statusOf = (c, removed) => {
+		const status = claimStatus(c, exchange, now);
+		return removed && status === 'claimed' && standingIn(c.record.exchangeId)
+			? 'given'
+			: status;
+	};
+
+	/**
+	 * @param {(ClaimRow & { tampered?: boolean })[]} claims
+	 * @param {Row | null} row `null`: the item was removed.
 	 * @returns {MyClaim[]}
 	 */
 	const myClaims = (claims, row) =>
 		claims
-			.filter((c) => mine.has(c.id))
-			.map((c) => {
-				const status = claimStatus(c, exchange, now);
-				return {
-					id: c.id,
-					count: c.count,
-					status,
-					note: c.record.notes,
-					changed:
-						row && status !== 'retracted' ? changedSince(c.record, row) : null,
-					zeroed: zeroedOf(c)
-				};
-			});
+			.filter((c) => own.has(c.id))
+			.map((c) => ({
+				id: c.id,
+				count: c.count,
+				status: statusOf(c, row === null),
+				note: c.record.notes,
+				exchangeId: c.record.exchangeId,
+				snapshot: c.record.snapshot,
+				changed: row ? changedSince(c.record, row) : null,
+				tampered: c.tampered === true
+			}));
 
 	/** @param {ClaimRow[]} claims */
 	const claimedCount = (claims) =>
@@ -222,6 +294,11 @@ export function giverView(
 					: n,
 			0
 		);
+	/** Others' live claim rows. @param {ClaimRow[]} claims */
+	const othersOf = (claims) =>
+		claims.filter(
+			(c) => !own.has(c.id) && claimStatus(c, exchange, now) === 'claimed'
+		).length;
 
 	/** Others' live, vouched-for names. @param {ClaimRow[]} claims */
 	const signedBy = (claims) => [
@@ -229,13 +306,19 @@ export function giverView(
 			claims.flatMap((c) => {
 				const name = exchange.named?.[c.id];
 				return name &&
-					!mine.has(c.id) &&
+					!own.has(c.id) &&
 					claimStatus(c, exchange, now) !== 'retracted'
 					? [name]
 					: [];
 			})
 		)
 	];
+
+	/** @param {MyClaim[]} all */
+	const split = (all) => ({
+		mine: all.filter((m) => m.status !== 'retracted'),
+		myRetracted: all.filter((m) => m.status === 'retracted')
+	});
 
 	/** @type {ItemState[]} */
 	const out = [];
@@ -246,19 +329,19 @@ export function giverView(
 		const claims = byItem.get(id) ?? [];
 		const want = row.want.count;
 		const claimed = claimedCount(claims);
-		const given = givenCount(claims);
 		out.push({
 			id,
 			row,
 			name: row.name,
 			want,
 			claimed,
-			given,
+			given: givenCount(claims),
+			others: othersOf(claims),
 			received: row.received,
-			taken: row.received || (want !== null && claimed + given >= want),
-			overClaimed: want !== null && claimed + given > want,
+			taken: row.received || (want !== null && claimed >= want),
+			overClaimed: want !== null && claimed > want,
 			removed: false,
-			mine: myClaims(claims, row),
+			...split(myClaims(claims, row)),
 			signedBy: signedBy(claims)
 		});
 	}
@@ -266,25 +349,54 @@ export function giverView(
 	// Removed: the viewer's live claims on items no longer on the list.
 	for (const [id, claims] of byItem) {
 		if (shown.has(id)) continue;
-		const own = myClaims(claims, null).filter((m) => m.status !== 'retracted');
-		if (own.length === 0) continue;
-		const first = claims.find((c) => mine.has(c.id) && c.record.snapshot);
+		const { mine: live } = split(myClaims(claims, null));
+		if (live.length === 0) continue;
+		// "Marked received" only when every claim of mine on it is a
+		// standing list's; a dated one still reads removed (or given).
+		const standing = live.every((m) => standingIn(m.exchangeId));
+		const first = live.find((m) => m.snapshot);
 		out.push({
 			id,
 			row: null,
-			name: first?.record.snapshot?.name ?? '',
+			name: first?.snapshot?.name ?? '',
 			want: null,
 			claimed: claimedCount(claims),
 			given: givenCount(claims),
-			received: false,
+			others: othersOf(claims),
+			received: standing,
 			taken: false,
 			overClaimed: false,
 			removed: true,
-			mine: own,
+			mine: live,
+			myRetracted: [],
 			signedBy: signedBy(claims)
 		});
 	}
 	return out;
+}
+
+/**
+ * Which of the viewer's own rows a new claim raises, rather than adding a
+ * row (GH #118: "claiming again raises your own row"): their live claim on
+ * the item, else one they retracted, made in this Exchange with the same
+ * note, whose snapshot still matches the item. A different note, another
+ * Exchange's claim, or a changed item makes a new row (a row's text can't
+ * be edited, so the new note or snapshot needs one). `null`: a new row.
+ *
+ * @param {ItemState} s
+ * @param {string} note The note the giver typed (trimmed).
+ * @param {string} exchangeId The viewer's own Exchange.
+ * @returns {{ id: string, count: number } | null} The row and the count
+ *   it reads now (0 for a retracted one).
+ */
+export function raiseTarget(s, note, exchangeId) {
+	if (!s.row) return null;
+	const fits = (/** @type {MyClaim} */ m) =>
+		m.exchangeId === exchangeId && m.note.trim() === note && !m.changed;
+	const live = s.mine.find((m) => m.status === 'claimed' && fits(m));
+	if (live) return { id: live.id, count: live.count };
+	const back = s.myRetracted.find(fits);
+	return back ? { id: back.id, count: 0 } : null;
 }
 
 /**
@@ -306,26 +418,44 @@ export function namedLine(s) {
 
 /**
  * The short status line a giver reads on an item, or `''` for nothing to
- * say. Plain words (GH #90, #118):
+ * say. Plain words (GH #90, #118, #208):
  *
- * - your own live claim: "You’re getting this" (or "You’re getting 2");
- * - over-claimed: "More claimed than wanted (2 of 1)";
+ * - removed: "Removed from the list", "Marked received" or "You gave this";
+ * - over-claimed, to a claimer: "More claimed than wanted (2 of 1)";
+ * - your own live claim: "You’re getting this" (or "You’re getting 2"),
+ *   and "You and 1 other" when someone else is too;
  * - taken: "Taken";
- * - a fixed count above 1, partly claimed: "1 of 2 claimed";
- * - open-ended with claims: "Still open · 2 so far".
+ * - your own claim, given: "You gave this";
+ * - open-ended with claims: "Still open · 2 so far";
+ * - a fixed count above 1, partly claimed: "1 of 2 claimed".
  *
  * @param {ItemState} s
  */
 export function claimLine(s) {
 	const live = s.mine.filter((m) => m.status === 'claimed');
-	const covered = s.claimed + s.given;
-	if (s.overClaimed) return `More claimed than wanted (${covered} of ${s.want})`;
+	const gave = s.mine.filter((m) => m.status === 'given');
+	const sum = (/** @type {MyClaim[]} */ ms) => ms.reduce((n, m) => n + m.count, 0);
+	if (s.removed) {
+		if (s.received) return 'Marked received';
+		return live.length ? 'Removed from the list' : youGave(sum(gave));
+	}
 	if (live.length) {
-		const n = live.reduce((sum, m) => sum + m.count, 0);
+		if (s.overClaimed) return `More claimed than wanted (${s.claimed} of ${s.want})`;
+		const n = sum(live);
+		if (s.others > 0) {
+			const others = `${s.others} other${s.others > 1 ? 's' : ''}`;
+			return n > 1 ? `You (${n}) and ${others}` : `You and ${others}`;
+		}
 		return n > 1 ? `You’re getting ${n}` : 'You’re getting this';
 	}
 	if (s.taken) return 'Taken';
+	if (gave.length) return youGave(sum(gave));
 	if (s.want === null) return s.claimed > 0 ? `Still open · ${s.claimed} so far` : '';
-	if (s.want > 1 && covered > 0) return `${covered} of ${s.want} claimed`;
+	if (s.want > 1 && s.claimed > 0) return `${s.claimed} of ${s.want} claimed`;
 	return '';
+}
+
+/** @param {number} n */
+function youGave(n) {
+	return n > 1 ? `You gave ${n}` : 'You gave this';
 }

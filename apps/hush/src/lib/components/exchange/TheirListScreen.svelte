@@ -9,8 +9,10 @@
 	import ScreenHeader from '$lib/components/ui/ScreenHeader.svelte';
 	import SectionTitle from '$lib/components/ui/SectionTitle.svelte';
 	import Toast from '$lib/components/ui/Toast.svelte';
+	import UndoToast from '$lib/components/ui/UndoToast.svelte';
 	import { personColour } from '$lib/exchange/personColour.js';
 	import ClaimSheet from '$lib/components/exchange/ClaimSheet.svelte';
+	import RemovedItemRow from '$lib/components/exchange/RemovedItemRow.svelte';
 	import TheirItemRow from '$lib/components/exchange/TheirItemRow.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { localStore, tokenStore } from '$lib/auth/browser.js';
@@ -24,15 +26,20 @@
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { wishlistRows } from '$lib/wishlist/items.js';
-	import { giverView } from '$lib/claims/giverView.js';
+	import { giverView, raiseTarget } from '$lib/claims/giverView.js';
 	import {
+		claimQuantity,
 		claimRows,
 		claimsSectionOf,
+		keepClaim,
+		keptClaimIds,
 		mineOf,
 		newClaimItem,
+		pendingWrites,
 		rememberClaim,
 		signWhenLanded,
-		snapshotOf
+		snapshotOf,
+		writtenCounts
 	} from '$lib/claims/claims.js';
 	import {
 		exchangeTitle,
@@ -59,6 +66,14 @@
 	 * the same reconcile answer (`visible.mine`, `visible.signed`). A named
 	 * claim is signed by the service just after it lands.
 	 *
+	 * S8 (GH #136): Unclaim (a row's count set to 0) and Undo for about 10 s
+	 * after a claim or an Unclaim; claiming again raises your own row
+	 * (`raiseTarget`). Your own rows read at the count you last wrote: the
+	 * service's `visible.myCounts`, then this screen's own writes. A row of
+	 * yours that keeps reading otherwise (someone else changed it, or djibb
+	 * refused your write) asks for a reconcile, which restores or corrects
+	 * it. Claims on items gone from the list are listed after it.
+	 *
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 * @typedef {import('$lib/claims/giverView.js').ItemState} ItemState
 	 */
@@ -84,9 +99,38 @@
 			null
 		)
 	);
-	hushService
-		.reconcile(exchangeId)
-		.then((v) => (view = v))
+	/**
+	 * This screen's own count writes: claim row id → the count it set, and
+	 * when (`seq`). They are newer than any answer the service gave before
+	 * them, so they win (`writtenCounts`) until a fresh answer can speak for
+	 * them.
+	 */
+	let writes = $state.raw(
+		/** @type {Map<string, import('$lib/claims/claims.js').Write>} */ (new Map())
+	);
+	let writeSeq = 0;
+
+	/** @param {string} id @param {number} count */
+	function recordWrite(id, count) {
+		writes = new Map(writes).set(id, { count, seq: ++writeSeq });
+	}
+
+	/**
+	 * Reconcile and take the answer. Of this screen's writes, only those
+	 * made before the request was sent and no longer read by their rows
+	 * (refused and rolled back, or overwritten since) are dropped: the
+	 * answer, read from the audit log, speaks for those. A write made while
+	 * the request was out stays (`pendingWrites`).
+	 */
+	async function reconcileNow() {
+		const sentAt = writeSeq;
+		const v = await hushService.reconcile(exchangeId);
+		view = v;
+		writes = pendingWrites(writes, claimData, sentAt);
+		return v;
+	}
+
+	reconcileNow()
 		.catch(() => {})
 		.finally(() => (ready = true));
 
@@ -181,44 +225,89 @@
 			})
 		)
 	);
-	const states = $derived(
-		/** @type {(ItemState & { row: import('$lib/wishlist/items.js').Row })[]} */ (
-			giverView(
-				rows,
-				claimData,
-				{
-					id: exchangeId,
-					dates: { [exchangeId]: settings?.date ?? null },
-					named
-				},
-				new Date(),
-				mine
-			).filter((s) => s.row)
+	// The count I last wrote to each of my rows (S8): a 0 there is my own
+	// Unclaim; a row reading otherwise was changed by someone else.
+	const counts = $derived(
+		writtenCounts(
+			mine,
+			claimsId ? view?.visible?.myCounts?.[claimsId] : undefined,
+			writes
 		)
 	);
+	const all = $derived(
+		giverView(
+			rows,
+			claimData,
+			{
+				id: exchangeId,
+				dates: { [exchangeId]: settings?.date ?? null },
+				timeZones: { [exchangeId]: settings?.timeZone ?? null },
+				// Claims from other Exchanges whose occasion is over (S8).
+				given: new Set(
+					(claimsId ? view?.visible?.given?.[claimsId] : undefined) ?? []
+				),
+				named
+			},
+			new Date(),
+			counts
+		)
+	);
+	const states = $derived(
+		/** @type {(ItemState & { row: import('$lib/wishlist/items.js').Row })[]} */ (
+			all.filter((s) => s.row)
+		)
+	);
+	/** My claims on items no longer on the list (GH #118). */
+	const removed = $derived(all.filter((s) => s.removed));
 
-	// A claim of mine reads 0: someone else zeroed it (there's no Unclaim
-	// until S8). Ask for a reconcile once, which restores it from the audit
-	// log (S7), so the others see it right again too.
-	let repairAsked = false;
+	// A row of mine that reads other than I wrote: someone else changed it,
+	// or djibb refused my write and rolled it back. If it still does after
+	// a moment (my own write is applied at once, so it's not just landing),
+	// ask for a reconcile: it restores the row from the audit log (S7) for
+	// everyone, and its answer settles my own count. Once per mismatch.
+	const mismatch = $derived(
+		all
+			.flatMap((s) => [...s.mine, ...s.myRetracted])
+			.filter((m) => m.tampered)
+			.map((m) => `${m.id}:${m.count}`)
+			.sort()
+			.join(',')
+	);
+	// Cleared once the mismatch is gone, so the same tamper again (after a
+	// restore) asks again.
+	let askedFor = '';
 	$effect(() => {
-		if (repairAsked || !states.some((s) => s.mine.some((m) => m.zeroed))) return;
-		repairAsked = true;
-		hushService
-			.reconcile(exchangeId)
-			.then((v) => (view = v))
-			.catch(() => {});
+		const sig = mismatch;
+		if (!sig) {
+			askedFor = '';
+			return;
+		}
+		if (sig === askedFor) return;
+		const timer = setTimeout(() => {
+			askedFor = sig;
+			reconcileNow().catch(() => {});
+		}, 3_000);
+		return () => clearTimeout(timer);
 	});
 	const wanted = $derived(states.filter((s) => !s.taken));
 	const taken = $derived(states.filter((s) => s.taken));
 	let showTaken = $state(false);
 
+	/** Claims on removed items I said I'm still giving (this device). */
+	let kept = $state.raw(
+		/** @type {Set<string>} */ (
+			accountId ? keptClaimIds(localStore, accountId) : new Set()
+		)
+	);
+	/** @param {ItemState} s */
+	function keepGiving(s) {
+		if (!accountId) return;
+		for (const m of s.mine) keepClaim(localStore, accountId, m.id);
+		kept = keptClaimIds(localStore, accountId);
+	}
+
 	/** Can this giver claim here at all: Claims(W) handed over and synced. */
 	const canClaim = $derived(Boolean(visibleClaims && section));
-
-	/** @param {ItemState} s */
-	const claimable = (s) =>
-		canClaim && !s.mine.some((m) => m.status === 'claimed');
 
 	// Owners and admins of a list are kept out of its claims unless they ask
 	// (GH #204): a parent helping choose for a child's list, say. Never on
@@ -264,7 +353,7 @@
 		seeError = null;
 		try {
 			await hushService.seeClaims(exchangeId, theirListId, on);
-			view = await hushService.reconcile(exchangeId);
+			await reconcileNow();
 			confirmingSee = false;
 			toast = {
 				key: ++toastKey,
@@ -289,8 +378,74 @@
 	});
 
 	/**
-	 * Claim an item: one new row in Claims(W). It lands optimistically, so
-	 * the item moves to Taken at once; djibb applies it on sync.
+	 * "Claimed “Scarf”. Undo" (GH #118): for about 10 s, Undo puts each row
+	 * back to the count it had. A new claim goes back to 0 (retracted): a
+	 * giver can't delete a row, only set its count.
+	 *
+	 * @type {{ key: number, message: string, restore: { id: string, count: number }[] } | null}
+	 */
+	let undo = $state.raw(null);
+
+	/**
+	 * Set my own rows' counts. Optimistic, so the screen moves at once;
+	 * djibb applies it on sync. No `expected`: it's my own row, and my
+	 * latest word on it should stand. Each write is recorded as soon as it
+	 * lands, so a throw part-way still remembers the ones before it.
+	 *
+	 * @param {{ id: string, count: number }[]} sets
+	 */
+	async function setCounts(sets) {
+		if (!claims) throw new Error('Claims not open');
+		for (const { id, count } of sets) {
+			await claims.mutate.setItemQuantity({
+				itemId: id,
+				quantity: claimQuantity(count)
+			});
+			recordWrite(id, count);
+		}
+	}
+
+	/**
+	 * Unclaim: my rows on it set to 0 (retracted, hidden from everyone),
+	 * with Undo.
+	 *
+	 * @param {import('$lib/claims/giverView.js').MyClaim[]} mine
+	 * @param {string} name
+	 */
+	async function unclaim(mine, name) {
+		try {
+			await setCounts(mine.map((m) => ({ id: m.id, count: 0 })));
+		} catch (err) {
+			console.error('Could not unclaim the item', err);
+			toast = { key: ++toastKey, message: 'Couldn’t unclaim that. Please try again.' };
+			return;
+		}
+		toast = null;
+		undo = {
+			key: ++toastKey,
+			message: `Unclaimed “${name}”.`,
+			restore: mine.map((m) => ({ id: m.id, count: m.count }))
+		};
+	}
+
+	async function undoLast() {
+		const last = undo;
+		undo = null;
+		if (!last) return;
+		try {
+			await setCounts(last.restore);
+		} catch (err) {
+			console.error('Could not undo', err);
+			toast = { key: ++toastKey, message: 'Couldn’t undo that. Please try again.' };
+		}
+	}
+
+	/**
+	 * Claim an item. Claiming again raises my own row (GH #118,
+	 * `raiseTarget`): my live claim, or one I retracted, made here with the
+	 * same note. Otherwise one new row in Claims(W). Either lands
+	 * optimistically, so the item moves to Taken at once; djibb applies it
+	 * on sync.
 	 *
 	 * @param {ItemState} item
 	 * @param {{ count: number, note: string }} input
@@ -299,6 +454,19 @@
 	async function claim(item, { count, note }) {
 		if (!claims || !section || !visibleClaims || !item.row || !settings) {
 			return 'This list isn’t ready for claims yet. Try again in a moment.';
+		}
+		const message = `Claimed “${item.name}”.`;
+		const target = raiseTarget(item, note, exchangeId);
+		if (target) {
+			try {
+				await setCounts([{ id: target.id, count: target.count + count }]);
+			} catch (err) {
+				console.error('Could not claim the item', err);
+				return 'Couldn’t claim that. Please try again.';
+			}
+			toast = null;
+			undo = { key: ++toastKey, message, restore: [target] };
+			return null;
 		}
 		const id = newId('item');
 		try {
@@ -322,6 +490,7 @@
 			return 'Couldn’t claim that. Please try again.';
 		}
 		session = new Set([...session, id]);
+		recordWrite(id, Math.max(1, Math.floor(count)));
 		if (accountId) rememberClaim(localStore, accountId, id);
 		// A named claim (`Sign: now`, GH #114): the service signs it once it
 		// reaches djibb. Never awaited: the claim is already made, and if
@@ -330,7 +499,8 @@
 			const wishlistId = visibleClaims.wishlistId;
 			void signWhenLanded(() => hushService.signClaim(wishlistId, id));
 		}
-		toast = { key: ++toastKey, message: `Claimed “${item.name}”.` };
+		toast = null;
+		undo = { key: ++toastKey, message, restore: [{ id, count: 0 }] };
 		return null;
 	}
 </script>
@@ -351,7 +521,8 @@
 {#snippet itemRow(/** @type {ItemState & { row: import('$lib/wishlist/items.js').Row }} */ s)}
 	<TheirItemRow
 		item={s}
-		onclaim={claimable(s) ? () => (claiming = s) : undefined}
+		onclaim={canClaim ? () => (claiming = s) : undefined}
+		onunclaim={canClaim ? (m) => unclaim([m], s.name) : undefined}
 	/>
 {/snippet}
 
@@ -428,9 +599,11 @@
 	{/if}
 	<SectionTitle title="Their list" count={rows.length} />
 	{#if rows.length === 0}
-		<EmptyState title="Nothing on it yet">
-			{person.name} hasn’t added anything yet.
-		</EmptyState>
+		{#if removed.length === 0}
+			<EmptyState title="Nothing on it yet">
+				{person.name} hasn’t added anything yet.
+			</EmptyState>
+		{/if}
 	{:else}
 		{#if wanted.length}
 			<ListCard label="Their list">
@@ -454,6 +627,20 @@
 			{/if}
 		{/if}
 	{/if}
+	{#if removed.length}
+		<!-- Only your own claims bring a removed item here (GH #118). -->
+		<SectionTitle title="Gone from their list" count={removed.length} />
+		<ListCard label="Gone from their list">
+			{#each removed as s (s.id)}
+				<RemovedItemRow
+					item={s}
+					kept={s.mine.every((m) => kept.has(m.id))}
+					onkeep={() => keepGiving(s)}
+					onretract={canClaim ? (mine) => unclaim(mine, s.name) : undefined}
+				/>
+			{/each}
+		</ListCard>
+	{/if}
 	<div class="h-20" aria-hidden="true"></div>
 {/if}
 
@@ -461,7 +648,17 @@
 <div
 	class="pointer-events-none fixed inset-x-0 above-tabbar z-10 mx-auto flex max-w-md flex-col items-center gap-3 px-3.5"
 >
-	{#if toast}
+	{#if undo}
+		{#key undo.key}
+			<div class="max-w-full">
+				<UndoToast
+					message={undo.message}
+					onundo={undoLast}
+					ondismiss={() => (undo = null)}
+				/>
+			</div>
+		{/key}
+	{:else if toast}
 		{#key toast.key}
 			<div class="max-w-full"><Toast message={toast.message} /></div>
 		{/key}
@@ -500,6 +697,7 @@
 			{item}
 			giftee={person?.name || 'them'}
 			onclaim={(input) => claim(item, input)}
+			raises={(note) => raiseTarget(item, note, exchangeId) !== null}
 			onclose={() => (claiming = null)}
 		/>
 	{/key}
