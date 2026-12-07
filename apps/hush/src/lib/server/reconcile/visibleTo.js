@@ -24,8 +24,9 @@
  *   (`myCountsOf`), so their client tells their own Unclaim (a 0 they
  *   wrote: retracted) from someone else zeroing it (restored).
  * - **Given elsewhere** (S8, GH #112): for each Claims id handed out, the
- *   rows made in *another* Exchange whose occasion date is over (in that
- *   Exchange's `Time zone:`, else UTC), so last year's gift doesn't make
+ *   live rows made in *another* Exchange whose occasion date is over (in
+ *   that Exchange's `Time zone:`, else UTC−12, the last zone on Earth to
+ *   leave a day), so last year's gift doesn't make
  *   the item look taken this year. Row ids only: never the other
  *   Exchange's id, name, date or people. Rows of this Exchange the client
  *   judges itself (it has the date and zone).
@@ -46,6 +47,9 @@ import { liveRows, sharedListOf } from './view.js';
 import { claimLedger, minesOf, myCountsOf, signerOf } from './integrity.js';
 import { parseClaimRecord } from '$lib/records/claimRecord.js';
 import { localDate } from '$lib/claims/giverView.js';
+
+/** UTC−12 (IANA's sign is inverted): where a calendar day ends last. */
+export const LAST_ZONE_ON_EARTH = 'Etc/GMT+12';
 
 /**
  * @typedef {object} VisibleClaims
@@ -122,11 +126,19 @@ export function visibleTo(snapshot, caller, results = [], now = new Date()) {
 			inbox: null
 		};
 	}
-	/** Is this other Exchange's occasion over? @param {string | null} ex */
+	/**
+	 * Is this other Exchange's occasion over? With no zone set, it is read
+	 * in the last zone on Earth (`Etc/GMT+12`, UTC−12), so it's never
+	 * called over while it's still the day anywhere.
+	 *
+	 * @param {string | null} ex
+	 */
 	const overElsewhere = (ex) => {
 		if (!ex || ex === snapshot.exchangeId) return false;
 		const o = others[ex];
-		return Boolean(o?.date && localDate(now, o.timeZone ?? 'UTC') > o.date);
+		return Boolean(
+			o?.date && localDate(now, o.timeZone ?? LAST_ZONE_ON_EARTH) > o.date
+		);
 	};
 
 	/** @param {import('./snapshot.js').DerivedEntity | undefined} d */
@@ -172,7 +184,11 @@ export function visibleTo(snapshot, caller, results = [], now = new Date()) {
 		/** @type {string[]} */
 		const past = [];
 		for (const item of c.entity.items) {
-			if (overElsewhere(parseClaimRecord(item.description).exchangeId)) {
+			// Live rows only: a retracted one is no claim to call given.
+			if (
+				Number(item.value?.value) > 0 &&
+				overElsewhere(parseClaimRecord(item.description).exchangeId)
+			) {
 				past.push(item.id);
 			}
 			const signer = signerOf(item, ledger);

@@ -2009,7 +2009,104 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 				expect(ryan.visible.given).not.toHaveProperty(claimsId);
 			});
 
-			it('reads at most a bounded number of other Exchanges per Claims, the earliest named first', async () => {
+			it('with no zone set, reads the date in the last zone on Earth: never called over early', async () => {
+				const { world, ctx } = await sharedThree();
+				await otherList(world, PAST, exchangeText('2026-12-25'));
+				const row = 'i/MayNoZoneAAAAAAAAAAAA';
+				await writeRow(world, MAY, { id: row, description: `Exchange: ${PAST}\nSign: never` });
+				const claimsId = await ids(ring).claims(W.ryan);
+				const at = (/** @type {string} */ iso) => ({ ...ctx, now: () => new Date(iso) });
+				// 2026-12-26 11:00 UTC: still the 25th at UTC−12 (mid-afternoon
+				// on the 26th would be "over" in UTC; the party may be in Hawaii).
+				const before = await reconcileExchange(at('2026-12-26T11:00:00Z'), EX, JOE);
+				expect(before.visible.given[claimsId]).toEqual([]);
+				const after = await reconcileExchange(at('2026-12-26T12:00:00Z'), EX, JOE);
+				expect(after.visible.given[claimsId]).toEqual([row]);
+			});
+
+			it('names only live rows: a retracted one isn’t a claim to call given', async () => {
+				const { world, ctx } = await sharedThree();
+				await otherList(world, PAST, exchangeText('2020-12-25'));
+				const live = 'i/MayLiveAAAAAAAAAAAAAA';
+				const gone = 'i/MayRetractedAAAAAAAAA';
+				await writeRow(world, MAY, { id: live, description: `Exchange: ${PAST}\nSign: never` });
+				await writeRow(world, MAY, { id: gone, description: `Exchange: ${PAST}\nSign: never` });
+				await setCount(world, MAY, gone, 0);
+				const joe = await reconcileExchange(ctx, EX, JOE);
+				expect(joe.visible.given[await ids(ring).claims(W.ryan)]).toEqual([live]);
+			});
+
+			it('a failed read of another Exchange (transport, 5xx, rate limit) leaves it unknown and the reconcile completes', async () => {
+				const { world, ctx } = await sharedThree();
+				await otherList(world, PAST, exchangeText('2020-12-25'));
+				const row = 'i/MayLastYearAAAAAAAAA';
+				await writeRow(world, MAY, { id: row, description: `Exchange: ${PAST}\nSign: never` });
+				const flaky = {
+					...ctx,
+					gateway: {
+						...ctx.gateway,
+						/** @param {string} id */
+						readEntity: async (id) => {
+							if (id === PAST) throw new Error('503 Service Unavailable');
+							return ctx.gateway.readEntity(id);
+						}
+					}
+				};
+				const joe = await reconcileExchange(flaky, EX, JOE);
+				const claimsId = await ids(ring).claims(W.ryan);
+				// The answer came back whole; that row just isn't called given.
+				expect(joe.visible.claims[W.ryan]?.claimsId).toBe(claimsId);
+				expect(joe.visible.mine[claimsId]).toEqual([]);
+				expect(joe.visible.given[claimsId]).toEqual([]);
+			});
+
+			it('a list kept for years: more than the cap of real Exchanges, the newest are read', async () => {
+				const { world, ctx } = await sharedThree();
+				const years = OTHER_EXCHANGES_PER_CLAIMS + 3;
+				/** @type {string[]} */
+				const rows = [];
+				for (let n = 0; n < years; n++) {
+					const tag = String(n).padStart(2, '0');
+					const ex = `l/Year${tag}ExchangeAAAAAAA`;
+					await otherList(world, ex, exchangeText(`20${10 + n}-12-25`));
+					const id = `i/MayYear${tag}`.padEnd(23, 'A');
+					// Each year a different giver… here May, every year.
+					await writeRow(world, MAY, { id, description: `Exchange: ${ex}\nSign: never` });
+					rows.push(id);
+				}
+				const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
+				expect(Object.keys(s.otherExchanges ?? {})).toHaveLength(OTHER_EXCHANGES_PER_CLAIMS);
+				const joe = await reconcileExchange(ctx, EX, JOE);
+				// The newest years read as given; only the oldest are left unknown.
+				expect(joe.visible.given[await ids(ring).claims(W.ryan)]).toEqual(
+					rows.slice(years - OTHER_EXCHANGES_PER_CLAIMS).sort()
+				);
+			});
+
+			it('a flood of made-up Exchanges by one giver, before or after, can’t crowd out another giver’s real one', async () => {
+				const { world, ctx } = await sharedThree();
+				await otherList(world, PAST, exchangeText('2020-12-25'));
+				const flood = async (/** @type {string} */ at) => {
+					for (let n = 0; n < OTHER_EXCHANGES_PER_CLAIMS + 5; n++) {
+						const tag = String(n).padStart(2, '0');
+						await writeRow(world, JOE, {
+							id: `i/Joe${at}${tag}`.padEnd(23, 'A'),
+							description: `Exchange: ${`l/Flood${at}${tag}`.padEnd(23, 'A')}\nSign: never`
+						});
+					}
+				};
+				await flood('B');
+				const real = 'i/MayRealAAAAAAAAAAAAAA';
+				await writeRow(world, MAY, { id: real, description: `Exchange: ${PAST}\nSign: never` });
+				await flood('A');
+				const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
+				expect(Object.keys(s.otherExchanges ?? {})).toHaveLength(OTHER_EXCHANGES_PER_CLAIMS);
+				expect(s.otherExchanges?.[PAST]).toEqual({ date: '2020-12-25', timeZone: null });
+				const joe = await reconcileExchange(ctx, EX, JOE);
+				expect(joe.visible.given[await ids(ring).claims(W.ryan)]).toEqual([real]);
+			});
+
+			it('reads at most a bounded number of other Exchanges per Claims', async () => {
 				const { world, ctx } = await sharedThree();
 				await otherList(world, PAST, exchangeText('2020-12-25'));
 				const first = 'i/MayFirstAAAAAAAAAAAA';
