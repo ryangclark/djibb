@@ -528,6 +528,20 @@ describe('who a row is signed by, and whose rows are whose', () => {
 		);
 		expect(myCountsOf(raised, B)).toEqual({ [ROW_B]: 1 });
 	});
+
+	it('myCountsOf: reads a count as the client does, whole and never below 0', () => {
+		const ledger = claimLedger(
+			[
+				entry(B, 'createListItem', create(ROW_B, bText)),
+				entry(B, 'setItemQuantity', { itemId: ROW_B, quantity: q(2.7) }),
+				entry(C, 'createListItem', create(ROW_C, cText)),
+				entry(C, 'setItemQuantity', { itemId: ROW_C, quantity: q(-3) })
+			],
+			SERVICE
+		);
+		expect(myCountsOf(ledger, B)).toEqual({ [ROW_B]: 2 });
+		expect(myCountsOf(ledger, C)).toEqual({ [ROW_C]: 0 });
+	});
 });
 
 /** @param {string} text */

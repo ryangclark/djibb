@@ -100,27 +100,37 @@
 		)
 	);
 	/**
-	 * This screen's own count writes: claim row id → the count it set. They
-	 * are newer than any answer the service gave before them, so they win
-	 * (`writtenCounts`) until a fresh answer can speak for them.
+	 * This screen's own count writes: claim row id → the count it set, and
+	 * when (`seq`). They are newer than any answer the service gave before
+	 * them, so they win (`writtenCounts`) until a fresh answer can speak for
+	 * them.
 	 */
-	let writes = $state.raw(/** @type {Map<string, number>} */ (new Map()));
+	let writes = $state.raw(
+		/** @type {Map<string, import('$lib/claims/claims.js').Write>} */ (new Map())
+	);
+	let writeSeq = 0;
 
-	/**
-	 * A fresh reconcile answer. Writes the rows no longer read (refused and
-	 * rolled back, or overwritten since) are dropped: the answer, read from
-	 * the audit log, speaks for them now.
-	 *
-	 * @param {import('$lib/service/HushServiceClient.js').ExchangeView} v
-	 */
-	function answered(v) {
-		view = v;
-		writes = pendingWrites(writes, claimData);
+	/** @param {string} id @param {number} count */
+	function recordWrite(id, count) {
+		writes = new Map(writes).set(id, { count, seq: ++writeSeq });
 	}
 
-	hushService
-		.reconcile(exchangeId)
-		.then(answered)
+	/**
+	 * Reconcile and take the answer. Of this screen's writes, only those
+	 * made before the request was sent and no longer read by their rows
+	 * (refused and rolled back, or overwritten since) are dropped: the
+	 * answer, read from the audit log, speaks for those. A write made while
+	 * the request was out stays (`pendingWrites`).
+	 */
+	async function reconcileNow() {
+		const sentAt = writeSeq;
+		const v = await hushService.reconcile(exchangeId);
+		view = v;
+		writes = pendingWrites(writes, claimData, sentAt);
+		return v;
+	}
+
+	reconcileNow()
 		.catch(() => {})
 		.finally(() => (ready = true));
 
@@ -232,6 +242,10 @@
 				id: exchangeId,
 				dates: { [exchangeId]: settings?.date ?? null },
 				timeZones: { [exchangeId]: settings?.timeZone ?? null },
+				// Claims from other Exchanges whose occasion is over (S8).
+				given: new Set(
+					(claimsId ? view?.visible?.given?.[claimsId] : undefined) ?? []
+				),
 				named
 			},
 			new Date(),
@@ -259,16 +273,19 @@
 			.sort()
 			.join(',')
 	);
+	// Cleared once the mismatch is gone, so the same tamper again (after a
+	// restore) asks again.
 	let askedFor = '';
 	$effect(() => {
 		const sig = mismatch;
-		if (!sig || sig === askedFor) return;
+		if (!sig) {
+			askedFor = '';
+			return;
+		}
+		if (sig === askedFor) return;
 		const timer = setTimeout(() => {
 			askedFor = sig;
-			hushService
-				.reconcile(exchangeId)
-				.then(answered)
-				.catch(() => {});
+			reconcileNow().catch(() => {});
 		}, 3_000);
 		return () => clearTimeout(timer);
 	});
@@ -336,7 +353,7 @@
 		seeError = null;
 		try {
 			await hushService.seeClaims(exchangeId, theirListId, on);
-			answered(await hushService.reconcile(exchangeId));
+			await reconcileNow();
 			confirmingSee = false;
 			toast = {
 				key: ++toastKey,
@@ -372,21 +389,20 @@
 	/**
 	 * Set my own rows' counts. Optimistic, so the screen moves at once;
 	 * djibb applies it on sync. No `expected`: it's my own row, and my
-	 * latest word on it should stand.
+	 * latest word on it should stand. Each write is recorded as soon as it
+	 * lands, so a throw part-way still remembers the ones before it.
 	 *
 	 * @param {{ id: string, count: number }[]} sets
 	 */
 	async function setCounts(sets) {
 		if (!claims) throw new Error('Claims not open');
-		const next = new Map(writes);
 		for (const { id, count } of sets) {
 			await claims.mutate.setItemQuantity({
 				itemId: id,
 				quantity: claimQuantity(count)
 			});
-			next.set(id, count);
+			recordWrite(id, count);
 		}
-		writes = next;
 	}
 
 	/**
@@ -474,7 +490,7 @@
 			return 'Couldn’t claim that. Please try again.';
 		}
 		session = new Set([...session, id]);
-		writes = new Map(writes).set(id, Math.max(1, Math.floor(count)));
+		recordWrite(id, Math.max(1, Math.floor(count)));
 		if (accountId) rememberClaim(localStore, accountId, id);
 		// A named claim (`Sign: now`, GH #114): the service signs it once it
 		// reaches djibb. Never awaited: the claim is already made, and if
@@ -681,6 +697,7 @@
 			{item}
 			giftee={person?.name || 'them'}
 			onclaim={(input) => claim(item, input)}
+			raises={(note) => raiseTarget(item, note, exchangeId) !== null}
 			onclose={() => (claiming = null)}
 		/>
 	{/key}

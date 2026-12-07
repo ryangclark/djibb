@@ -16,14 +16,19 @@
 	 * so the sheet says so, and says plainly who reads it: every giver on
 	 * this list's Claims, in any Exchange that brings it, never its giftee.
 	 *
+	 * Once you've claimed it, the sheet says whether this claim adds to
+	 * yours (`raises`: same note, same Exchange, item unchanged) or makes a
+	 * separate one (a different note needs its own row).
+	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState,
 	 *   giftee: string,
 	 *   onclaim: (claim: { count: number, note: string }) => Promise<string | null>,
+	 *   raises?: (note: string) => boolean,
 	 *   onclose: () => void
 	 * }}
 	 */
-	let { item, giftee, onclaim, onclose } = $props();
+	let { item, giftee, onclaim, raises = () => false, onclose } = $props();
 
 	/** @type {Sheet | undefined} */
 	let sheet = $state();
@@ -43,6 +48,8 @@
 	/** @type {string | null} */
 	let error = $state(null);
 	let saving = $state(false);
+	/** Will this claim raise yours, or be a separate one? */
+	const addsToYours = $derived(yours > 0 && raises(note.trim()));
 
 	const links = $derived(item.row?.fields.links.filter(Boolean) ?? []);
 	const meta = $derived(
@@ -89,8 +96,10 @@
 
 	{#if yours > 0}
 		<Note role="status">
-			You’re already getting {yours > 1 ? yours : 'this'}. Claiming again
-			adds to yours.
+			You’re already getting {yours > 1 ? yours : 'this'}.
+			{addsToYours
+				? 'Claiming again adds to yours.'
+				: 'This one will be a separate claim.'}
 		</Note>
 	{:else if item.taken}
 		<Note tone="warn" role="status">

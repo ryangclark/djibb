@@ -8,7 +8,11 @@ import {
 	namedLine,
 	raiseTarget
 } from './giverView.js';
-import { emptyClaimRecord } from '$lib/records/claimRecord.js';
+import {
+	emptyClaimRecord,
+	formatClaimRecord,
+	parseClaimRecord
+} from '$lib/records/claimRecord.js';
 import { emptyItemFields } from '$lib/records/itemFields.js';
 
 const EX = 'l/ThisExchangeAAAAAAAAA';
@@ -367,6 +371,31 @@ describe('giverView', () => {
 			expect(claimStatus(c, noZone, early)).toBe('given');
 		});
 
+		it('a claim from another Exchange is given when the service says so, and no longer counts toward taken', () => {
+			const LAST = 'l/LastYearExchangeAAAAA';
+			const rows = [
+				claim('c1', 'i/a', { exchangeId: LAST }),
+				claim('c2', 'i/a', { exchangeId: LAST })
+			];
+			// Unknown to this screen: claimed, so taken.
+			const [before] = giverView([item('i/a', { count: 2 })], rows, exchange, NOW, new Set(['c2']));
+			expect(before).toMatchObject({ claimed: 2, taken: true, others: 1 });
+			const [after] = giverView(
+				[item('i/a', { count: 2 })],
+				rows,
+				{ ...exchange, given: new Set(['c1', 'c2']) },
+				NOW,
+				new Set(['c2'])
+			);
+			expect(after).toMatchObject({ claimed: 0, taken: false, others: 0, overClaimed: false });
+			expect(after.mine[0].status).toBe('given');
+			expect(claimLine(after)).toBe('You gave this');
+			// A retracted row stays retracted.
+			expect(
+				claimStatus(claim('c3', 'i/a', { count: 0 }), { ...exchange, given: new Set(['c3']) }, NOW)
+			).toBe('retracted');
+		});
+
 		it('localDate: the calendar date in a zone', () => {
 			const t = new Date('2027-01-01T05:00:00Z');
 			expect(localDate(t, 'UTC')).toBe('2027-01-01');
@@ -475,6 +504,24 @@ describe('giverView', () => {
 		expect(claimLine(s)).toBe('You gave this');
 	});
 
+	it('decides standing per claim: a dated claim on the same removed item still reads removed', () => {
+		const STANDING = 'l/StandingListAAAAAAAAA';
+		const ctx = { id: EX, dates: { [EX]: '2027-03-14', [STANDING]: null }, timeZone: 'UTC' };
+		const [s] = giverView(
+			[],
+			[claim('c1', 'i/gone'), claim('c2', 'i/gone', { exchangeId: STANDING })],
+			ctx,
+			NOW,
+			new Set(['c1', 'c2'])
+		);
+		expect(s.mine.map((m) => [m.id, m.status])).toEqual([
+			['c1', 'claimed'],
+			['c2', 'given']
+		]);
+		expect(s.received).toBe(false);
+		expect(claimLine(s)).toBe('Removed from the list');
+	});
+
 	it('on a standing list, removed means received: the claim reads given', () => {
 		const standing = { id: EX, dates: { [EX]: null }, timeZone: 'UTC' };
 		const [s] = giverView([], [claim('c1', 'i/gone')], standing, NOW, new Set(['c1']));
@@ -526,6 +573,22 @@ describe('raiseTarget: claiming again raises your own row (GH #118)', () => {
 	it('raises the viewer’s live claim with the same note', () => {
 		const s = view([claim('c1', 'i/a', { note: 'blue' })], new Map([['c1', 1]]));
 		expect(raiseTarget(s, 'blue', EX)).toEqual({ id: 'c1', count: 1 });
+	});
+
+	it('a multi-line note, as it round-trips through the row’s text, still raises the row', () => {
+		const note = 'The blue one\nfrom Target, size M';
+		const record = parseClaimRecord(
+			formatClaimRecord({
+				...emptyClaimRecord(),
+				notes: note,
+				exchangeId: EX,
+				snapshot: { name: 'i/a', link: '', price: '' }
+			})
+		);
+		const row = { id: 'c1', itemId: 'i/a', count: 1, record };
+		const s = view([row], new Map([['c1', 1]]));
+		expect(s.mine[0].note).toBe(note);
+		expect(raiseTarget(s, note, EX)).toEqual({ id: 'c1', count: 1 });
 	});
 
 	it('brings back a claim the viewer retracted, from 0', () => {

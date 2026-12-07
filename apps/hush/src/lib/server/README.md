@@ -111,7 +111,10 @@ enforcing place is named; the rest is on the reviewer.
       the audit log. As built (S7): `visible.mine` lists only the caller's
       own rows (`minesOf`), only for Claims ids handed to them, and
       `visible.myCounts` (S8) only the count the caller last wrote to each
-      of those rows (`myCountsOf`), never anyone else's write;
+      of those rows (`myCountsOf`), never anyone else's write, and
+      `visible.given` (S8) only row ids made in another Exchange whose
+      occasion is over, never that Exchange's id, name, date or people
+      (`loadSnapshot` keeps only its date and zone, `otherExchanges`);
       `visible.signed` names only rows the service signs (`signerOf`: its
       own `Signed:`, or a `Sign: now` row's author), never an anonymous
       one; `/api/claims/sign` answers `not-found` alike for "not yours",

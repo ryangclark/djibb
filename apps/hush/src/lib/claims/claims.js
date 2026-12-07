@@ -225,30 +225,41 @@ export function mineOf(answer, storage, accountId, session) {
  *
  * @param {ReadonlySet<string>} mine From `mineOf`.
  * @param {Readonly<Record<string, number>> | undefined} answered
- * @param {ReadonlyMap<string, number>} writes This screen's own writes:
- *   row id → the count it set.
+ * @param {ReadonlyMap<string, Write>} writes This screen's own writes.
  * @returns {Map<string, number | null>}
  */
 export function writtenCounts(mine, answered, writes) {
 	return new Map(
-		[...mine].map((id) => [id, writes.get(id) ?? answered?.[id] ?? null])
+		[...mine].map((id) => [id, writes.get(id)?.count ?? answered?.[id] ?? null])
 	);
 }
 
 /**
- * This screen's writes still worth trusting over a fresh answer from the
- * service: those the row still reads (applied here, maybe not yet in the
- * audit log the answer came from). One the row no longer reads was
- * refused by djibb and rolled back, or overwritten since; the answer
- * speaks for it now.
+ * One count this screen wrote to a row, and when, as a number that only
+ * grows (`seq`), so a reply can tell which writes it may speak for.
  *
- * @param {ReadonlyMap<string, number>} writes
- * @param {readonly ClaimRow[]} rows
- * @returns {Map<string, number>}
+ * @typedef {{ count: number, seq: number }} Write
  */
-export function pendingWrites(writes, rows) {
+
+/**
+ * This screen's writes still worth trusting over a fresh answer from the
+ * service. A write made after the answer's request was sent (`seq` above
+ * `sentAt`) always stays: the answer can't have seen it, and the row may
+ * not show it yet either. An older one stays only while the row still
+ * reads it (applied here, maybe not yet in the audit log the answer came
+ * from); one the row no longer reads was refused by djibb and rolled
+ * back, or overwritten since, and the answer speaks for it now.
+ *
+ * @param {ReadonlyMap<string, Write>} writes
+ * @param {readonly ClaimRow[]} rows
+ * @param {number} sentAt The latest `seq` when the request was sent.
+ * @returns {Map<string, Write>}
+ */
+export function pendingWrites(writes, rows, sentAt) {
 	const reads = new Map(rows.map((r) => [r.id, r.count]));
-	return new Map([...writes].filter(([id, count]) => reads.get(id) === count));
+	return new Map(
+		[...writes].filter(([id, w]) => w.seq > sentAt || reads.get(id) === w.count)
+	);
 }
 
 /**

@@ -15,7 +15,10 @@ import {
 } from './djibb/gateway.js';
 import { ids } from './ids.js';
 import { formatJoinCode, parseJoinCode } from './joinCode.js';
-import { formatExchangeSettings } from '$lib/records/exchangeSettings.js';
+import {
+	formatExchangeSettings,
+	parseExchangeSettings
+} from '$lib/records/exchangeSettings.js';
 import {
 	Refusal,
 	bindSelf,
@@ -28,7 +31,10 @@ import {
 	shareList,
 	signClaim
 } from './exchanges.js';
-import { loadSnapshot } from './reconcile/snapshot.js';
+import {
+	OTHER_EXCHANGES_PER_CLAIMS,
+	loadSnapshot
+} from './reconcile/snapshot.js';
 import { plan, planShare } from './reconcile/plan.js';
 import { ExecuteError, execute } from './reconcile/execute.js';
 import { planRepairs } from './reconcile/integrity.js';
@@ -1868,6 +1874,8 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			}
 			expect(view.visible.claims[W.ryan]?.claimsId).toBe(claimsId);
 			expect(view.visible.mine[claimsId]).toBeUndefined();
+			expect(view.visible.myCounts[claimsId]).toBeUndefined();
+			expect(view.visible.given[claimsId]).toBeUndefined();
 			expect(view.visible.signed[claimsId]).toBeUndefined();
 			expect((await row(world, ROW_B)).count).toBe(0);
 			// A structured ALERT, naming the Claims, the Exchange and the pages.
@@ -1936,6 +1944,90 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			const ryan = await reconcileExchange(ctx, EX, ORG);
 			expect(ryan.visible.myCounts).not.toHaveProperty(claimsId);
 			expect(JSON.stringify(ryan)).not.toContain(ROW_B);
+		});
+
+		describe('given elsewhere (S8, GH #112): rows from another Exchange whose occasion is over', () => {
+			const PAST = 'l/LastYearExchangeAAAAA';
+			const FUTURE = 'l/NextYearExchangeAAAAA';
+			const STRANGER = 'l/NotAnExchangeAAAAAAAA';
+			const HIDDEN = 'l/UnreadableExchangeAA';
+
+			/**
+			 * @param {import('./djibb/memory.js').MemoryDjibb} world
+			 * @param {string} id
+			 * @param {string} description
+			 * @param {boolean} [readable]
+			 */
+			async function otherList(world, id, description, readable = true) {
+				await world.plant(ORG, id, 'Other');
+				const e = world.entities.get(id);
+				if (!e) throw new Error('not planted');
+				e.description = description;
+				if (readable) world.setRole(id, SERVICE_ACCOUNT_ID, 'viewer');
+			}
+
+			/** @param {string} date @param {string} [zone] */
+			const exchangeText = (date, zone) =>
+				formatExchangeSettings({
+					...parseExchangeSettings(''),
+					date,
+					timeZone: zone ?? null
+				});
+
+			it('names the rows, ids only, and only to givers handed the Claims', async () => {
+				const { world, ctx } = await sharedThree();
+				await otherList(world, PAST, exchangeText('2026-12-25', 'America/Los_Angeles'));
+				await otherList(world, FUTURE, exchangeText('2099-12-25'));
+				await otherList(world, STRANGER, 'Just a list');
+				await otherList(world, HIDDEN, exchangeText('2020-01-01'), false);
+				const rows = {
+					past: 'i/MayLastYearAAAAAAAAA',
+					future: 'i/MayNextYearAAAAAAAAA',
+					stranger: 'i/MayStrangerAAAAAAAAA',
+					hidden: 'i/MayHiddenAAAAAAAAAAA',
+					here: 'i/MayHereAAAAAAAAAAAAA'
+				};
+				await writeRow(world, MAY, { id: rows.past, description: `Exchange: ${PAST}\nSign: never` });
+				await writeRow(world, MAY, { id: rows.future, description: `Exchange: ${FUTURE}\nSign: never` });
+				await writeRow(world, MAY, { id: rows.stranger, description: `Exchange: ${STRANGER}\nSign: never` });
+				await writeRow(world, MAY, { id: rows.hidden, description: `Exchange: ${HIDDEN}\nSign: never` });
+				await writeRow(world, MAY, { id: rows.here, description: text('never') });
+				const claimsId = await ids(ring).claims(W.ryan);
+
+				// 2026-12-26 07:00 UTC is still the 25th in Los Angeles.
+				const at = (/** @type {string} */ iso) => ({ ...ctx, now: () => new Date(iso) });
+				const early = await reconcileExchange(at('2026-12-26T07:00:00Z'), EX, JOE);
+				expect(early.visible.given[claimsId]).toEqual([]);
+				const later = await reconcileExchange(at('2026-12-26T09:00:00Z'), EX, JOE);
+				expect(later.visible.given[claimsId]).toEqual([rows.past]);
+				// Nothing about the other Exchange itself goes out.
+				const said = JSON.stringify(later);
+				for (const id of [PAST, FUTURE, STRANGER, HIDDEN]) expect(said).not.toContain(id);
+				expect(said).not.toContain('2026-12-25');
+				// The giftee is handed no Claims, so no rows.
+				const ryan = await reconcileExchange(at('2026-12-26T09:00:00Z'), EX, ORG);
+				expect(ryan.visible.given).not.toHaveProperty(claimsId);
+			});
+
+			it('reads at most a bounded number of other Exchanges per Claims, the earliest named first', async () => {
+				const { world, ctx } = await sharedThree();
+				await otherList(world, PAST, exchangeText('2020-12-25'));
+				const first = 'i/MayFirstAAAAAAAAAAAA';
+				await writeRow(world, MAY, { id: first, description: `Exchange: ${PAST}\nSign: never` });
+				// A flood of rows naming made-up Exchanges, after it.
+				for (let n = 0; n < OTHER_EXCHANGES_PER_CLAIMS + 5; n++) {
+					const tag = String(n).padStart(2, '0');
+					await writeRow(world, JOE, {
+						id: `i/JoeFlood${tag}AAAAAAAAA`,
+						description: `Exchange: l/Flood${tag}AAAAAAAAAAAAA\nSign: never`
+					});
+				}
+				const s = await loadSnapshot(ctx.gateway, EX, ctx.ids, { hidden: true });
+				expect(Object.keys(s.otherExchanges ?? {})).toHaveLength(OTHER_EXCHANGES_PER_CLAIMS);
+				expect(s.otherExchanges?.[PAST]).toEqual({ date: '2020-12-25', timeZone: null });
+				const joe = await reconcileExchange(ctx, EX, JOE);
+				expect(joe.visible.given[await ids(ring).claims(W.ryan)]).toEqual([first]);
+			});
 		});
 
 		it('names only claims the service signed, in this Exchange, by the signer’s slot here', async () => {

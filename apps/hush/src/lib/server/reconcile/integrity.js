@@ -215,7 +215,11 @@ export function myCountsOf(ledger, account) {
 	/** @type {Record<string, number>} */
 	const out = {};
 	for (const [id, e] of [...ledger].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-		if (e.author === account && e.authorQuantity) out[id] = e.authorQuantity.value;
+		// Read as the client reads a row's count (`claimRows`): whole, never below 0.
+		if (e.author === account && e.authorQuantity) {
+			const v = e.authorQuantity.value;
+			out[id] = Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+		}
 	}
 	return out;
 }

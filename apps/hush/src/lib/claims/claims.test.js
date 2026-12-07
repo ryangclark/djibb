@@ -270,7 +270,11 @@ describe('the counts the viewer wrote (S8)', () => {
 	it('writtenCounts: this screen’s writes, then the service’s answer, else unknown', () => {
 		const mine = new Set(['i/a', 'i/b', 'i/c']);
 		expect(
-			writtenCounts(mine, { 'i/a': 2, 'i/b': 1, 'i/other': 5 }, new Map([['i/b', 0]]))
+			writtenCounts(
+				mine,
+				{ 'i/a': 2, 'i/b': 1, 'i/other': 5 },
+				new Map([['i/b', { count: 0, seq: 1 }]])
+			)
 		).toEqual(
 			new Map([
 				['i/a', 2],
@@ -287,24 +291,40 @@ describe('the counts the viewer wrote (S8)', () => {
 		);
 	});
 
-	it('pendingWrites: keeps a write the row still reads, drops one rolled back or overwritten', () => {
-		/** @param {string} id @param {number} count */
-		const row = (id, count) => ({
-			id,
-			itemId: 'i/x',
-			count,
-			record: parseClaimRecord('')
-		});
+	/** @param {string} id @param {number} count */
+	const row = (id, count) => ({
+		id,
+		itemId: 'i/x',
+		count,
+		record: parseClaimRecord('')
+	});
+
+	it('pendingWrites: of writes made before the request, keeps one the row still reads, drops one rolled back or overwritten', () => {
 		expect(
 			pendingWrites(
 				new Map([
-					['i/a', 0],
-					['i/b', 0],
-					['i/gone', 1]
+					['i/a', { count: 0, seq: 1 }],
+					['i/b', { count: 0, seq: 2 }],
+					['i/gone', { count: 1, seq: 3 }]
 				]),
-				[row('i/a', 0), row('i/b', 1)]
+				[row('i/a', 0), row('i/b', 1)],
+				3
 			)
-		).toEqual(new Map([['i/a', 0]]));
+		).toEqual(new Map([['i/a', { count: 0, seq: 1 }]]));
+	});
+
+	it('pendingWrites: a write made after the request was sent stays, even before the row shows it', () => {
+		// The Unclaim (seq 2) resolved, but the row still reads 1; the reply
+		// is to a request sent at seq 1. It can't speak for the Unclaim.
+		const writes = new Map([
+			['i/a', { count: 1, seq: 1 }],
+			['i/b', { count: 0, seq: 2 }]
+		]);
+		expect(pendingWrites(writes, [row('i/a', 1), row('i/b', 1)], 1)).toEqual(writes);
+		// A reply to a request sent after it may.
+		expect(pendingWrites(writes, [row('i/a', 1), row('i/b', 1)], 2)).toEqual(
+			new Map([['i/a', { count: 1, seq: 1 }]])
+		);
 	});
 
 	it('“Still giving it” is remembered on this device, ids only, per account', () => {

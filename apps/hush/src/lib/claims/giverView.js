@@ -16,8 +16,10 @@
  *   read in the Exchange's own `Time zone:`, or the viewer's when it has
  *   none; it is over once that calendar has moved past it, so the item
  *   stays taken through the whole day of the party), and **claimed**
- *   until then. A claim whose Exchange
- *   (or date) the viewer doesn't know stays claimed.
+ *   until then. A claim made in another Exchange is given when the service
+ *   says that Exchange's occasion is over (`ExchangeContext.given`, from the
+ *   reconcile's `visible.given`), so last year's gift doesn't make the item
+ *   look taken this year; one whose Exchange nobody can tell stays claimed.
  * - An item is **taken** when its owner marked it received, or when its
  *   claimed counts cover a fixed want-count. Only claimed rows count
  *   (GH #112, S8): once the occasion is over a claim is given and the item
@@ -132,6 +134,9 @@
  * @property {Record<string, string | null>} [timeZones] Each Exchange →
  *   its Organizer's `Time zone:`, or `null` for none set. The occasion
  *   date is read in that zone, so every giver agrees when it's over.
+ * @property {ReadonlySet<string>} [given] Claim rows the service says were
+ *   made in another Exchange whose occasion is over (`visible.given`, S8):
+ *   given, whatever this screen knows of that Exchange (nothing, usually).
  * @property {string} [timeZone] The fallback for an Exchange with no zone:
  *   the viewer's own; the runtime's zone when absent (the browser's, on a
  *   phone).
@@ -168,6 +173,7 @@ export function localDate(now, timeZone) {
  */
 export function claimStatus(claim, exchange, now) {
 	if (claim.count <= 0) return 'retracted';
+	if (exchange.given?.has(claim.id)) return 'given';
 	const ex = claim.record.exchangeId;
 	const date = ex ? exchange.dates[ex] : undefined;
 	if (!ex || !date) return 'claimed';
@@ -235,28 +241,35 @@ export function giverView(
 		byItem.set(c.itemId, list);
 	}
 
+	/** Made in a known Exchange with no date (a standing list). @param {string | null} ex */
+	const standingIn = (ex) => ex !== null && exchange.dates[ex] === null;
+
 	/**
+	 * Each claim on its own: on a removed item, one made in a standing
+	 * Exchange reads given (the owner is done with it); others as ever.
+	 *
 	 * @param {ClaimRow} c
-	 * @param {boolean} standingRemoved On a standing list's removed item.
+	 * @param {boolean} removed The item is gone from the list.
 	 */
-	const statusOf = (c, standingRemoved) => {
+	const statusOf = (c, removed) => {
 		const status = claimStatus(c, exchange, now);
-		return standingRemoved && status === 'claimed' ? 'given' : status;
+		return removed && status === 'claimed' && standingIn(c.record.exchangeId)
+			? 'given'
+			: status;
 	};
 
 	/**
 	 * @param {(ClaimRow & { tampered?: boolean })[]} claims
-	 * @param {Row | null} row
-	 * @param {boolean} [standingRemoved]
+	 * @param {Row | null} row `null`: the item was removed.
 	 * @returns {MyClaim[]}
 	 */
-	const myClaims = (claims, row, standingRemoved = false) =>
+	const myClaims = (claims, row) =>
 		claims
 			.filter((c) => own.has(c.id))
 			.map((c) => ({
 				id: c.id,
 				count: c.count,
-				status: statusOf(c, standingRemoved),
+				status: statusOf(c, row === null),
 				note: c.record.notes,
 				exchangeId: c.record.exchangeId,
 				snapshot: c.record.snapshot,
@@ -336,14 +349,11 @@ export function giverView(
 	// Removed: the viewer's live claims on items no longer on the list.
 	for (const [id, claims] of byItem) {
 		if (shown.has(id)) continue;
-		const standing = claims.some(
-			(c) =>
-				own.has(c.id) &&
-				c.record.exchangeId !== null &&
-				exchange.dates[c.record.exchangeId] === null
-		);
-		const { mine: live } = split(myClaims(claims, null, standing));
+		const { mine: live } = split(myClaims(claims, null));
 		if (live.length === 0) continue;
+		// "Marked received" only when every claim of mine on it is a
+		// standing list's; a dated one still reads removed (or given).
+		const standing = live.every((m) => standingIn(m.exchangeId));
 		const first = live.find((m) => m.snapshot);
 		out.push({
 			id,
