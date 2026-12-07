@@ -195,6 +195,10 @@ const isStale = (err) =>
  *   `superseded`. Plans are made from a snapshot and reconciles aren't
  *   serialized, so a grant planned before an unshare could otherwise land
  *   after the revokes were written off. Default: always holds.
+ * @property {(wishlistId: string) => Promise<string[]>} [claimsIds]
+ *   Claims(W)'s derived id under every key version (`ids.acrossVersions`).
+ *   An `ensureGiftees` writes only to one of these, for the W it names; the
+ *   executor holds no keyring, so without this it refuses every one.
  */
 
 /**
@@ -210,7 +214,8 @@ export async function execute(gateway, steps, opts = {}) {
 		onNotice = async () => {},
 		maxAttempts = 5,
 		now = () => new Date(),
-		premise = async () => true
+		premise = async () => true,
+		claimsIds = async () => []
 	} = opts;
 	/** @type {StepResult[]} */
 	const done = [];
@@ -225,7 +230,8 @@ export async function execute(gateway, steps, opts = {}) {
 								onNotice,
 								maxAttempts,
 								now,
-								premise
+								premise,
+								claimsIds
 							})
 			});
 		} catch (err) {
@@ -450,6 +456,16 @@ async function applyStep(gateway, step, opts) {
 			return 'sent';
 
 		case 'ensureGiftees':
+			// The target must be the derived Claims id of the W the header
+			// names: the service's one `setDescription` never lands anywhere
+			// else, whatever a plan says.
+			if (!(await opts.claimsIds(step.wishlistId)).includes(step.entityId)) {
+				throw new StepError(
+					'guard',
+					step,
+					`${step.entityId} isn't the derived Claims id of ${step.wishlistId}`
+				);
+			}
 			return applyGiftees(gateway, step, opts.maxAttempts);
 
 		default:

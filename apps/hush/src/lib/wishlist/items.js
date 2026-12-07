@@ -94,6 +94,34 @@ export function newWishlistItem({ id, listId, name, fields, want, now }) {
 	};
 }
 
+/**
+ * Copies of a Wishlist's items for a new Wishlist, ready for
+ * `createListItem`, in the same order: the same name, description (notes,
+ * links, price, hand edits and all) and Quantity (want-count and received
+ * mark), under fresh ids. Used to start a new Hush Wishlist when the old
+ * one is filed in a djibb.com Workspace (GH #204); the old one is left as
+ * it is.
+ *
+ * @param {Row[]} rows
+ * @param {{ listId: string, makeId: () => string, now: Date }} input
+ */
+export function copiedItems(rows, { listId, makeId, now }) {
+	const at = now.toISOString();
+	return rows.map((row) => ({
+		id: makeId(),
+		type: /** @type {const} */ ('item'),
+		name: row.name,
+		description: row.description,
+		parent_element_ref: listId,
+		references_entity_id: null,
+		time_created: at,
+		time_updated: at,
+		time_deleted: null,
+		value: { ...row.quantity },
+		version: 0
+	}));
+}
+
 /** @param {ItemFields} a @param {ItemFields} b */
 function sameFields(a, b) {
 	return formatItemFields(a) === formatItemFields(b);

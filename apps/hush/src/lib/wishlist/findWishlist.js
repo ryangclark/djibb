@@ -67,8 +67,9 @@ export function rememberWishlist(storage, accountId, listId) {
 
 /**
  * `filed: true` (present only then): a marked Wishlist filed under a
- * djibb.com Workspace, which can't be shared to an Exchange until it's
- * moved out.
+ * djibb.com Workspace, which can't be shared to an Exchange. A djibb List
+ * can't leave a Workspace, so My List offers a new, unfiled Wishlist with
+ * copies of its items (`copiedItems`).
  *
  * @typedef {{ id: string, adopt: boolean, filed?: true }} Found
  */

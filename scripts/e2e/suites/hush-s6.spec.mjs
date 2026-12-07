@@ -470,3 +470,56 @@ test('My List never adopts a djibb.com "Wishlist" filed in a Workspace: it makes
     // The filed one was left alone: not marked as Hush's.
     expect((await djibbPull(dana.hush.token, filed)).root?.description ?? '').not.toMatch(/Hush: wishlist/);
 });
+
+test('a Hush Wishlist that ended up in a workspace: My List offers a new one, copies the items, and leaves the old list', async ({ browser }) => {
+    const eve = await newAccount(browser, 'eve');
+    accounts.push(eve);
+    await eve.signInHush();
+    const workspaceId = await djibbWorkspaceId(eve.hush);
+    const old = await djibbCreateList(eve.hush, {
+        name: 'Wishlist',
+        description: 'Kept by Hush.\n\nHush: wishlist',
+        workspaceId,
+    });
+    const at = new Date().toISOString();
+    await djibbPush(eve.hush, old, 'createListItem', {
+        item: {
+            type: 'item',
+            id: `i/${'E'.repeat(21)}`,
+            name: 'A green umbrella',
+            description: 'Link: https://example.com/umbrella',
+            parent_element_ref: old,
+            references_entity_id: null,
+            value: { target_value: 1, max_value: 1, value: 0, unit: '' },
+            time_created: at,
+            time_updated: at,
+            time_deleted: null,
+            version: 0,
+        },
+    });
+    await expect.poll(() => djibbCatalog(eve.hush), { timeout: 30_000 }).toContain(old);
+
+    const page = eve.page;
+    await page.goto(`${stack().urls.hush}/my-list`);
+    await expect(page.getByText('Your list is in a djibb.com workspace', { exact: false })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('list', { name: 'My List' }).getByText('A green umbrella')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('eve-filed-wishlist.png') });
+    await page.getByRole('button', { name: 'Start a new Hush Wishlist' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Start a new Hush Wishlist?' });
+    await confirm.getByRole('button', { name: 'Start it' }).click();
+    await expect(confirm).toBeHidden();
+    await expect(page.getByText('Your list is in a djibb.com workspace', { exact: false })).toHaveCount(0);
+    await expect(page.getByRole('list', { name: 'My List' }).getByText('A green umbrella')).toBeVisible();
+
+    const fresh = await page.evaluate(acct => localStorage.getItem(`hush:wishlist:${acct}`), eve.hush.accountId);
+    expect(fresh).toMatch(/^l\//);
+    expect(fresh).not.toBe(old);
+    await expect
+        .poll(async () => {
+            const { root, items } = await djibbPull(eve.hush.token, fresh);
+            return root ? { filed: root.workspace_id ?? null, items: items.map(i => [i.name, i.description]) } : null;
+        }, { timeout: 30_000 })
+        .toEqual({ filed: null, items: [['A green umbrella', 'Link: https://example.com/umbrella']] });
+    // The old list is still there on djibb.com, as it was.
+    expect((await djibbPull(eve.hush.token, old)).items.map(i => i.name)).toEqual(['A green umbrella']);
+});

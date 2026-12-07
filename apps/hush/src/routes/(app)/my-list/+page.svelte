@@ -12,7 +12,8 @@
 	import FoldButton from '$lib/components/ui/FoldButton.svelte';
 	import ListCard from '$lib/components/ui/ListCard.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
-	import { IN_WORKSPACE } from '$lib/exchange/exchange.js';
+	import { FILED_WISHLIST } from '$lib/exchange/exchange.js';
+	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { tokenStore, localStore } from '$lib/auth/browser.js';
 	import { findMyWishlist } from '$lib/wishlist/browser.js';
@@ -25,7 +26,8 @@
 		wishlistRows,
 		newWishlistItem,
 		itemChanges,
-		editConflict
+		editConflict,
+		copiedItems
 	} from '$lib/wishlist/items.js';
 	import { hasHushMarker, withHushMarker } from '$lib/records/hushMarker.js';
 	import { markReceived } from '$lib/records/wantCount.js';
@@ -80,6 +82,52 @@
 		} catch (err) {
 			console.error('Could not open My List', err);
 			failed = true;
+		}
+	}
+
+	let confirmingStart = $state(false);
+	let starting = $state(false);
+	/** @type {string | null} */
+	let startError = $state(null);
+
+	/**
+	 * A way forward from a Wishlist filed in a djibb.com Workspace (GH #204):
+	 * a fresh, unfiled, marked Wishlist with copies of its items. The old
+	 * list is left on djibb.com untouched (still marked), and the finder
+	 * prefers an unfiled marked Wishlist, so this one is My List from now on,
+	 * on every device.
+	 */
+	async function startFresh() {
+		if (!accountId || !handle) return;
+		starting = true;
+		startError = null;
+		const copies = rows;
+		try {
+			const listId = newId('list');
+			const opened = subscriptions.open(listId);
+			await opened.mutate.initList({
+				listId,
+				workspaceId: null,
+				name: WISHLIST_NAME,
+				description: withHushMarker(WISHLIST_NOTE, WISHLIST_KIND)
+			});
+			for (const item of copiedItems(copies, {
+				listId,
+				makeId: () => newId('item'),
+				now: new Date()
+			})) {
+				await opened.mutate.createListItem({ item });
+			}
+			rememberWishlist(localStore, accountId, listId);
+			handle.release();
+			handle = opened;
+			filed = false;
+			confirmingStart = false;
+		} catch (err) {
+			console.error('Could not start a new Wishlist', err);
+			startError = 'Couldn’t start it. Check your connection and try again.';
+		} finally {
+			starting = false;
 		}
 	}
 
@@ -217,7 +265,7 @@
 
 {#if filed}
 	<div class="mx-4 mt-3.5">
-		<Note role="status">{IN_WORKSPACE}</Note>
+		<Note role="status">{FILED_WISHLIST}</Note>
 	</div>
 {/if}
 
@@ -291,9 +339,22 @@
 			</div>
 		{/key}
 	{/if}
+	{#if loaded && filed}
+		<Button
+			wide
+			class="pointer-events-auto"
+			onclick={() => {
+				startError = null;
+				confirmingStart = true;
+			}}
+		>
+			Start a new Hush Wishlist
+		</Button>
+	{/if}
 	{#if loaded}
 		<Button
 			wide
+			variant={filed ? 'outline' : 'primary'}
 			class="pointer-events-auto"
 			onclick={() => (sheet = { mode: 'add' })}
 		>
@@ -302,6 +363,32 @@
 		</Button>
 	{/if}
 </div>
+
+{#if confirmingStart}
+	<Sheet
+		title="Start a new Hush Wishlist?"
+		busy={starting}
+		onclose={() => (confirmingStart = false)}
+	>
+		<p class="text-[15px] font-medium">
+			Hush will make a new Wishlist that isn’t in a workspace, and copy your
+			{rows.length === 1 ? '1 item' : `${rows.length} items`} into it. You can
+			share it in your exchanges. Your old list stays on djibb.com as it is.
+		</p>
+		{#if startError}
+			<p class="text-sm font-semibold text-warn" role="alert">{startError}</p>
+		{/if}
+		<Button size="lg" wide disabled={starting} onclick={startFresh}>
+			{starting ? 'Starting…' : 'Start it'}
+		</Button>
+		<Button
+			variant="outline"
+			wide
+			disabled={starting}
+			onclick={() => (confirmingStart = false)}>Not now</Button
+		>
+	</Sheet>
+{/if}
 
 {#if sheet?.mode === 'add'}
 	<ItemSheet

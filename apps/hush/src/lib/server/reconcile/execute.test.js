@@ -10,6 +10,8 @@ const ENTITY = 'l/AAAAAAAAAAAAAAAAAAAAA';
 const SECTION = 'g/AAAAAAAAAAAAAAAAAAAAA';
 const ITEM = 'i/AAAAAAAAAAAAAAAAAAAAA';
 const ONE = { value: 0, target_value: 1, unit: '' };
+/** The derived Claims ids, as the service would compute them: here, ENTITY for every W. */
+const CLAIMS_AT = { claimsIds: async () => [ENTITY] };
 
 /** The per-member role mutators the executor sends (djibb #164). */
 const ROLE_MUTATORS = ['changeMemberRole', 'removeMember'];
@@ -110,7 +112,8 @@ describe('execute', () => {
 		/** @type {unknown[]} */
 		const notices = [];
 		const done = await execute(hush, steps, {
-			onNotice: async (s) => void notices.push(s)
+			onNotice: async (s) => void notices.push(s),
+			...CLAIMS_AT
 		});
 		expect(done.map((d) => d.outcome)).toEqual([
 			'sent',
@@ -144,9 +147,9 @@ describe('execute', () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
 		const steps = everyStep().filter((s) => s.type !== 'ensureArchived');
-		await execute(hush, steps);
+		await execute(hush, steps, CLAIMS_AT);
 		const after = structuredClone(stateOf(world));
-		const again = await execute(hush, steps);
+		const again = await execute(hush, steps, CLAIMS_AT);
 		expect(stateOf(world)).toEqual(after);
 		expect(world.entities.size).toBe(1);
 		// Role deltas read first, so a repeat writes no rules at all.
@@ -576,10 +579,10 @@ describe('ensureGiftees (GH #204)', () => {
 
 	it('adds only the missing giftees, never removes one, and is a no-op when all are there', async () => {
 		const { world, hush } = await claimsWith(`Hush claims for: ${W}\nGiftee: a/joe`);
-		const done = await execute(hush, [record(['a/may', 'a/joe'])]);
+		const done = await execute(hush, [record(['a/may', 'a/joe'])], CLAIMS_AT);
 		expect(done[0].outcome).toBe('changed');
 		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/joe\nGiftee: a/may`);
-		const again = await execute(hush, [record(['a/may'])]);
+		const again = await execute(hush, [record(['a/may'])], CLAIMS_AT);
 		expect(again[0].outcome).toBe('unchanged');
 		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/joe\nGiftee: a/may`);
 	});
@@ -590,15 +593,25 @@ describe('ensureGiftees (GH #204)', () => {
 			const e = /** @type {any} */ (world.entities.get(ENTITY));
 			e.description = `Hush claims for: ${W}\nGiftee: a/ann`;
 		});
-		await execute(hush, [record(['a/joe'])]);
+		await execute(hush, [record(['a/joe'])], CLAIMS_AT);
 		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/ann\nGiftee: a/joe`);
 	});
 
 	it('refuses an entity that isn’t that W’s Claims', async () => {
 		const { world, hush } = await claimsWith('Hush claims for: l/OTHER');
-		const err = await execute(hush, [record(['a/joe'])]).catch((e) => e);
+		const err = await execute(hush, [record(['a/joe'])], CLAIMS_AT).catch((e) => e);
 		expect(err.failure.code).toBe('guard');
 		expect(description(world)).toBe('Hush claims for: l/OTHER');
+	});
+
+	it('refuses to write anywhere but the derived Claims id of the W it names, and without the ids at all', async () => {
+		const { world, hush } = await claimsWith(`Hush claims for: ${W}`);
+		const elsewhere = { claimsIds: async () => ['l/SomeOtherIdAAAAAAAAA'] };
+		const err = await execute(hush, [record(['a/joe'])], elsewhere).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		const none = await execute(hush, [record(['a/joe'])]).catch((e) => e);
+		expect(none.failure.code).toBe('guard');
+		expect(description(world)).toBe(`Hush claims for: ${W}`);
 	});
 });
 

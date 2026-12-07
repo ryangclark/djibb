@@ -220,6 +220,7 @@ export async function executePlan(ctx, exchangeId, steps) {
 	try {
 		done = await execute(ctx.gateway, steps, {
 			now: ctx.now,
+			claimsIds: (w) => ctx.ids.acrossVersions('claims', w),
 			async premise(step) {
 				switch (step.grant) {
 					case 'exchange':
@@ -255,7 +256,7 @@ export async function executePlan(ctx, exchangeId, steps) {
 							read = readClaimsPremise(ctx, exchangeId, step.wishlistId, step.entityId);
 							fresh.set(step.entityId, read);
 						}
-						return claimsGrantWanted(await read, step.wishlistId, step.accountId);
+						return claimsPremiseHolds(await read, step.wishlistId, step.accountId);
 					}
 					default:
 						// Never guessed: an unknown kind is a bug, not a skip.
@@ -330,6 +331,21 @@ async function sweepRecordedGiftees(ctx, done) {
 }
 
 /**
+ * A Claims grant's premise over a fresh read: Claims(W) itself must have
+ * been read (an unreadable one says nothing about who W is for, so it is
+ * not an empty `Giftee:` record: nobody is granted), and then
+ * `claimsGrantWanted`.
+ *
+ * @param {import('./reconcile/snapshot.js').Snapshot} read From `readClaimsPremise`.
+ * @param {string} wishlistId
+ * @param {string} account
+ */
+function claimsPremiseHolds(read, wishlistId, account) {
+	if (!read.claims[wishlistId]?.entity) return false;
+	return claimsGrantWanted(read, wishlistId, account);
+}
+
+/**
  * `readPremise` for W, plus Claims(W) as djibb has it now (its `Giftee:`
  * record): everything `claimsGrantWanted` needs.
  *
@@ -400,7 +416,7 @@ async function recheckClaimsGrants(ctx, exchangeId, done) {
 	const undone = [];
 	for (const st of granted) {
 		const read = after.get(st.wishlistId);
-		if (read && claimsGrantWanted(read, st.wishlistId, st.accountId)) continue;
+		if (read && claimsPremiseHolds(read, st.wishlistId, st.accountId)) continue;
 		try {
 			undone.push(
 				...(await execute(ctx.gateway, [

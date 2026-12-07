@@ -174,13 +174,19 @@ export function forgetJoinCode(session) {
 
 /**
  * Why Hush won't share a List filed in a djibb.com Workspace (GH #204).
+ * A djibb List can move between Workspaces but never out of one, so the
+ * way forward is a Hush Wishlist, which isn't filed.
  */
 export const IN_WORKSPACE =
-	'This list is filed in a djibb.com workspace, so Hush can’t keep claims on it secret. Share your Hush Wishlist instead, or move this list out of the workspace on djibb.com.';
+	'This list is in a djibb.com workspace, so Hush can’t keep what’s claimed on it secret. Share a Hush Wishlist instead.';
 
 /** Why claims are off for a List filed in a Workspace after it was shared. */
 export const CLAIMS_OFF_WORKSPACE =
-	'It’s filed in a djibb.com workspace, so Hush can’t keep claims on it secret. Moving it out of the workspace on djibb.com turns them back on.';
+	'It’s in a djibb.com workspace, so Hush can’t keep what’s claimed on it secret. Its owner can start a new Hush Wishlist in My List and share that instead.';
+
+/** My List, when the person's Wishlist is in a djibb.com Workspace. */
+export const FILED_WISHLIST =
+	'Your list is in a djibb.com workspace, so Hush can’t keep what’s claimed on it secret, and it can’t be shared in an exchange. Start a new Hush Wishlist to share instead. We’ll copy your items over, and this list stays on djibb.com as it is.';
 
 /**
  * Plain words for a service refusal, or for a failure that isn't one

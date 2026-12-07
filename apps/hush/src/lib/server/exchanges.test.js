@@ -1464,6 +1464,39 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
 			});
 
+			it('a Claims grant whose premise can’t read Claims(W) is skipped: unreadable is not an empty giftee record', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				world.setRole(claimsMay, JOE, null);
+				let first = true;
+				const blind = {
+					...ctx,
+					gateway: {
+						...ctx.gateway,
+						/** @param {string} id */
+						readEntity: (id) => {
+							if (id === claimsMay && first) {
+								first = false;
+								return Promise.resolve(null);
+							}
+							return ctx.gateway.readEntity(id);
+						}
+					}
+				};
+				const done = await executePlan(blind, EX, [
+					{
+						type: 'ensureRole',
+						entityId: claimsMay,
+						accountId: JOE,
+						role: 'checker',
+						mode: 'exact',
+						grant: 'claims',
+						wishlistId: W.may
+					}
+				]);
+				expect(done.map((d) => d.outcome)).toEqual(['superseded']);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
 			it('a record that lands after another Exchange’s grant sweeps the role away', async () => {
 				const { world, ctx, claimsMay } = await parentOfMay();
 				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
