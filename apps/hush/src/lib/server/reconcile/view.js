@@ -5,14 +5,9 @@
  * slots are live, and what one caller is told about it.
  */
 
-import { hasHushMarker } from '$lib/records/hushMarker.js';
+import { isExchangeDescription } from '$lib/records/exchangeSettings.js';
 
 /** @typedef {import('./snapshot.js').Snapshot} Snapshot */
-
-/**
- * The Exchange List's HushMarker kind (`records/exchangeSettings.js`).
- */
-export const EXCHANGE_KIND = 'exchange';
 
 /**
  * A role on the Exchange List, or `null` for none.
@@ -30,9 +25,7 @@ export function roleOn(s, accountId) {
  * @param {Snapshot} s
  */
 export function isExchange(s) {
-	return Boolean(
-		s.exchange && hasHushMarker(s.exchange.description, EXCHANGE_KIND)
-	);
+	return Boolean(s.exchange && isExchangeDescription(s.exchange.description));
 }
 
 /**
@@ -70,6 +63,18 @@ export function liveSlots(s) {
 }
 
 /**
+ * The bindings on live slots. A binding left on a slot the Organizer
+ * removed binds nobody: it never blocks that account from joining another
+ * slot, never counts as their place, and grants nothing.
+ *
+ * @param {Snapshot} s
+ */
+export function liveBindings(s) {
+	const live = liveSlots(s);
+	return s.bindings.filter((b) => b.accountId && live.has(b.slotId));
+}
+
+/**
  * @typedef {object} ExchangeView
  * @property {string} exchangeId
  * @property {boolean} open
@@ -96,7 +101,8 @@ export function exchangeView(s, caller) {
 		exchangeId: s.exchangeId,
 		open: isOpen(s),
 		organizer,
-		mySlotId: s.bindings.find((b) => b.accountId === caller)?.slotId ?? null,
+		mySlotId:
+			liveBindings(s).find((b) => b.accountId === caller)?.slotId ?? null,
 		slots: organizer
 			? [...liveSlots(s)]
 					.sort()

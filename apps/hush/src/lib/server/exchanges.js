@@ -21,9 +21,11 @@ import {
 	isExchange,
 	isOpen,
 	isOrganizer,
+	liveBindings,
 	liveSlots,
 	roleOn
 } from './reconcile/view.js';
+import { GatewayError } from './djibb/gateway.js';
 import { visibleTo } from './reconcile/visibleTo.js';
 import { checkJoinSecret, formatJoinCode, parseJoinCode } from './joinCode.js';
 import {
@@ -52,8 +54,9 @@ import {
  * - `joined` (409): the slot is taken, so it has no link to hand out.
  * - `gone` (404): the slot isn't on the Exchange List.
  * - `busy` (503): the roster kept moving; try again.
+ * - `slow-down` (429): too many calls from this caller (`rateLimit.js`).
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down'} RefusalReason
  */
 
 /** @type {Record<RefusalReason, number>} */
@@ -67,7 +70,8 @@ const STATUS = {
 	elsewhere: 409,
 	joined: 409,
 	gone: 404,
-	busy: 503
+	busy: 503,
+	'slow-down': 429
 };
 
 export class Refusal extends Error {
@@ -89,8 +93,31 @@ export class Refusal extends Error {
  * @param {string} exchangeId
  * @param {{ hidden?: boolean }} [opts]
  */
-const load = (ctx, exchangeId, opts = { hidden: false }) =>
-	loadSnapshot(ctx.gateway, exchangeId, ctx.ids, opts);
+async function load(ctx, exchangeId, opts = { hidden: false }) {
+	try {
+		return await loadSnapshot(ctx.gateway, exchangeId, ctx.ids, opts);
+	} catch (err) {
+		// djibb answers a List the service may not read with 403, not 404.
+		// To a caller that is the same as no Exchange at all, so a probe can't
+		// tell a private List from a missing one.
+		if (
+			err instanceof GatewayError &&
+			(err.code === 'forbidden' || err.code === 'notFound')
+		) {
+			throw new Refusal(UNREADABLE);
+		}
+		throw err;
+	}
+}
+
+/**
+ * The refusal `load` raises for an unreadable Exchange. Every code path
+ * maps it: `not-found` for Organizer and member calls, `invalid-link` for
+ * a join code (`openCode`).
+ *
+ * @type {RefusalReason}
+ */
+const UNREADABLE = 'not-found';
 
 /**
  * @param {ServiceContext} ctx
@@ -170,7 +197,12 @@ export async function linkForSlot(
 		generationOf(s, slotId)
 	);
 	return {
-		code: formatJoinCode({ exchangeId, slotId, secret }),
+		code: formatJoinCode({
+			exchangeId,
+			slotId,
+			generation: generationOf(s, slotId),
+			secret
+		}),
 		slot: slotName(s, slotId)
 	};
 }
@@ -183,21 +215,34 @@ const generationOf = (s, slotId) =>
 	s.rosterSlots.find((r) => r.slotId === slotId)?.link ?? 1;
 
 /**
- * Check a join code against the roster: the snapshot, and the slot it is
- * for. Anything wrong is `invalid-link`, whatever it was, so a probe learns
- * nothing; the secret is checked before anything else is said.
+ * Check a join code, then the roster. Anything wrong is `invalid-link`,
+ * whatever it was, so a probe learns nothing.
+ *
+ * 1. The secret, with no I/O: a code this service didn't make is refused
+ *    before anything is read from djibb.
+ * 2. Only then the Exchange and its roster (no audit logs): the List must be
+ *    a readable Exchange, the slot live, and the code's generation the
+ *    slot's current `Link:`, so a reissued link is dead.
  *
  * @param {ServiceContext} ctx
  * @param {unknown} code
  */
 async function openCode(ctx, code) {
 	const parsed = parseJoinCode(code);
-	if (!parsed) throw new Refusal('invalid-link');
-	const s = await load(ctx, parsed.exchangeId);
+	if (!parsed || !(await checkJoinSecret(ctx.ids, parsed))) {
+		throw new Refusal('invalid-link');
+	}
+	let s;
+	try {
+		s = await load(ctx, parsed.exchangeId);
+	} catch (err) {
+		if (err instanceof Refusal) throw new Refusal('invalid-link');
+		throw err;
+	}
 	const known =
 		isExchange(s) &&
 		liveSlots(s).has(parsed.slotId) &&
-		(await checkJoinSecret(ctx.ids, parsed, generationOf(s, parsed.slotId)));
+		generationOf(s, parsed.slotId) === parsed.generation;
 	if (!known) throw new Refusal('invalid-link');
 	return { s, slotId: parsed.slotId };
 }
@@ -288,13 +333,19 @@ async function bind(ctx, s, slotId, caller) {
 	}
 	// One slot per account: two links redeemed at once by the same account
 	// can both land. Whoever sees the other backs out of their own slot, so
-	// at most one binding survives (both may back out; trying again works).
-	const other = after.bindings.find(
+	// at most one binding survives. Only live slots count: a binding left on
+	// a removed slot binds nobody.
+	const other = liveBindings(after).find(
 		(b) => b.accountId === caller && b.slotId !== slotId
 	);
 	if (other) {
 		await run(ctx, planRelease(after, slotId, caller));
-		throw new Refusal('elsewhere', { slot: slotName(after, other.slotId) });
+		// If the other join backed out too, the account holds no slot, and
+		// "you already joined as …" would be false: say try again instead.
+		const settled = await load(ctx, s.exchangeId);
+		const kept = liveBindings(settled).find((b) => b.accountId === caller);
+		if (!kept) throw new Refusal('busy');
+		throw new Refusal('elsewhere', { slot: slotName(settled, kept.slotId) });
 	}
 
 	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()));

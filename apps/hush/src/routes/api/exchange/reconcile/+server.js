@@ -1,5 +1,6 @@
 // @ts-check
 import { requireCaller } from '$lib/server/caller.js';
+import { checkLimit } from '$lib/server/rateLimit.js';
 import { reconcileExchange } from '$lib/server/exchanges.js';
 import { body, listId, respond, serviceContext } from '$lib/server/respond.js';
 
@@ -15,6 +16,7 @@ export async function POST(event) {
 	return respond('reconcile', async () => {
 		const ctx = serviceContext(event);
 		const caller = await requireCaller(event.request, ctx.gateway);
+		await checkLimit(ctx.limiter, 'reconcile', caller);
 		return reconcileExchange(ctx, id, caller);
 	});
 }

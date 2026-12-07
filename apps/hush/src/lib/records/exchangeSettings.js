@@ -179,6 +179,21 @@ export function formatExchangeSettings({
 }
 
 /**
+ * Is this an Exchange List's description? Only a `Hush: exchange` line in
+ * the record's trailing key run counts, never one quoted in the notes, so
+ * pasting the line into a List's notes doesn't make it an Exchange. Stricter
+ * than `hasHushMarker` on purpose: the service decides what it administers
+ * from this.
+ *
+ * @param {string | null | undefined} description
+ */
+export function isExchangeDescription(description) {
+	return readRecord(description, recognise).fields.some(
+		(f) => f.key === 'Hush' && f.value.toLowerCase() === 'exchange'
+	);
+}
+
+/**
  * How an Exchange is titled on screen: its lasting name, then its year
  * ("Test Birthday · 2027"). The year is data, never part of the name.
  *

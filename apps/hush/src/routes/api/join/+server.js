@@ -1,5 +1,6 @@
 // @ts-check
 import { requireCaller } from '$lib/server/caller.js';
+import { checkLimit } from '$lib/server/rateLimit.js';
 import { redeemJoin } from '$lib/server/exchanges.js';
 import { body, respond, serviceContext } from '$lib/server/respond.js';
 
@@ -15,6 +16,7 @@ export async function POST(event) {
 	return respond('join', async () => {
 		const ctx = serviceContext(event);
 		const caller = await requireCaller(event.request, ctx.gateway);
+		await checkLimit(ctx.limiter, 'join', caller);
 		return redeemJoin(ctx, code, caller);
 	});
 }

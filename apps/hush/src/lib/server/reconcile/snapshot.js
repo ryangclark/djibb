@@ -158,16 +158,19 @@ async function findOwnedWithAudit(gateway, candidates) {
  *   hidden?: boolean
  * }} [opts]
  *   `parseBindings` overrides the bindings read from the roster (tests of
- *   the hidden side). `hidden: false` skips Claims and inboxes, for the
+ *   the hidden side). `hidden: false` skips Claims, inboxes and every audit log, for the
  *   join and link calls, which need only the Exchange and its roster.
  * @returns {Promise<Snapshot>}
  */
 export async function loadSnapshot(gateway, exchangeId, ids, opts = {}) {
 	const exchange = await gateway.readEntity(exchangeId);
-	const roster = await findOwnedWithAudit(
-		gateway,
-		await ids.acrossVersions('roster', exchangeId)
-	);
+	const rosterIds = await ids.acrossVersions('roster', exchangeId);
+	// The join and link calls read no audit logs: only a full reconcile
+	// needs them, and the join preview is reachable without signing in.
+	const roster =
+		opts.hidden === false
+			? { ...(await findOwned(gateway, rosterIds)), audit: [] }
+			: await findOwnedWithAudit(gateway, rosterIds);
 
 	const slots = new Set([
 		...(exchange?.items.map((i) => i.id) ?? []),

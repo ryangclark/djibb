@@ -1,5 +1,6 @@
 // @ts-check
 import { requireCaller } from '$lib/server/caller.js';
+import { checkLimit } from '$lib/server/rateLimit.js';
 import { bindSelf } from '$lib/server/exchanges.js';
 import {
 	body,
@@ -22,6 +23,7 @@ export async function POST(event) {
 	return respond('bind-me', async () => {
 		const ctx = serviceContext(event);
 		const caller = await requireCaller(event.request, ctx.gateway);
+		await checkLimit(ctx.limiter, 'bind-me', caller);
 		return bindSelf(ctx, exchangeId, slotId, caller);
 	});
 }

@@ -1,5 +1,6 @@
 // @ts-check
 import { previewJoin } from '$lib/server/exchanges.js';
+import { checkLimit } from '$lib/server/rateLimit.js';
 import { body, respond, serviceContext } from '$lib/server/respond.js';
 
 /**
@@ -13,7 +14,10 @@ import { body, respond, serviceContext } from '$lib/server/respond.js';
  */
 export async function POST(event) {
 	const { code } = await body(event.request);
-	return respond('join preview', () =>
-		previewJoin(serviceContext(event), code)
-	);
+	return respond('join preview', async () => {
+		const ctx = serviceContext(event);
+		// No sign-in here, so the budget is per client address.
+		await checkLimit(ctx.limiter, 'preview', event.getClientAddress());
+		return previewJoin(ctx, code);
+	});
 }

@@ -21,7 +21,7 @@
  * The service's refusal reasons (`src/lib/server/exchanges.js`), which the
  * screens turn into plain words.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down'} RefusalReason
  */
 
 /**

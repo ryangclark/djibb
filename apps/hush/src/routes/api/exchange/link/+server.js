@@ -1,5 +1,6 @@
 // @ts-check
 import { requireCaller } from '$lib/server/caller.js';
+import { checkLimit } from '$lib/server/rateLimit.js';
 import { linkForSlot } from '$lib/server/exchanges.js';
 import {
 	body,
@@ -25,6 +26,8 @@ export async function POST(event) {
 	return respond('link', async () => {
 		const ctx = serviceContext(event);
 		const caller = await requireCaller(event.request, ctx.gateway);
+		// Reissuing is the one write a person can repeat at will: tighter.
+		await checkLimit(ctx.limiter, reissue ? 'reissue' : 'link', caller);
 		return linkForSlot(ctx, exchangeId, slotId, caller, { reissue });
 	});
 }

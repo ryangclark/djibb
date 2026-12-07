@@ -6,9 +6,7 @@
  * for every service refusal.
  */
 
-import { hasHushMarker } from '$lib/records/hushMarker.js';
-
-export const EXCHANGE_KIND = 'exchange';
+import { isExchangeDescription } from '$lib/records/exchangeSettings.js';
 
 /**
  * What the Exchange sheet edits: the lasting name and the settings.
@@ -170,6 +168,8 @@ export function refusalMessage(reason, detail, { organizer } = {}) {
 			return 'This person isn’t in the exchange any more.';
 		case 'busy':
 			return 'Lots happening at once. Please try again.';
+		case 'slow-down':
+			return 'That’s a lot of tries in a short time. Wait a minute, then try again.';
 		default:
 			return 'Something went wrong. Check your connection and try again.';
 	}
@@ -253,7 +253,7 @@ export async function findExchanges({
 		const lists = await Promise.all(batch.map(readList));
 		batch.forEach((id, j) => {
 			const list = lists[j];
-			if (list && hasHushMarker(list.description, EXCHANGE_KIND)) {
+			if (list && isExchangeDescription(list.description)) {
 				found.push({ id, ...list });
 			}
 		});

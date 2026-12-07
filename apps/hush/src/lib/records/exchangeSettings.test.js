@@ -4,9 +4,22 @@ import {
 	defaultSigning,
 	exchangeTitle,
 	formatExchangeSettings,
+	isExchangeDescription,
 	parseExchangeSettings
 } from './exchangeSettings.js';
 import { hasHushMarker } from './hushMarker.js';
+
+describe('isExchangeDescription', () => {
+	it('reads the marker only from the trailing key run, never from notes', () => {
+		expect(isExchangeDescription('Mode: open\nHush: exchange')).toBe(true);
+		expect(isExchangeDescription('Hi\n\nhush :  Exchange')).toBe(true);
+		expect(
+			isExchangeDescription('Copy this line:\nHush: exchange\nand more notes')
+		).toBe(false);
+		expect(isExchangeDescription('Hush: wishlist')).toBe(false);
+		expect(isExchangeDescription(null)).toBe(false);
+	});
+});
 
 /** @type {import('./exchangeSettings.js').ExchangeSettings} */
 const BIRTHDAY = {

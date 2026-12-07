@@ -51,4 +51,4 @@ The service does not remember how far it has read each audit log. Claims logs ar
 ## Amendment (S4, GH #132)
 
 - **Roster lines are derived too:** `rosterSlot(exchange, slot)` is the item id of a slot's line in its roster, so a first write that races converges on one item.
-- **Join-link secrets use the same keyring** but are not ids: `join:<exchange>:<slot>:<generation>`, the key version first, never stored (Hush ADR 0002, S4 amendment). The `join:` prefix keeps them apart from every id kind.
+- **Join-link secrets use the same keyring** but are not ids: `join:<exchange>:<slot>:<generation>`, the key version first, never stored (Hush ADR 0002, S4 amendment). The code carries the generation in the clear (`<exchange>.<slot>.<generation>.<secret>`), so the service checks the HMAC before any read and only then compares the generation with the roster. The `join:` prefix keeps them apart from every id kind.

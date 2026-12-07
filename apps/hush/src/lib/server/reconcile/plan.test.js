@@ -151,6 +151,12 @@ describe('plan (reconcile)', () => {
 		expect(plan(snap({ rows, description: 'just a list' }), NOW)).toEqual([]);
 		expect(plan({ ...snap({ rows }), exchange: null }, NOW)).toEqual([]);
 	});
+
+	it('does nothing for a List whose marker is only quoted in its notes', () => {
+		const rows = [{ slotId: 'i/a', accountId: 'a/a' }];
+		const description = 'Paste this:\nHush: exchange\ninto your List.';
+		expect(plan(snap({ rows, description }), NOW)).toEqual([]);
+	});
 });
 
 describe('planBind', () => {
@@ -214,6 +220,11 @@ describe('planBind', () => {
 			ok: false,
 			reason: 'closed'
 		});
+	});
+
+	it('ignores a binding left on a removed slot: that account can join again', () => {
+		const s = snap({ rows: [{ slotId: 'i/removed', accountId: 'a/a' }] });
+		expect(planBind(s, 'i/a', 'a/a')).toMatchObject({ ok: true });
 	});
 });
 
@@ -297,5 +308,10 @@ describe('exchangeView', () => {
 
 	it('never counts the service as an Organizer', () => {
 		expect(exchangeView(s, SVC).organizer).toBe(false);
+	});
+
+	it('gives no slot for a binding on a removed slot', () => {
+		const gone = snap({ rows: [{ slotId: 'i/removed', accountId: 'a/a' }] });
+		expect(exchangeView(gone, 'a/a').mySlotId).toBeNull();
 	});
 });

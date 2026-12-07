@@ -32,7 +32,7 @@
  */
 
 import { formatRosterSlot } from '$lib/records/rosterSlot.js';
-import { isOpen, liveSlots } from './view.js';
+import { isOpen, liveBindings, liveSlots } from './view.js';
 
 /** @typedef {import('./snapshot.js').Snapshot} Snapshot */
 /** @typedef {import('./steps.js').Step} Step */
@@ -166,7 +166,9 @@ export function planBind(s, slotId, accountId) {
 	const holder = s.bindings.find((b) => b.slotId === slotId)?.accountId;
 	if (holder === accountId) return { ok: true, steps: [] };
 	if (holder) return { ok: false, reason: 'used' };
-	const other = s.bindings.find((b) => b.accountId === accountId);
+	// Only live slots count: a binding left on a removed slot doesn't lock
+	// its account out.
+	const other = liveBindings(s).find((b) => b.accountId === accountId);
 	if (other) return { ok: false, reason: 'elsewhere', slotId: other.slotId };
 	return {
 		ok: true,

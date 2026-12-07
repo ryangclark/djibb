@@ -14,6 +14,7 @@ server/
   joinCode.js         join codes: format, parse, constant-time check (S4)
   exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me"
   respond.js          JSON route shape: body parsing, Refusal → status, no request logging
+  rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
     gateway.js        the DjibbGateway port: types, errors, never-do allowlist, createOwned
     http.js           adapter: real djibb over @djibb/client (Bearer + Origin)
@@ -115,8 +116,11 @@ And from ADR 0006 and the 2026-12-05 design review:
       fragment and request bodies, never a URL path or query; `respond.js`
       logs only an error's name, code and message, and no refusal carries
       a code. Only the Organizer and co-organizers get one
-      (`linkForSlot`), and it is checked with `sameSecret` (constant time)
-      before anything else about the link is said.
+      (`linkForSlot`), and its secret is checked with `sameSecret`
+      (constant time) before anything is read from djibb.
+- [ ] **Every service route checks its rate limit** (`rateLimit.js`):
+      per account, per client address for the join preview, tighter for
+      reissue. The default limiter enforces nothing yet (follow-up).
 - [ ] **Never trust the Exchange List for who is in an Exchange.** Only
       the roster's lines at their derived ids (`parseRoster`), in a roster
       the service owns, bind anyone; the Exchange List gives display names

@@ -12,6 +12,7 @@
 import { error, isHttpError, json } from '@sveltejs/kit';
 import { Refusal } from './exchanges.js';
 import { serviceGateway, serviceIds } from './service.js';
+import { noLimits } from './rateLimit.js';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -53,10 +54,15 @@ export function itemId(v) {
  * The service's context for one request.
  *
  * @param {{ url: URL }} event
- * @returns {import('./exchanges.js').ServiceContext}
+ * @returns {import('./exchanges.js').ServiceContext & { limiter: import('./rateLimit.js').Limiter }}
  */
 export function serviceContext(event) {
-	return { gateway: serviceGateway(event), ids: serviceIds() };
+	return {
+		gateway: serviceGateway(event),
+		ids: serviceIds(),
+		// Not enforced yet: the production mechanism is a follow-up.
+		limiter: noLimits
+	};
 }
 
 /**

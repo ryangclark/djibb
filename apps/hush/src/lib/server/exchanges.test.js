@@ -7,7 +7,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createMemoryDjibb } from './djibb/memory.js';
-import { SERVICE_ACCOUNT_ID, initListMutation } from './djibb/gateway.js';
+import {
+	GatewayError,
+	SERVICE_ACCOUNT_ID,
+	initListMutation
+} from './djibb/gateway.js';
 import { ids } from './ids.js';
 import { formatJoinCode, parseJoinCode } from './joinCode.js';
 import { formatExchangeSettings } from '$lib/records/exchangeSettings.js';
@@ -21,6 +25,32 @@ import {
 } from './exchanges.js';
 
 const ring = { current: 'A', keys: { A: 'test-key-A-0123456789abcdef' } };
+
+/**
+ * The same context, recording every entity read and audit-log read.
+ *
+ * @param {import('./exchanges.js').ServiceContext} ctx
+ */
+function counting(ctx) {
+	/** @type {string[]} */
+	const reads = [];
+	/** @type {string[]} */
+	const audits = [];
+	const gateway = {
+		...ctx.gateway,
+		/** @param {string} id */
+		readEntity: (id) => {
+			reads.push(id);
+			return ctx.gateway.readEntity(id);
+		},
+		/** @param {string} id */
+		readAudit: (id) => {
+			audits.push(id);
+			return ctx.gateway.readAudit(id);
+		}
+	};
+	return { ctx: { ...ctx, gateway }, reads, audits };
+}
 
 const EX = 'l/TestBirthdayExchangeA';
 const ORG = 'a/ryan';
@@ -209,6 +239,7 @@ describe('Open Exchange with join links', () => {
 			}),
 			formatJoinCode({ ...parsed, slotId: SLOT.joe }),
 			formatJoinCode({ ...parsed, exchangeId: 'l/SomeOtherListAAAAAAAA' }),
+			formatJoinCode({ ...parsed, generation: 2 }),
 			'not a code'
 		]) {
 			expect((await refused(previewJoin(ctx, bad))).reason).toBe(
@@ -218,6 +249,80 @@ describe('Open Exchange with join links', () => {
 				'invalid-link'
 			);
 		}
+	});
+
+	it('refuses a forged code before reading anything from djibb', async () => {
+		const { ctx } = await openExchange();
+		const { code } = await linkForSlot(ctx, EX, SLOT.may, ORG);
+		const parsed = /** @type {import('./joinCode.js').JoinCode} */ (
+			parseJoinCode(code)
+		);
+		const counted = counting(ctx);
+		const forged = formatJoinCode({
+			...parsed,
+			secret:
+				parsed.secret.slice(0, -1) + (parsed.secret.at(-1) === 'A' ? 'B' : 'A')
+		});
+		await refused(previewJoin(counted.ctx, forged));
+		await refused(redeemJoin(counted.ctx, forged, MAY));
+		await refused(previewJoin(counted.ctx, 'not a code'));
+		expect(counted.reads).toEqual([]);
+	});
+
+	it('reads no audit log for the preview, a join or a link', async () => {
+		const { ctx } = await openExchange();
+		await reconcileExchange(ctx, EX, ORG); // the roster exists
+		const counted = counting(ctx);
+		const { code } = await linkForSlot(counted.ctx, EX, SLOT.may, ORG);
+		await previewJoin(counted.ctx, code);
+		await redeemJoin(counted.ctx, code, MAY);
+		expect(counted.audits).toEqual([]);
+	});
+
+	it('answers a List the service may not read (403) as an invalid link, not an error', async () => {
+		const { ctx } = await openExchange();
+		const { code } = await linkForSlot(ctx, EX, SLOT.may, ORG);
+		const denied = {
+			...ctx,
+			gateway: {
+				...ctx.gateway,
+				/** @param {string} id */
+				readEntity: async (id) => {
+					if (id === EX)
+						throw new GatewayError('forbidden', `read ${id}: 403`, {
+							status: 403
+						});
+					return ctx.gateway.readEntity(id);
+				}
+			}
+		};
+		expect((await refused(previewJoin(denied, code))).reason).toBe(
+			'invalid-link'
+		);
+		expect((await refused(redeemJoin(denied, code, MAY))).reason).toBe(
+			'invalid-link'
+		);
+		expect((await refused(linkForSlot(denied, EX, SLOT.may, ORG))).reason).toBe(
+			'not-found'
+		);
+	});
+
+	it('a card deleted and re-added: the old account can join the new slot', async () => {
+		const { world, ctx } = await openExchange();
+		const first = await linkForSlot(ctx, EX, SLOT.may, ORG);
+		await redeemJoin(ctx, first.code, MAY);
+		// The Organizer deletes May's card and adds her again.
+		/** @type {any} */ (world.entities.get(EX)).elements.get(
+			SLOT.may
+		).archived = true;
+		const NEW_MAY = 'i/SlotMayAgainAAAAAAAAA';
+		await world.gateway(ORG).apply(EX, [slotItem(NEW_MAY, 'Aunt May')]);
+		const again = await linkForSlot(ctx, EX, NEW_MAY, ORG);
+		expect(await redeemJoin(ctx, again.code, MAY)).toEqual({
+			exchangeId: EX,
+			slotId: NEW_MAY
+		});
+		expect((await reconcileExchange(ctx, EX, MAY)).mySlotId).toBe(NEW_MAY);
 	});
 
 	it('only the Organizer and co-organizers get links', async () => {
@@ -319,6 +424,39 @@ describe('Open Exchange with join links', () => {
 		]);
 		// The link still works for whoever it was meant for.
 		expect((await redeemJoin(ctx, code, 'a/realmay')).slotId).toBe(SLOT.may);
+	});
+
+	it('when both of an account’s racing joins back out, it is told to try again, not "already joined"', async () => {
+		const { world, ctx } = await openExchange();
+		await reconcileExchange(ctx, EX, ORG);
+		const { code } = await linkForSlot(ctx, EX, SLOT.may, ORG);
+		const rosterId = await ctx.ids.roster(EX);
+		const joeLine = await ctx.ids.rosterSlot(EX, SLOT.joe);
+		/** @param {string} description */
+		const joeLineAs = (description) => ({
+			type: 'item',
+			id: joeLine,
+			name: SLOT.joe,
+			description,
+			parentId: rosterId,
+			childIds: [],
+			referencesEntityId: null,
+			value: { value: 0, target_value: 0, unit: '' },
+			archived: false
+		});
+		const roster = () =>
+			/** @type {any} */ (world.entities.get(rosterId)).elements;
+		// May's other join lands just before this one…
+		world.interleave(() =>
+			roster().set(joeLine, joeLineAs(`Link: 1\nAccount: ${MAY}`))
+		);
+		// …and backs out just as this one backs out too.
+		world.interleave(() => roster().set(joeLine, joeLineAs('Link: 1')));
+		const lost = await refused(redeemJoin(ctx, code, MAY));
+		expect(lost.reason).toBe('busy');
+		expect(
+			(await reconcileExchange(ctx, EX, ORG)).slots?.some((s) => s.joined)
+		).toBe(false);
 	});
 
 	it('one account redeeming two links at once ends in at most one slot', async () => {
