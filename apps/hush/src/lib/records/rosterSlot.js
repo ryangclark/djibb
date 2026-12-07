@@ -10,6 +10,8 @@
  *     Account: a/…
  *     Wishlist: l/…
  *     Lens: l/…
+ *     Unshared: l/…
+ *     Revoked: yes
  *
  * - `Link:` the join link's generation. The link itself is never stored:
  *   it is derived from the service's key, the Exchange, the slot and this
@@ -18,7 +20,14 @@
  * - `Account:` the account bound to the slot: the only source the service
  *   trusts for who is in an Exchange. No line: nobody has joined.
  * - `Wishlist:` / `Lens:` the shared list the participant brought, after
- *   the edit-access proof (a later slice). None: a giver only.
+ *   the edit-access proof (S5). None: a giver only.
+ * - `Unshared:` (repeatable) a list this slot used to bring, whose `viewer`
+ *   grants the service still owes a revoke for (S5). A tombstone: it
+ *   lives in the roster, not in a call's memory, so a revoke that a racing
+ *   reconcile undid, or a call that died after the roster write, is redone
+ *   by the next reconcile. Cleared once a reconcile reads the list clean.
+ * - `Revoked:` on a line whose slot was removed from the Exchange List:
+ *   everything it reached has been revoked, so it is planned no more.
  *
  * Trust rules (in this reader): the roster has no members, so only the
  * service can write it, and `loadSnapshot` reads it only from an entity the
@@ -35,6 +44,8 @@ import { readRecord, writeRecord } from './codec.js';
  * @property {string | null} accountId
  * @property {string | null} wishlistId
  * @property {string | null} lensId
+ * @property {string[]} unshared Lists still owed a revoke, in order, once each.
+ * @property {boolean} revoked A removed slot's revokes are done.
  */
 
 /** @type {Record<string, string>} */
@@ -42,7 +53,9 @@ const KEYS = {
 	link: 'Link',
 	account: 'Account',
 	wishlist: 'Wishlist',
-	lens: 'Lens'
+	lens: 'Lens',
+	unshared: 'Unshared',
+	revoked: 'Revoked'
 };
 
 /** @param {string} key */
@@ -68,7 +81,15 @@ export function parseRosterSlot(description) {
 		link,
 		accountId: idOrNull(first.Account, ACCOUNT_RE),
 		wishlistId: idOrNull(first.Wishlist, LIST_RE),
-		lensId: idOrNull(first.Lens, LIST_RE)
+		lensId: idOrNull(first.Lens, LIST_RE),
+		unshared: [
+			...new Set(
+				fields
+					.filter((f) => f.key === 'Unshared' && LIST_RE.test(f.value))
+					.map((f) => f.value)
+			)
+		],
+		revoked: (first.Revoked ?? '').toLowerCase() === 'yes'
 	};
 }
 
@@ -76,10 +97,19 @@ export function parseRosterSlot(description) {
  * @param {RosterSlot} slot
  * @returns {string}
  */
-export function formatRosterSlot({ link, accountId, wishlistId, lensId }) {
+export function formatRosterSlot({
+	link,
+	accountId,
+	wishlistId,
+	lensId,
+	unshared = [],
+	revoked = false
+}) {
 	const fields = [{ key: 'Link', value: String(link) }];
 	if (accountId) fields.push({ key: 'Account', value: accountId });
 	if (wishlistId) fields.push({ key: 'Wishlist', value: wishlistId });
 	if (lensId) fields.push({ key: 'Lens', value: lensId });
+	for (const id of new Set(unshared)) fields.push({ key: 'Unshared', value: id });
+	if (revoked) fields.push({ key: 'Revoked', value: 'yes' });
 	return writeRecord({ notes: '', fields }, recognise);
 }

@@ -14,8 +14,13 @@
 //   5. Aunt May linking Cousin Joe's Wishlist (which she can only view) is
 //      refused 403 `cant-edit`; the roster still records her own.
 //   6. Cousin Joe stops sharing: the others lose `viewer` on his list.
+//   7. An editor's link shares nothing: Joe makes Aunt May an editor of his
+//      list (Hush is still admin there) and she links it; Ryan gets no role.
+//      Promoted to admin, the next reconcile shares it; demoted, it's revoked.
+//   (The reconcile race and a share call dying mid-way are covered in
+//   apps/hush/src/lib/server/exchanges.test.js.)
 import { test, expect } from '@playwright/test';
-import { newAccount, djibbRole, djibbPull, closeAccounts } from '../lib/accounts.mjs';
+import { newAccount, djibbRole, djibbPull, djibbSetRole, closeAccounts } from '../lib/accounts.mjs';
 import { rosterLines } from '../lib/hushRoster.mjs';
 import { stack } from '../lib/stack.mjs';
 
@@ -130,12 +135,25 @@ for (const slot of SLOTS) {
         wishlist[slot] = id;
 
         await page.goto(`${stack().urls.hush}${exchangePath()}`);
-        const shared = page.waitForResponse(r => r.url() === `${stack().urls.hush}/api/exchange/share` && r.request().method() === 'POST');
+        // The client links first; Hush isn't an admin of the new Wishlist
+        // yet, so the service asks for that, the owner's client grants it,
+        // and links again.
+        /** @type {any[]} */
+        const answers = [];
+        const onResponse = async r => {
+            if (r.url() === `${stack().urls.hush}/api/exchange/share` && r.request().method() === 'POST') {
+                answers.push({ status: r.status(), body: await r.json().catch(() => null) });
+            }
+        };
+        page.on('response', onResponse);
         await page.getByRole('button', { name: 'Share my list' }).click();
-        const res = await shared;
-        expect(res.status()).toBe(200);
-        expect(await res.json()).toMatchObject({ listId: id, visible: true });
         await expect(page.getByText('Your list is shared. Everyone here can see it.')).toBeVisible();
+        page.off('response', onResponse);
+        expect(answers.map(a => [a.status, a.body?.waitingFor ?? null])).toEqual([
+            [200, 'service'],
+            [200, null],
+        ]);
+        expect(answers.at(-1).body).toMatchObject({ listId: id, visible: true });
 
         // djibb: the owner made the service admin; the owner is still owner.
         expect(await djibbRole(account.hush.token, id, 'a/hush')).toBe('admin');
@@ -214,4 +232,43 @@ test('stopping sharing takes viewer back from the others', async () => {
     }
     // The other two still read each other.
     expect(await djibbRole(b.hush.token, wishlist['Aunt May'], org.hush.accountId)).toBe('viewer');
+});
+
+/** Reconcile as `account`, through the service's own route. */
+async function reconcileAs(account) {
+    const res = await account.page.request.post(`${stack().urls.hush}/api/exchange/reconcile`, {
+        headers: { Authorization: `Bearer ${account.hush.token}` },
+        data: { exchangeId },
+    });
+    expect(res.status()).toBe(200);
+    return res.json();
+}
+
+test('an editor’s link shares nothing, though Hush is still admin on that list for its owner', async () => {
+    const joes = wishlist['Cousin Joe'];
+    // Hush stayed admin on Joe's list after he stopped sharing it. Joe makes
+    // Aunt May an editor of it (a parent and a child, say).
+    expect(await djibbRole(c.hush.token, joes, 'a/hush')).toBe('admin');
+    await djibbSetRole(c.hush, joes, b.hush.accountId, 'editor');
+
+    const res = await b.page.request.post(`${stack().urls.hush}/api/exchange/share`, {
+        headers: { Authorization: `Bearer ${b.hush.token}` },
+        data: { exchangeId, wishlistId: joes },
+    });
+    expect(res.status()).toBe(200);
+    expect(await res.json()).toMatchObject({ listId: joes, visible: false, waitingFor: 'owner' });
+    // Linked (the grid points at it), but Ryan gets nothing on Joe's list.
+    expect(await djibbRole(c.hush.token, joes, org.hush.accountId)).toBeNull();
+    expect((await reconcileAs(b)).myList).toEqual({ id: joes, visible: false, waitingFor: 'owner' });
+    expect(await djibbRole(c.hush.token, joes, org.hush.accountId)).toBeNull();
+
+    // Joe makes May an admin: the next reconcile shares it.
+    await djibbSetRole(c.hush, joes, b.hush.accountId, 'admin');
+    await reconcileAs(org);
+    expect(await djibbRole(c.hush.token, joes, org.hush.accountId)).toBe('viewer');
+
+    // Joe demotes her again: the next reconcile takes it back.
+    await djibbSetRole(c.hush, joes, b.hush.accountId, 'editor');
+    await reconcileAs(org);
+    expect(await djibbRole(c.hush.token, joes, org.hush.accountId)).toBeNull();
 });

@@ -8,7 +8,7 @@
 //   await ryan.signInDjibbCom();      // djibb.com session cookie
 //   await djibbRole(ryan.hush.token, listId, ryan.hush.accountId);  // via djibb pull
 import { createTransport, bearerToken } from '@djibb/client/transport';
-import { pullEntity } from '@djibb/client/oneshot';
+import { newOneShotClient, pullEntity, pushMutation } from '@djibb/client/oneshot';
 import { stack } from './stack.mjs';
 
 let seq = 0;
@@ -213,6 +213,34 @@ export async function djibbMembers(token, entityId) {
  */
 export async function djibbRole(token, entityId, accountId) {
     return (await djibbMembers(token, entityId))[accountId] ?? null;
+}
+
+/**
+ * A human's own role write on an entity they own or administer, as their
+ * client sends it: `changeMemberRole` guarded by the target's current role.
+ * Throws `PushRefusedError` on a refusal.
+ *
+ * @param {{ token: string, accountId: string }} actor  e.g. `account.hush`
+ * @param {string} entityId
+ * @param {string} targetAccountId
+ * @param {string} role
+ */
+export async function djibbSetRole(actor, entityId, targetAccountId, role) {
+    const { urls } = stack();
+    const transport = createTransport({
+        baseUrl: urls.worker,
+        credential: bearerToken(actor.token, { origin: urls.hush }),
+    });
+    const expectedRole = await djibbRole(actor.token, entityId, targetAccountId);
+    await pushMutation(transport, {
+        client: newOneShotClient(),
+        kind: 'list',
+        entityId,
+        name: 'changeMemberRole',
+        args: { listId: entityId, targetAccountId, role, expectedRole },
+        accountId: actor.accountId,
+        profileID: 'e2e',
+    });
 }
 
 /**

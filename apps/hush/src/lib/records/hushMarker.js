@@ -24,10 +24,20 @@ const recognise = (key) => (key.toLowerCase() === 'hush' ? 'Hush' : null);
  * @param {string} kind
  */
 export function hasHushMarker(description, kind) {
-	const want = kind.toLowerCase();
-	return (description ?? '').split(/\r?\n/).some((line) => {
+	return hushMarkerKinds(description).includes(kind.toLowerCase());
+}
+
+/**
+ * Every kind a description is marked with, lower-cased, by the same loose
+ * reading as `hasHushMarker`.
+ *
+ * @param {string | null | undefined} description
+ * @returns {string[]}
+ */
+export function hushMarkerKinds(description) {
+	return (description ?? '').split(/\r?\n/).flatMap((line) => {
 		const m = /^\s*hush\s*:\s*(.*?)\s*$/i.exec(line);
-		return m !== null && m[1].toLowerCase() === want;
+		return m ? [m[1].toLowerCase()] : [];
 	});
 }
 

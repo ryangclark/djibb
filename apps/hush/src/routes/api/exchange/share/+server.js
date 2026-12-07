@@ -24,11 +24,11 @@ export async function POST(event) {
 		input.wishlistId === null ? null : listId(input.wishlistId, 'wishlistId');
 	return respond('share', async () => {
 		const ctx = serviceContext(event);
-		const { accountId, proveRole } = await requireCallerWithProof(
+		const { accountId, proveList } = await requireCallerWithProof(
 			event.request,
 			ctx.gateway
 		);
 		await checkLimit(ctx.limiter, 'share', accountId);
-		return shareList(ctx, exchangeId, accountId, { wishlistId, proveRole });
+		return shareList(ctx, exchangeId, accountId, { wishlistId, proveList });
 	});
 }

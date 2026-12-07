@@ -211,6 +211,8 @@ export function refusalMessage(reason, detail, { organizer } = {}) {
 			return 'You can only share a list you can edit.';
 		case 'not-joined':
 			return 'Take your place in this exchange first, then share your list.';
+		case 'not-shareable':
+			return 'That isn’t a wishlist, so it can’t be shared here.';
 		default:
 			return 'Something went wrong. Check your connection and try again.';
 	}

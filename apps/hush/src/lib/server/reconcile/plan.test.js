@@ -9,8 +9,7 @@ import {
 	planBind,
 	planRelease,
 	planReissue,
-	planShare,
-	planUnshared
+	planShare
 } from './plan.js';
 import { exchangeView } from './view.js';
 
@@ -19,16 +18,26 @@ const ROSTER = 'l/ROSTER';
 const SVC = 'a/hush';
 
 /**
+ * @typedef {object} SharedSpec
+ * @property {string} [service] The service's role.
+ * @property {Record<string, string | null>} [members] Roles to set (`null` removes).
+ * @property {string[]} [granted] Accounts the service made `viewer` (in the role log).
+ * @property {import('./snapshot.js').RoleEvent[]} [log] Role-log entries after those.
+ */
+
+/**
  * @param {object} [o]
  * @param {string} [o.serviceRole]
  * @param {boolean} [o.roster] Whether the roster exists.
- * @param {{ slotId: string, link?: number, accountId?: string | null, wishlistId?: string | null, lensId?: string | null }[]} [o.rows]
+ * @param {{ slotId: string, link?: number, accountId?: string | null, wishlistId?: string | null, lensId?: string | null, unshared?: string[], revoked?: boolean }[]} [o.rows]
  * @param {string[]} [o.slots] Live slot item ids on the Exchange List.
  * @param {string} [o.description]
  * @param {Record<string, string>} [o.pointers] Slot id → the display
  *   pointer (`references_entity_id`) its Exchange List item carries now.
- * @param {Record<string, string | null>} [o.shared] Shared list id → the
- *   service's role on it, or `null` when it can't read it. Absent: not read.
+ * @param {Record<string, string | null | SharedSpec>} [o.shared] Shared
+ *   list id → the service's role on it (or a fuller spec), or `null` when it
+ *   can't read it. Absent: not read. Every account a roster row brings the
+ *   list with is its `owner`, unless `members` says otherwise.
  * @returns {import('./snapshot.js').Snapshot}
  */
 function snap({
@@ -45,7 +54,9 @@ function snap({
 			link: r.link ?? 1,
 			accountId: r.accountId ?? null,
 			wishlistId: r.wishlistId ?? null,
-			lensId: r.lensId ?? null
+			lensId: r.lensId ?? null,
+			unshared: r.unshared ?? [],
+			revoked: r.revoked ?? false
 		};
 		return {
 			slotId: r.slotId,
@@ -113,21 +124,42 @@ function snap({
 				lensId: r.lensId
 			})),
 		sharedLists: Object.fromEntries(
-			Object.entries(shared).map(([id, role]) => [
-				id,
-				role === null
-					? null
-					: {
-							rules: {
-								authorized_accounts: {
-									'a/owner-of-it': { role: 'owner' },
-									[SVC]: { role: /** @type {any} */ (role) }
-								},
-								default_role: 'restricted',
-								set_by: 'user'
-							}
-						}
-			])
+			Object.entries(shared).map(([id, spec]) => {
+				if (spec === null) return [id, null];
+				const o = typeof spec === 'string' ? { service: spec } : spec;
+				// Whoever brings a list owns it, unless `members` says otherwise.
+				/** @type {Record<string, { role: any }>} */
+				const accounts = {};
+				for (const r of rows) {
+					const list = r.lensId ?? r.wishlistId;
+					if (list === id && r.accountId) accounts[r.accountId] = { role: 'owner' };
+				}
+				if (o.service) accounts[SVC] = { role: o.service };
+				for (const a of o.granted ?? []) accounts[a] = { role: 'viewer' };
+				for (const [a, role] of Object.entries(o.members ?? {})) {
+					if (role === null) delete accounts[a];
+					else accounts[a] = { role };
+				}
+				return [
+					id,
+					{
+						rules: {
+							authorized_accounts: accounts,
+							default_role: 'restricted',
+							set_by: 'user'
+						},
+						roleLog: [
+							...(o.granted ?? []).map((a) => ({
+								author: SVC,
+								name: 'changeMemberRole',
+								target: a,
+								role: 'viewer'
+							})),
+							...(o.log ?? [])
+						]
+					}
+				];
+			})
 		),
 		claims: {},
 		inboxes: {}
@@ -182,6 +214,15 @@ const pointer = (slotId, to, from = null) => ({
  */
 const ofType = (steps, type) => steps.filter((s) => s.type === type);
 
+/**
+ * The writes to roster lines.
+ *
+ * @param {import('./steps.js').Step[]} steps
+ * @returns {any[]}
+ */
+const rosterWrites = (steps) =>
+	steps.filter((s) => s.type === 'ensureItemFields' && s.entityId === ROSTER);
+
 const NOW = new Date('2026-12-06T12:00:00Z');
 
 describe('plan (reconcile)', () => {
@@ -218,9 +259,21 @@ describe('plan (reconcile)', () => {
 		]);
 	});
 
-	it('does nothing for a binding whose slot is gone from the Exchange List', () => {
+	it('grants nothing for a binding whose slot is gone, and marks it Revoked once (nothing was in reach)', () => {
 		const s = snap({ rows: [{ slotId: 'i/gone', accountId: 'a/x' }] });
-		expect(plan(s, NOW)).toEqual([]);
+		expect(plan(s, NOW)).toEqual([
+			{
+				type: 'ensureItemFields',
+				entityId: ROSTER,
+				itemId: 'i/roster-i/gone',
+				fields: { description: 'Link: 1\nAccount: a/x\nRevoked: yes' },
+				plannedFrom: { description: 'Link: 1\nAccount: a/x' }
+			}
+		]);
+		const marked = snap({
+			rows: [{ slotId: 'i/gone', accountId: 'a/x', revoked: true }]
+		});
+		expect(plan(marked, NOW)).toEqual([]);
 	});
 
 	it('does nothing while the service is not admin, or for a List that is not an Exchange', () => {
@@ -328,13 +381,24 @@ describe('plan (shared lists, S5)', () => {
 		expect(ofType(plan(snap(three), NOW), 'ensureItemFields')).toEqual([]);
 	});
 
+	// The same three after the service granted everyone, as djibb's role
+	// log records it.
+	const granted = {
+		...three,
+		shared: {
+			'l/WA': { service: 'admin', granted: ['a/b', 'a/c'] },
+			'l/WB': { service: 'admin', granted: ['a/a', 'a/c'] },
+			'l/WC': { service: 'admin', granted: ['a/a', 'a/b'] }
+		}
+	};
+	const cGone = {
+		...granted,
+		slots: ['i/a', 'i/b'],
+		pointers: { 'i/a': 'l/WA', 'i/b': 'l/WB' }
+	};
+
 	it('revokes on a removed slot: its account loses viewer on the lists still shared, and its list stops being shared', () => {
-		const s = snap({
-			...three,
-			slots: ['i/a', 'i/b'],
-			pointers: { 'i/a': 'l/WA', 'i/b': 'l/WB' }
-		});
-		const steps = plan(s, NOW);
+		const steps = plan(snap(cGone), NOW);
 		expect(ofType(steps, 'ensureAbsent')).toEqual([
 			revoke('l/WA', 'a/c'),
 			revoke('l/WB', 'a/c'),
@@ -347,6 +411,108 @@ describe('plan (shared lists, S5)', () => {
 				(st) => st.entityId === 'l/WC' || st.accountId === 'a/c'
 			)
 		).toEqual([]);
+		// Not marked done yet: a later reconcile has to read it clean first.
+		expect(rosterWrites(steps)).toEqual([]);
+	});
+
+	it('marks a removed slot Revoked once a reconcile reads it clean, then plans nothing for it again', () => {
+		const clean = snap({
+			...cGone,
+			shared: {
+				'l/WA': { service: 'admin', granted: ['a/b'] },
+				'l/WB': { service: 'admin', granted: ['a/a'] },
+				'l/WC': 'admin'
+			}
+		});
+		const steps = plan(clean, NOW);
+		expect(ofType(steps, 'ensureAbsent')).toEqual([]);
+		expect(rosterWrites(steps)).toEqual([
+			{
+				type: 'ensureItemFields',
+				entityId: ROSTER,
+				itemId: 'i/roster-i/c',
+				fields: {
+					description: 'Link: 1\nAccount: a/c\nWishlist: l/WC\nRevoked: yes'
+				},
+				plannedFrom: { description: 'Link: 1\nAccount: a/c\nWishlist: l/WC' }
+			}
+		]);
+		// Marked: even a stray grant is no longer this line's business.
+		const marked = snap({
+			...cGone,
+			rows: cGone.rows.map((r) =>
+				r.slotId === 'i/c' ? { ...r, revoked: true } : r
+			)
+		});
+		expect(ofType(plan(marked, NOW), 'ensureAbsent')).toEqual([]);
+		expect(rosterWrites(plan(marked, NOW))).toEqual([]);
+	});
+
+	it('never revokes a viewer a human granted, even one the service granted first', () => {
+		const s = snap({
+			...cGone,
+			shared: {
+				...granted.shared,
+				// Ryan re-granted c himself after the service did.
+				'l/WA': {
+					service: 'admin',
+					granted: ['a/b', 'a/c'],
+					log: [
+						{ author: 'a/a', name: 'changeMemberRole', target: 'a/c', role: 'viewer' }
+					]
+				},
+				// A whole-set rewrite by a human touches everyone.
+				'l/WB': {
+					service: 'admin',
+					granted: ['a/a', 'a/c'],
+					log: [{ author: 'a/b', name: 'setListAuthRules', target: null, role: null }]
+				}
+			}
+		});
+		expect(ofType(plan(s, NOW), 'ensureAbsent')).toEqual([
+			revoke('l/WC', 'a/a'),
+			revoke('l/WC', 'a/b')
+		]);
+	});
+
+	it('grants only for a link by an admin or owner of the list: an editor’s link is recorded, not shared', () => {
+		const s = snap({
+			...three,
+			shared: {
+				// a/a is only an editor on l/WA; its owner is someone else.
+				'l/WA': { service: 'admin', members: { 'a/a': 'editor', 'a/v': 'owner' } },
+				'l/WB': { service: 'admin', members: { 'a/b': 'admin', 'a/v': 'owner' } },
+				'l/WC': 'admin'
+			}
+		});
+		expect(
+			ofType(plan(s, NOW), 'ensureRole').filter((st) => st.entityId !== EX)
+		).toEqual([
+			grant('l/WB', 'a/a'),
+			grant('l/WB', 'a/c'),
+			grant('l/WC', 'a/a'),
+			grant('l/WC', 'a/b')
+		]);
+	});
+
+	it('revokes what it granted once the linker is demoted', () => {
+		const s = snap({
+			...granted,
+			shared: {
+				...granted.shared,
+				'l/WA': {
+					service: 'admin',
+					granted: ['a/b', 'a/c'],
+					members: { 'a/a': 'editor', 'a/v': 'owner' }
+				}
+			}
+		});
+		const steps = plan(s, NOW);
+		expect(ofType(steps, 'ensureAbsent')).toEqual([
+			revoke('l/WA', 'a/b'),
+			revoke('l/WA', 'a/c')
+		]);
+		expect(steps.some((st) => st.type === 'ensureRole' && st.entityId === 'l/WA')).toBe(false);
 	});
 
 	it('revokes nothing for a removed slot whose account or list is still in through a live one', () => {
@@ -364,8 +530,112 @@ describe('plan (shared lists, S5)', () => {
 		expect(ofType(plan(s, NOW), 'ensureAbsent')).toEqual([]);
 	});
 
-	it('does nothing to shared lists while the Exchange is not open', () => {
-		expect(plan(snap({ ...three, serviceRole: 'viewer' }), NOW)).toEqual([]);
+	it('grants nothing while the Exchange is not open, and leaves standing grants for closing (S18)', () => {
+		expect(plan(snap({ ...granted, serviceRole: 'viewer' }), NOW)).toEqual([]);
+	});
+
+	it('still revokes what it owes while the Exchange is not open', () => {
+		const s = snap({
+			...granted,
+			serviceRole: 'viewer',
+			slots: ['i/a', 'i/b'],
+			pointers: { 'i/a': 'l/WA', 'i/b': 'l/WB' }
+		});
+		expect(ofType(plan(s, NOW), 'ensureAbsent')).toEqual([
+			revoke('l/WA', 'a/c'),
+			revoke('l/WB', 'a/c'),
+			revoke('l/WC', 'a/a'),
+			revoke('l/WC', 'a/b')
+		]);
+	});
+});
+
+describe('plan (Unshared: tombstones)', () => {
+	// a used to bring l/W1, which the service shared with b and c.
+	const rows = [
+		{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA', unshared: ['l/W1'] },
+		{ slotId: 'i/b', accountId: 'a/b' },
+		{ slotId: 'i/c', accountId: 'a/c' }
+	];
+	const pointers = { 'i/a': 'l/WA' };
+	const owing = {
+		rows,
+		pointers,
+		shared: {
+			'l/WA': { service: 'admin', granted: ['a/b', 'a/c'] },
+			'l/W1': {
+				service: 'admin',
+				members: { 'a/a': 'owner' },
+				granted: ['a/b', 'a/c']
+			}
+		}
+	};
+
+	it('revokes the viewers it granted on a list nobody brings any more, and keeps the tombstone', () => {
+		const steps = plan(snap(owing), NOW);
+		expect(ofType(steps, 'ensureAbsent')).toEqual([
+			revoke('l/W1', 'a/b'),
+			revoke('l/W1', 'a/c')
+		]);
+		expect(rosterWrites(steps)).toEqual([]);
+	});
+
+	it('clears the tombstone once a reconcile reads the list clean', () => {
+		const clean = snap({
+			...owing,
+			shared: { ...owing.shared, 'l/W1': { service: 'admin', members: { 'a/a': 'owner' } } }
+		});
+		const steps = plan(clean, NOW);
+		expect(ofType(steps, 'ensureAbsent')).toEqual([]);
+		expect(rosterWrites(steps)).toEqual([
+			{
+				type: 'ensureItemFields',
+				entityId: ROSTER,
+				itemId: 'i/roster-i/a',
+				fields: { description: 'Link: 1\nAccount: a/a\nWishlist: l/WA' },
+				plannedFrom: {
+					description: 'Link: 1\nAccount: a/a\nWishlist: l/WA\nUnshared: l/W1'
+				}
+			}
+		]);
+	});
+
+	it('clears it with nothing to revoke when the list is out of reach, or brought again', () => {
+		for (const w1 of [null, 'viewer']) {
+			const s = snap({ ...owing, shared: { ...owing.shared, 'l/W1': w1 } });
+			expect(ofType(plan(s, NOW), 'ensureAbsent')).toEqual([]);
+			expect(rosterWrites(plan(s, NOW))).toHaveLength(1);
+		}
+		// c brings l/W1 now, as its owner: the old link's grants are the new
+		// link's, nothing is owed.
+		const again = snap({
+			...owing,
+			rows: [...rows.slice(0, 2), { slotId: 'i/c', accountId: 'a/c', wishlistId: 'l/W1' }],
+			shared: {
+				...owing.shared,
+				'l/W1': {
+					service: 'admin',
+					granted: ['a/b', 'a/a'],
+					members: { 'a/c': 'owner' }
+				}
+			}
+		});
+		expect(
+			ofType(plan(again, NOW), 'ensureAbsent').filter((st) => st.entityId === 'l/W1')
+		).toEqual([]);
+		expect(rosterWrites(plan(again, NOW))).toHaveLength(1);
+	});
+
+	it('keeps the tombstone when the list was not read at all', () => {
+		const unread = snap({ ...owing, shared: { 'l/WA': owing.shared['l/WA'] } });
+		expect(rosterWrites(plan(unread, NOW))).toEqual([]);
+	});
+
+	it('revokes on a closed Exchange too', () => {
+		expect(ofType(plan(snap({ ...owing, serviceRole: 'viewer' }), NOW), 'ensureAbsent')).toEqual([
+			revoke('l/W1', 'a/b'),
+			revoke('l/W1', 'a/c')
+		]);
 	});
 });
 
@@ -388,7 +658,7 @@ describe('planShare', () => {
 		});
 	});
 
-	it('replaces a lens and an earlier list, and clears them for "stop sharing"', () => {
+	it('replaces a lens and an earlier list, and clears them for "stop sharing", leaving a tombstone for the old list', () => {
 		const s = snap({
 			rows: [
 				{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/W1', lensId: 'l/L1' }
@@ -397,13 +667,54 @@ describe('planShare', () => {
 		expect(planShare(s, 'i/a', 'l/W2')).toMatchObject({
 			ok: true,
 			steps: [
-				{ fields: { description: 'Link: 1\nAccount: a/a\nWishlist: l/W2' } }
+				{
+					fields: {
+						description: 'Link: 1\nAccount: a/a\nWishlist: l/W2\nUnshared: l/L1'
+					}
+				}
 			]
 		});
 		expect(planShare(s, 'i/a', null)).toMatchObject({
 			ok: true,
-			steps: [{ fields: { description: 'Link: 1\nAccount: a/a' } }]
+			steps: [{ fields: { description: 'Link: 1\nAccount: a/a\nUnshared: l/L1' } }]
 		});
+	});
+
+	it('keeps earlier tombstones, and drops one for a list brought back', () => {
+		const s = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/W2', unshared: ['l/W1'] }
+			]
+		});
+		expect(planShare(s, 'i/a', 'l/W3')).toMatchObject({
+			steps: [
+				{
+					fields: {
+						description:
+							'Link: 1\nAccount: a/a\nWishlist: l/W3\nUnshared: l/W1\nUnshared: l/W2'
+					}
+				}
+			]
+		});
+		expect(planShare(s, 'i/a', 'l/W1')).toMatchObject({
+			steps: [
+				{
+					fields: {
+						description: 'Link: 1\nAccount: a/a\nWishlist: l/W1\nUnshared: l/W2'
+					}
+				}
+			]
+		});
+	});
+
+	it('lets a closed Exchange stop sharing, and nothing else', () => {
+		const rows = [{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/W1' }];
+		const closed = snap({ rows, serviceRole: 'viewer' });
+		expect(planShare(closed, 'i/a', null)).toMatchObject({
+			ok: true,
+			steps: [{ fields: { description: 'Link: 1\nAccount: a/a\nUnshared: l/W1' } }]
+		});
+		expect(planShare(closed, 'i/a', 'l/W2')).toEqual({ ok: false, reason: 'closed' });
 	});
 
 	it('is a no-op when the line already says so', () => {
@@ -422,34 +733,6 @@ describe('planShare', () => {
 			ok: false,
 			reason: 'gone'
 		});
-	});
-});
-
-describe('planUnshared', () => {
-	const after = {
-		rows: [
-			{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/W2' },
-			{ slotId: 'i/b', accountId: 'a/b', wishlistId: 'l/WB' },
-			{ slotId: 'i/c', accountId: 'a/c' }
-		],
-		shared: { 'l/W1': 'admin', 'l/W2': 'admin', 'l/WB': 'admin' }
-	};
-
-	it('takes viewer back from every participant on a list nobody brings any more', () => {
-		expect(planUnshared(snap(after), 'l/W1')).toEqual([
-			revoke('l/W1', 'a/a'),
-			revoke('l/W1', 'a/b'),
-			revoke('l/W1', 'a/c')
-		]);
-	});
-
-	it('takes nothing back from a list still brought, one the service can’t share, or in a closed Exchange', () => {
-		expect(planUnshared(snap(after), 'l/WB')).toEqual([]);
-		expect(planUnshared(snap({ ...after, shared: {} }), 'l/W1')).toEqual([]);
-		expect(
-			planUnshared(snap({ ...after, serviceRole: 'viewer' }), 'l/W1')
-		).toEqual([]);
-		expect(planUnshared(snap(after), null)).toEqual([]);
 	});
 });
 
@@ -612,11 +895,22 @@ describe('exchangeView', () => {
 		});
 		expect(exchangeView(shared, 'a/a').myList).toEqual({
 			id: 'l/WA',
-			visible: true
+			visible: true,
+			waitingFor: null
 		});
 		expect(exchangeView(shared, 'a/b').myList).toEqual({
 			id: 'l/WB',
-			visible: false
+			visible: false,
+			waitingFor: 'service'
+		});
+		const editor = snap({
+			rows: [{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA' }],
+			shared: { 'l/WA': { service: 'admin', members: { 'a/a': 'editor' } } }
+		});
+		expect(exchangeView(editor, 'a/a').myList).toEqual({
+			id: 'l/WA',
+			visible: false,
+			waitingFor: 'owner'
 		});
 	});
 

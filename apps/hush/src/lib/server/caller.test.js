@@ -40,10 +40,10 @@ describe('caller identity', () => {
 			req('Bearer tok-grandma'),
 			world.gateway(SERVICE_ACCOUNT_ID)
 		);
-		expect(Object.keys(caller).sort()).toEqual(['accountId', 'proveRole']);
+		expect(Object.keys(caller).sort()).toEqual(['accountId', 'proveList']);
 		expect(caller.accountId).toBe('a/grandma');
-		expect(await caller.proveRole('l/GrandmaWishlistAAAAA')).toBe('owner');
-		expect(await caller.proveRole('l/SomeoneElsesAAAAAAAA')).toBeNull();
+		expect((await caller.proveList('l/GrandmaWishlistAAAAA'))?.role).toBe('owner');
+		expect(await caller.proveList('l/SomeoneElsesAAAAAAAA')).toBeNull();
 		await expect(
 			requireCallerWithProof(req(null), gateway)
 		).rejects.toMatchObject({ status: 401 });

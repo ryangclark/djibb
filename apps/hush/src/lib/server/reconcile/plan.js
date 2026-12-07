@@ -25,15 +25,24 @@
  * - The display pointer: each participant item on the Exchange List points
  *   (`references_entity_id`) at the shared list its roster line records,
  *   or at nothing. Drift is repaired by compare-and-set.
- * - `ensureRole` `viewer` (`atLeast`) on every shared list the service is
- *   `admin` on, for every other participant (GH #84, #125). Never for the
- *   accounts who brought that list: they are its giftees.
- * - Revocation, where it is in reach: a slot removed from the Exchange List
- *   keeps its roster line, so its account loses `viewer` on the lists still
- *   shared, and its list stops being shared (`planUnshared`). A changed or
- *   cleared binding is revoked by the share call itself, which still knows
- *   the old list. Every revoke is `ensureAbsent` `onlyIf: 'viewer'`, so a
- *   role a human granted above that is never taken.
+ * - `ensureRole` `viewer` (`atLeast`) on a shared list for every other
+ *   participant (GH #84, #125), only while the service is `admin` there and
+ *   the account that linked it is `admin` or `owner` there now
+ *   (`linkerMayShare`). Never for the accounts who brought it (its
+ *   giftees). Grants only while the Exchange is open.
+ * - Revocation, driven by the roster so it survives races and crashes.
+ *   Each owed revoke is planned again by every reconcile until one reads
+ *   the list clean, and only then is the debt written off:
+ *   - `Unshared:` tombstones a relink or "Stop sharing" leaves on the line:
+ *     revoke on that list, then clear the tombstone.
+ *   - A slot removed from the Exchange List keeps its line: its account
+ *     loses `viewer` on the lists still shared, its lists stop being
+ *     shared, then the line is marked `Revoked: yes` and never planned again.
+ *   - A link whose linker was demoted below `admin` is revoked.
+ *   Every revoke is `ensureAbsent` `onlyIf: 'viewer'`, planned only for a
+ *   `viewer` the role log says the service granted (`grantedByService`),
+ *   and only where the service is `admin`. Revokes run on a closed
+ *   Exchange too; revoking everything at close is S18's.
  * - `planShare`: the roster write behind linking a list.
  *
  * Later slices add their cases here:
@@ -49,7 +58,10 @@
 import { formatRosterSlot } from '$lib/records/rosterSlot.js';
 import {
 	canShare,
+	grantedByService,
+	isExchange,
 	isOpen,
+	linkerMayShare,
 	liveBindings,
 	liveRows,
 	liveSlots,
@@ -132,7 +144,14 @@ function writeLine(s, slotId, change) {
 				parentId: s.roster.id,
 				name: slotId,
 				description: formatRosterSlot(
-					change({ link: 1, accountId: null, wishlistId: null, lensId: null })
+					change({
+						link: 1,
+						accountId: null,
+						wishlistId: null,
+						lensId: null,
+						unshared: [],
+						revoked: false
+					})
 				),
 				referencesEntityId: null,
 				value: NO_QUANTITY
@@ -150,7 +169,10 @@ function writeLine(s, slotId, change) {
  * @returns {Step[]}
  */
 export function plan(snapshot, _now) {
-	if (!isOpen(snapshot)) return [];
+	if (!isExchange(snapshot)) return [];
+	// Closed: no new grants and no writes to the Exchange List (the service
+	// is only a viewer there), but what is owed is still revoked.
+	if (!isOpen(snapshot)) return sharing(snapshot, false);
 	const live = liveSlots(snapshot);
 	const accounts = [
 		...new Set(
@@ -172,7 +194,7 @@ export function plan(snapshot, _now) {
 				})
 		),
 		...pointers(snapshot),
-		...sharing(snapshot)
+		...sharing(snapshot, true)
 	];
 }
 
@@ -242,81 +264,128 @@ function pointers(s) {
 }
 
 /**
- * `viewer` on each shared list for every other participant, and the
- * revocations a removed slot leaves behind.
+ * Grants on the shared lists, and every revoke the roster says is owed,
+ * with the roster writes that write a debt off once a snapshot reads it
+ * paid. See the header.
  *
  * @param {Snapshot} s
+ * @param {boolean} open Grants only while the Exchange is open.
  * @returns {Step[]}
  */
-function sharing(s) {
+function sharing(s, open) {
 	const { givers, brought, lists } = participants(s);
+	const live = liveSlots(s);
+
+	/** @param {string} list */
+	const shareable = (list) =>
+		canShare(s, list) &&
+		[...(brought.get(list) ?? [])].some((a) => linkerMayShare(s, list, a));
+
 	/** @type {Step[]} */
-	const steps = [];
-	for (const list of lists) {
-		if (!canShare(s, list)) continue;
-		const giftees = brought.get(list) ?? new Set();
-		for (const giver of givers) {
-			if (giftees.has(giver)) continue;
-			steps.push({
-				type: 'ensureRole',
-				entityId: list,
-				accountId: giver,
-				role: 'viewer',
-				mode: 'atLeast'
-			});
+	const grants = [];
+	if (open) {
+		for (const list of lists) {
+			if (!shareable(list)) continue;
+			const giftees = brought.get(list) ?? new Set();
+			for (const giver of givers) {
+				if (giftees.has(giver)) continue;
+				grants.push({
+					type: 'ensureRole',
+					entityId: list,
+					accountId: giver,
+					role: 'viewer',
+					mode: 'atLeast'
+				});
+			}
 		}
 	}
 
-	// Removed slots: their lines stay in the roster, so what they were
-	// granted is still in reach.
-	const live = liveSlots(s);
-	const gone = s.rosterSlots.filter((r) => !live.has(r.slotId));
 	/** @type {Map<string, EnsureAbsentStep>} */
 	const revokes = new Map();
-	const add = (/** @type {EnsureAbsentStep} */ step) =>
-		revokes.set(`${step.entityId} ${step.accountId}`, step);
-	for (const row of gone) {
-		const account = row.accountId;
-		if (account && !givers.includes(account)) {
-			for (const list of lists) {
-				if (!canShare(s, list) || brought.get(list)?.has(account)) continue;
-				add(revokeViewer(list, account));
-			}
+	/**
+	 * Plan the revokes owed on `list` to `accounts`: each `viewer` there the
+	 * service granted. Answers whether any are still owed, or `null` when
+	 * the list wasn't read (so nothing can be written off).
+	 *
+	 * @param {string} list
+	 * @param {string[]} accounts
+	 * @returns {boolean | null}
+	 */
+	const owe = (list, accounts) => {
+		if (!(list in s.sharedLists)) return null;
+		// Out of reach (unreadable, or the service isn't admin): nothing
+		// the service can do, so nothing is owed.
+		if (!canShare(s, list)) return false;
+		const due = accounts.filter((a) => grantedByService(s, list, a));
+		for (const a of due) {
+			revokes.set(`${list} ${a}`, revokeViewer(list, a));
 		}
-		for (const step of planUnshared(s, sharedListOf(row))) add(step);
+		return due.length > 0;
+	};
+
+	// A link that may not share its list (an editor's, or a demoted
+	// linker's) gets back what was granted through it.
+	for (const list of lists) {
+		if (shareable(list)) continue;
+		const giftees = brought.get(list) ?? new Set();
+		owe(list, givers.filter((g) => !giftees.has(g)));
 	}
+
+	/** @type {Step[]} */
+	const writes = [];
+	for (const row of s.rosterSlots) {
+		let { unshared, revoked } = row;
+		if (live.has(row.slotId)) {
+			// Tombstones: revoke, and write off once read clean.
+			unshared = row.unshared.filter((list) => {
+				// Brought again: the link's own rules govern it now.
+				if (brought.has(list)) return false;
+				return owe(list, givers) !== false;
+			});
+			// A restored card starts afresh.
+			revoked = false;
+		} else if (!row.revoked) {
+			// A removed slot: its account and its lists.
+			let pending = false;
+			const account = row.accountId;
+			if (account && !givers.includes(account)) {
+				for (const list of lists) {
+					if (owe(list, [account]) !== false) pending = true;
+				}
+			}
+			for (const list of [sharedListOf(row), ...row.unshared]) {
+				if (!list || brought.has(list)) continue;
+				if (owe(list, givers) !== false) pending = true;
+			}
+			revoked = !pending;
+		}
+		if (
+			revoked !== row.revoked ||
+			unshared.length !== row.unshared.length
+		) {
+			writes.push(
+				...writeLine(s, row.slotId, (line) => ({ ...line, unshared, revoked }))
+			);
+		}
+	}
+
 	return [
-		...steps,
+		...grants,
 		...[...revokes.values()].sort(
 			(a, b) => byId(a.entityId, b.entityId) || byId(a.accountId, b.accountId)
-		)
+		),
+		...writes
 	];
 }
 
 /**
- * Stop sharing `listId` with this Exchange: take `viewer` back from every
- * participant, once no live slot brings it any more. Only where the
- * service is `admin`, and never more than the `viewer` it grants.
- *
- * Another active Exchange may share the same list with some of the same
- * people; their next reconcile grants it again (the service keeps no index
- * of a list's Exchanges).
- *
- * @param {Snapshot} s Read after the binding changed.
- * @param {string | null} listId
- * @returns {EnsureAbsentStep[]}
- */
-export function planUnshared(s, listId) {
-	if (!listId || !isOpen(s) || !canShare(s, listId)) return [];
-	const { givers, brought } = participants(s);
-	if (brought.has(listId)) return [];
-	return givers.map((giver) => revokeViewer(listId, giver));
-}
-
-/**
  * Record the list a participant brings (or `null`: none) on their roster
- * line. The caller has already proved they can edit it. A lens, when one is
- * brought, is a later slice; linking a Wishlist clears any lens.
+ * line. The caller has already proved they can edit it. The list it
+ * replaces is left as an `Unshared:` tombstone, so the revokes it is owed
+ * are planned by every reconcile until one reads them done. A lens, when
+ * one is brought, is a later slice; linking a Wishlist clears any lens.
+ *
+ * Stopping (`null`) is allowed on a closed Exchange; linking is not.
  *
  * @param {Snapshot} s
  * @param {string} slotId The caller's own slot.
@@ -324,15 +393,22 @@ export function planUnshared(s, listId) {
  * @returns {Planned}
  */
 export function planShare(s, slotId, wishlistId) {
-	if (!isOpen(s)) return { ok: false, reason: 'closed' };
+	if (!isExchange(s) || (wishlistId !== null && !isOpen(s))) {
+		return { ok: false, reason: 'closed' };
+	}
 	if (!liveSlots(s).has(slotId)) return { ok: false, reason: 'gone' };
+	const row = s.rosterSlots.find((r) => r.slotId === slotId);
+	if (!row && wishlistId === null) return { ok: true, steps: [] };
 	return {
 		ok: true,
-		steps: writeLine(s, slotId, (line) => ({
-			...line,
-			wishlistId,
-			lensId: null
-		}))
+		steps: writeLine(s, slotId, (line) => {
+			const old = sharedListOf(line);
+			const unshared = line.unshared.filter((id) => id !== wishlistId);
+			if (old && old !== wishlistId && !unshared.includes(old)) {
+				unshared.push(old);
+			}
+			return { ...line, wishlistId, lensId: null, unshared };
+		})
 	};
 }
 

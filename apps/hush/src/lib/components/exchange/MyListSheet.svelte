@@ -7,7 +7,7 @@
 	 *
 	 * @type {{
 	 *   exchange: string,
-	 *   myList: { id: string, visible: boolean } | null,
+	 *   myList: { id: string, visible: boolean, waitingFor: 'owner' | 'service' | null } | null,
 	 *   busy: boolean,
 	 *   error: string | null,
 	 *   needsList: boolean,
@@ -66,10 +66,15 @@
 				Everyone in {exchange} can see your wishlist. You won’t see what anyone
 				gets you.
 			</p>
+		{:else if myList.waitingFor === 'owner'}
+			<p class="text-sm" role="status">
+				Your list is linked, but the others can’t see it. You can edit it, but
+				only its owner (or someone they’ve made an admin) can share it.
+			</p>
 		{:else}
 			<p class="text-sm" role="status">
-				Your list is linked, but the others can’t see it yet. Only the list’s
-				owner can let Hush share it.
+				Your list is linked, but Hush couldn’t share it yet. Try sharing it
+				again in a moment.
 			</p>
 		{/if}
 
@@ -95,6 +100,16 @@
 					{busy ? 'Sharing…' : 'Share my list'}
 				</button>
 			{:else}
+				{#if myList.waitingFor === 'service'}
+					<button
+						type="button"
+						disabled={busy}
+						class="rounded-full border border-line bg-white py-3 font-semibold disabled:opacity-60"
+						onclick={onshare}
+					>
+						{busy ? 'Sharing…' : 'Try again'}
+					</button>
+				{/if}
 				<a
 					href="/my-list"
 					class="rounded-full bg-accent py-3 text-center font-semibold text-white"

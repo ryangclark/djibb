@@ -228,7 +228,9 @@
 			const result = await shareMyWishlist(listId, found.id);
 			notice = result.visible
 				? 'Your list is shared. Everyone here can see it.'
-				: 'Your list is linked. Only its owner can let the others see it.';
+				: result.waitingFor === 'owner'
+					? 'Your list is linked. Only its owner can let the others see it.'
+					: 'Your list is linked, but Hush couldn’t share it yet. Try again in a moment.';
 			mineOpen = false;
 			await reconcile();
 		} catch (err) {

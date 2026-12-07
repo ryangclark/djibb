@@ -129,6 +129,7 @@ describe('refusalMessage', () => {
 			'slow-down',
 			'not-joined',
 			'cant-edit',
+			'not-shareable',
 			null
 		])) {
 			expect(refusalMessage(reason, {}, {})).toMatch(/\w/);

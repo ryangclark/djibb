@@ -21,11 +21,11 @@ import {
 	planBind,
 	planRelease,
 	planReissue,
-	planShare,
-	planUnshared
+	planShare
 } from './reconcile/plan.js';
+import { hushMarkerKinds } from '$lib/records/hushMarker.js';
 import {
-	canShare,
+	shareState,
 	exchangeView,
 	isExchange,
 	isOpen,
@@ -69,8 +69,10 @@ import {
  *   but holds no participant's place in it, so has no list to bring.
  * - `cant-edit` (403): the owner proof failed: the caller can't edit the
  *   list they tried to bring.
+ * - `not-shareable` (422): that's a Hush-managed entity (an Exchange, the
+ *   roster, Claims), not a person's list.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable'} RefusalReason
  */
 
 /** @type {Record<RefusalReason, number>} */
@@ -87,7 +89,8 @@ const STATUS = {
 	busy: 503,
 	'slow-down': 429,
 	'not-joined': 403,
-	'cant-edit': 403
+	'cant-edit': 403,
+	'not-shareable': 422
 };
 
 export class Refusal extends Error {
@@ -107,7 +110,7 @@ export class Refusal extends Error {
 /**
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
- * @param {{ hidden?: boolean, shared?: boolean, sharedIds?: (string | null)[] }} [opts]
+ * @param {{ hidden?: boolean, shared?: boolean }} [opts]
  */
 async function load(ctx, exchangeId, opts = { hidden: false }) {
 	try {
@@ -377,54 +380,55 @@ async function bind(ctx, s, slotId, caller) {
  * #125): the caller links their Wishlist to their own place, or stops
  * sharing it (`wishlistId: null`).
  *
- * 1. The caller must hold a live slot, and the Exchange be open.
- * 2. **Owner proof:** `proveRole` reads the list once with the caller's own
+ * 1. The caller must hold a live slot. Linking needs an open Exchange;
+ *    stopping doesn't.
+ * 2. **Owner proof:** `proveList` reads the list once with the caller's own
  *    token (the route's closure; the token goes no further), and the caller
  *    must be at least `editor` there. Linking a list you can't edit is
- *    refused.
- * 3. The binding is recorded on the caller's roster line and confirmed by
- *    reading it back.
- * 4. The list it replaced (if any) stops being shared with the Exchange.
- * 5. A reconcile writes the display pointer onto the caller's participant
- *    item and grants every other participant `viewer` on the list, as the
- *    list's `admin` (the caller's client makes the service `admin` before
- *    calling). Without that, the binding stands but nobody sees it yet:
- *    `visible: false`.
+ *    refused, and so is a Hush-managed entity (`not-shareable`).
+ * 3. The binding is recorded on the caller's roster line, the old list as
+ *    an `Unshared:` tombstone, and confirmed by reading it back.
+ * 4. A reconcile writes the display pointer, revokes what the tombstone is
+ *    owed, and grants every other participant `viewer` on the new list,
+ *    but only once the service is `admin` there *and* the caller is
+ *    `admin` or `owner` there. Until then the binding stands, invisible:
+ *    `waitingFor` says what for (`service`: the caller's client can make
+ *    the service admin, then call again; `owner`: only the owner can).
  *
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
  * @param {string} caller
  * @param {{
  *   wishlistId: string | null,
- *   proveRole: (listId: string) => Promise<import('@djibb/protocol/auth/rules').AccountRole | null>
+ *   proveList: (listId: string) => Promise<import('./djibb/gateway.js').CallerView | null>
  * }} input
- * @returns {Promise<{ exchangeId: string, slotId: string, listId: string | null, visible: boolean }>}
+ * @returns {Promise<{ exchangeId: string, slotId: string, listId: string | null, visible: boolean, waitingFor: 'owner' | 'service' | null }>}
  */
-export async function shareList(ctx, exchangeId, caller, { wishlistId, proveRole }) {
+export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList }) {
 	const s = await load(ctx, exchangeId, { hidden: false, shared: true });
 	if (!isExchange(s)) throw new Refusal('not-found');
 	const mine = liveBindings(s).find((b) => b.accountId === caller);
 	if (!mine) {
 		throw new Refusal(roleOn(s, caller) === null ? 'not-member' : 'not-joined');
 	}
-	if (!isOpen(s)) throw new Refusal('closed');
+	// Stopping is allowed on a closed Exchange, so a closed one never
+	// freezes a list open; linking is not.
+	if (!isOpen(s) && wishlistId !== null) throw new Refusal('closed');
 	if (wishlistId !== null) {
-		const role = await proveRole(wishlistId);
-		if (!roleAtLeast(role, 'editor')) throw new Refusal('cant-edit');
+		const view = await proveList(wishlistId);
+		if (!view || !roleAtLeast(view.role, 'editor')) {
+			throw new Refusal('cant-edit');
+		}
+		if (hushManaged(s, wishlistId, view)) throw new Refusal('not-shareable');
 	}
 
-	const before = sharedListOf(mine);
 	const planned = planShare(s, mine.slotId, wishlistId);
 	if (!planned.ok) {
 		throw new Refusal(planned.reason === 'elsewhere' ? 'busy' : planned.reason);
 	}
 	await run(ctx, planned.steps);
 
-	const after = await load(ctx, exchangeId, {
-		hidden: false,
-		shared: true,
-		sharedIds: [before]
-	});
+	const after = await load(ctx, exchangeId, { hidden: false, shared: true });
 	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
 	// Confirmed by reading back: the line says what this call wrote.
 	if (
@@ -435,13 +439,39 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveRole
 	) {
 		throw new Refusal('busy');
 	}
+	// The roster now owes every revoke (the old list is a tombstone on the
+	// line), so this reconcile does them, and if it dies or a racing one
+	// re-grants, the next reconcile does them again. Write-offs (the roster
+	// writes that clear a tombstone or mark a line) are left to a later
+	// reconcile, so one that raced this call has time to land first.
+	const steps = plan(after, (ctx.now ?? (() => new Date()))()).filter(
+		(st) => !(st.type === 'ensureItemFields' && st.entityId === after.roster.id)
+	);
+	await run(ctx, steps);
 	const listId = sharedListOf(line);
-	if (before && before !== listId) await run(ctx, planUnshared(after, before));
-	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()));
 	return {
 		exchangeId,
 		slotId: mine.slotId,
 		listId,
-		visible: listId ? canShare(after, listId) : false
+		...(listId
+			? (({ visible, waitingFor }) => ({ visible, waitingFor }))(
+					shareState(after, listId, caller)
+				)
+			: { visible: false, waitingFor: null })
 	};
+}
+
+/**
+ * Is this a Hush-managed entity rather than a person's list? The Exchange
+ * List itself, anything the service owns (the roster, Claims, inboxes), or
+ * a list whose description marks it as any Hush kind but a Wishlist.
+ *
+ * @param {import('./reconcile/snapshot.js').Snapshot} s
+ * @param {string} listId
+ * @param {import('./djibb/gateway.js').CallerView} view
+ */
+function hushManaged(s, listId, view) {
+	if (listId === s.exchangeId) return true;
+	if (view.ownerId === s.serviceAccountId) return true;
+	return hushMarkerKinds(view.description).some((k) => k !== 'wishlist');
 }

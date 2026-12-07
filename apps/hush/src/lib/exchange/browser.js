@@ -75,10 +75,10 @@ export function findMyExchanges(accountId) {
 }
 
 /**
- * Share the signed-in person's Wishlist with an Exchange (`share.js`): one
- * one-shot read of the service's role on it, one one-shot grant if needed
- * (answered straight away, unlike a queued Replicache mutation, so the
- * service sees it when it links), then the service call.
+ * Share the signed-in person's Wishlist with an Exchange (`share.js`): the
+ * service call first; then, only if the service asks, a one-shot read of
+ * its role and a one-shot grant (answered straight away, unlike a queued
+ * Replicache mutation), and the service call again.
  *
  * @param {string} exchangeId
  * @param {string} wishlistId

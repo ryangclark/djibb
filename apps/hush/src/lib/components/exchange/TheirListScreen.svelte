@@ -36,14 +36,27 @@
 	const exchange = subscriptions.open(exchangeId);
 	onDestroy(() => exchange.release());
 
+	/** How long to wait on djibb before saying it isn't coming. */
+	const PATIENCE_MS = 10_000;
+
 	let ready = $state(false);
-	let slow = $state(false);
 	hushService
 		.reconcile(exchangeId)
 		.catch(() => {})
 		.finally(() => (ready = true));
-	const slowTimer = setTimeout(() => (slow = true), 10_000);
-	onDestroy(() => clearTimeout(slowTimer));
+
+	// The Exchange itself never arriving (gone, or no longer shared).
+	let exchangeSlow = $state(false);
+	const exchangeTimer = setTimeout(() => (exchangeSlow = true), PATIENCE_MS);
+	onDestroy(() => clearTimeout(exchangeTimer));
+
+	// Their list: the wait starts once the reconcile is done and it opens.
+	let slow = $state(false);
+	$effect(() => {
+		if (!ready) return;
+		const timer = setTimeout(() => (slow = true), PATIENCE_MS);
+		return () => clearTimeout(timer);
+	});
 
 	const root = $derived(
 		/** @type {{ name?: string, description?: string } | undefined} */ (
@@ -94,9 +107,16 @@
 </header>
 
 {#if !root}
-	<p class="px-4 pt-16 text-center text-sm text-soft" role="status">
-		Opening…
-	</p>
+	{#if exchangeSlow}
+		<EmptyState title="Can’t open this exchange">
+			It may have been deleted, or you’re no longer part of it. Check your
+			connection, then try again.
+		</EmptyState>
+	{:else}
+		<p class="px-4 pt-16 text-center text-sm text-soft" role="status">
+			Opening…
+		</p>
+	{/if}
 {:else if !person}
 	<EmptyState title="Not in this exchange">
 		This person isn’t in the exchange any more.

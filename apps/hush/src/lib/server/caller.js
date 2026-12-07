@@ -48,18 +48,19 @@ async function identify(request, gateway) {
 /**
  * The calling account, plus the one other use of their token that Hush ADR
  * 0003 allows: proving their role on a list they link (§Owner proof).
- * `proveRole` reads that list once with the caller's token and answers
- * only their role there. The token lives in the closure for this request
- * and is never stored, logged or returned.
+ * `proveList` reads that list once with the caller's token and answers
+ * their role, its owner and its description (never its items). The token
+ * lives in the closure for this request and is never stored, logged or
+ * returned.
  *
  * @param {Request} request
- * @param {Pick<import('./djibb/gateway.js').DjibbGateway, 'whoIs' | 'callerRole'>} gateway
- * @returns {Promise<{ accountId: string, proveRole: (listId: string) => Promise<import('@djibb/protocol/auth/rules').AccountRole | null> }>}
+ * @param {Pick<import('./djibb/gateway.js').DjibbGateway, 'whoIs' | 'callerView'>} gateway
+ * @returns {Promise<{ accountId: string, proveList: (listId: string) => Promise<import('./djibb/gateway.js').CallerView | null> }>}
  */
 export async function requireCallerWithProof(request, gateway) {
 	const { token, accountId } = await identify(request, gateway);
 	return {
 		accountId,
-		proveRole: (listId) => gateway.callerRole(token, accountId, listId)
+		proveList: (listId) => gateway.callerView(token, accountId, listId)
 	};
 }

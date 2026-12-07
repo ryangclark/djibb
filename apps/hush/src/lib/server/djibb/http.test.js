@@ -298,14 +298,18 @@ describe('http gateway', () => {
 			return json({ patch: puts });
 		});
 		const gw = gatewayWith(fetch);
-		expect(await gw.callerRole('may-token', 'a/may', ID)).toBe('owner');
+		expect(await gw.callerView('may-token', 'a/may', ID)).toEqual({
+			role: 'owner',
+			ownerId: 'a/may',
+			description: ''
+		});
 		expect(calls[0].url.pathname).toBe('/list/pull');
 		expect(calls[0].url.searchParams.get('id')).toBe(ID);
 		expect(calls[0].headers.Authorization).toBe('Bearer may-token');
-		expect(await gw.callerRole('joe-token', 'a/joe', ID)).toBe('viewer');
-		// Below the read floor the patch is empty: no role at all.
-		expect(await gw.callerRole('outsider-token', 'a/x', ID)).toBeNull();
-		expect(await gw.callerRole('gone-token', 'a/x', ID)).toBeNull();
+		expect((await gw.callerView('joe-token', 'a/joe', ID))?.role).toBe('viewer');
+		// Below the read floor the patch is empty: nothing at all.
+		expect(await gw.callerView('outsider-token', 'a/x', ID)).toBeNull();
+		expect(await gw.callerView('gone-token', 'a/x', ID)).toBeNull();
 		expect(calls.every((c) => c.headers.Authorization !== 'Bearer service-token')).toBe(true);
 	});
 });
