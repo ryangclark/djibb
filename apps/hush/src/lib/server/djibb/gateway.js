@@ -49,6 +49,9 @@ export { SERVICE_ACCOUNT_ID } from '../../serviceAccount.js';
  * @property {string} name
  * @property {string} description
  * @property {AuthorizationRules} rules
+ * @property {string | null} [workspaceId] The Workspace it is filed under:
+ *   its members hold roles on it that aren't in `rules` (djibb resolves
+ *   explicit, then Workspace membership, then the floor).
  * @property {string[]} childIds
  * @property {GroupRow[]} groups
  * @property {ItemRow[]} items
@@ -133,7 +136,9 @@ export const ALLOWED_MUTATORS = /** @type {const} */ ([
 	'createListItem',
 	'setItemFields',
 	'setItemQuantity',
-	'archiveListItem'
+	'archiveListItem',
+	// Only Claims(W)'s own `Giftee:` record (GH #204); guarded below.
+	'setDescription'
 ]);
 
 /** @typedef {(typeof ALLOWED_MUTATORS)[number]} AllowedMutator */
@@ -214,6 +219,21 @@ export function assertAllowedMutation(m) {
 			);
 		}
 	}
+	if (m.name === 'setDescription') {
+		// The service writes one description: a Claims header, by
+		// compare-and-set. Never a person's list's.
+		const d = m.args.description;
+		if (
+			typeof d !== 'string' ||
+			!/^Hush claims for: l\//.test(d) ||
+			typeof (/** @type {any} */ (m.args.expected)?.description) !== 'string'
+		) {
+			throw new GatewayError(
+				'refusedLocally',
+				'the service only writes a Claims header, with expected'
+			);
+		}
+	}
 	if (m.name === 'changeMemberRole' || m.name === 'removeMember') {
 		// Every role write carries its precondition (#164).
 		if (m.args.expectedRole === undefined) {
@@ -249,6 +269,7 @@ export function ownerOf(rules) {
  *   The caller's own explicit role.
  * @property {string | null} ownerId
  * @property {string} description
+ * @property {string | null} [workspaceId] The Workspace it's filed under.
  */
 
 /**
@@ -263,7 +284,8 @@ export function callerViewOf(entity, accountId) {
 	return {
 		role: memberRole(entity.rules, accountId),
 		ownerId: ownerOf(entity.rules),
-		description: entity.description
+		description: entity.description,
+		workspaceId: entity.workspaceId ?? null
 	};
 }
 
@@ -404,6 +426,8 @@ export function snapshotFromPuts(id, puts) {
 		name: entity.name,
 		description: entity.description ?? '',
 		rules: entity.authorization_rules,
+		workspaceId:
+			typeof entity.workspace_id === 'string' ? entity.workspace_id : null,
 		childIds: entity.child_element_refs ?? [],
 		groups,
 		items

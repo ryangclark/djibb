@@ -13,7 +13,8 @@ server/
                       also join-link secrets (never stored)
   joinCode.js         join codes: format, parse, constant-time check (S4)
   exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me",
-                      share (bring a shared list, S5)
+                      share (bring a shared list, S5), see-claims (a keeper's
+                      opt-in, GH #204)
   respond.js          JSON route shape: body parsing, Refusal → status, no request logging
   rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
@@ -73,8 +74,26 @@ enforcing place is named; the rest is on the reviewer.
       only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run
       time too), the gateway refuses a `changeMemberRole` to `admin` or
       `owner`, and role deltas never touch an owner's row (GH #127).
-      Giftees: the planner's job; `visibleTo` never hands a giftee their
-      own Claims id.
+      Giftees (S6): the planner never makes W's giftees, or anyone this
+      roster has brought W with, a `checker` on Claims(W) (`claimers`), and
+      takes any role they hold away (`keptOut`), open or closed. Every
+      Claims grant is `grant: 'claims'` and is re-checked against a fresh
+      roster read both before and after it lands (`claimsGrantWanted` in
+      `executePlan`), so a giver who links W mid-run is taken straight
+      back out. `visibleTo` never hands a giftee their own Claims id, and
+      hands out ids only for live lines, under the same rule as the
+      planner (`claimsAudience`). Keepers (GH #204): no Exchange grants
+      anything on Claims(W) to an `owner` or `admin` of W (read live from
+      W's rules) unless they opted in here (`Sees claims:`, through
+      `/api/exchange/see-claims`, with a fresh owner proof by their own
+      token); never for anyone who brought W. An unreadable W, or one
+      filed under a Workspace, grants nothing; a filed W can't be linked
+      (`in-workspace`). Cross-Exchange giftees: Claims(W)'s description
+      is an add-only `Giftee:` record (`ensureGiftees`, the one
+      `setDescription` the service sends, guarded in
+      `assertAllowedMutation`), written before any grant; every planner,
+      `seeClaims` and `visibleTo` honour it, and a run that records a
+      giftee sweeps any role they hold.
 - [ ] **4. File a hidden entity under a Workspace.** Enforced:
       `initListMutation` always sends `workspaceId: null`, and
       `assertAllowedMutation` refuses anything else.
@@ -110,6 +129,11 @@ And from ADR 0006 and the 2026-12-05 design review:
       (`changeMemberRole`/`removeMember`, djibb #164), each carrying
       `expectedRole` (the gateway refuses one without it), and confirmed by
       reading back.
+- [ ] **Every grant says what it grants** (GH #199). `ensureRole` carries
+      `grant: 'exchange' | 'shared-list' | 'claims'`; the executor refuses
+      one without it, and `executePlan` picks the premise by it, never by
+      the role or the entity. A Claims grant is always `checker`, `exact`,
+      and names its Wishlist.
 - [ ] **Never demote a human on a List people also edit.** Every
       `ensureRole` states its mode, and the executor has no default:
   - `atLeast` on the Exchange List and participants' shared lists. A role

@@ -10,6 +10,8 @@ const ENTITY = 'l/AAAAAAAAAAAAAAAAAAAAA';
 const SECTION = 'g/AAAAAAAAAAAAAAAAAAAAA';
 const ITEM = 'i/AAAAAAAAAAAAAAAAAAAAA';
 const ONE = { value: 0, target_value: 1, unit: '' };
+/** The derived Claims ids, as the service would compute them: here, ENTITY for every W. */
+const CLAIMS_AT = { claimsIds: async () => [ENTITY] };
 
 /** The per-member role mutators the executor sends (djibb #164). */
 const ROLE_MUTATORS = ['changeMemberRole', 'removeMember'];
@@ -32,9 +34,9 @@ function everyStep() {
 			entityId: ENTITY,
 			olderIds: [],
 			init: {
-				name: 'Inbox',
-				description: 'Hush inbox for: a/grandma',
-				sections: [{ id: SECTION, name: 'Inbox' }]
+				name: 'Hush claims',
+				description: 'Hush claims for: l/W',
+				sections: [{ id: SECTION, name: 'Claims' }]
 			}
 		},
 		{
@@ -42,14 +44,14 @@ function everyStep() {
 			entityId: ENTITY,
 			accountId: 'a/grandma',
 			role: 'viewer',
-			mode: 'exact'
+			mode: 'exact', grant: 'exchange'
 		},
 		{
 			type: 'ensureRole',
 			entityId: ENTITY,
 			accountId: 'a/stray',
 			role: 'checker',
-			mode: 'exact'
+			mode: 'exact', grant: 'exchange'
 		},
 		{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/stray' },
 		{
@@ -80,6 +82,12 @@ function everyStep() {
 		},
 		{ type: 'ensureArchived', entityId: ENTITY, itemId: ITEM },
 		{
+			type: 'ensureGiftees',
+			entityId: ENTITY,
+			wishlistId: 'l/W',
+			accounts: ['a/grandma']
+		},
+		{
 			type: 'ensureNotice',
 			accountId: 'a/grandma',
 			kind: 'names-drawn',
@@ -104,10 +112,12 @@ describe('execute', () => {
 		/** @type {unknown[]} */
 		const notices = [];
 		const done = await execute(hush, steps, {
-			onNotice: async (s) => void notices.push(s)
+			onNotice: async (s) => void notices.push(s),
+			...CLAIMS_AT
 		});
 		expect(done.map((d) => d.outcome)).toEqual([
 			'sent',
+			'changed',
 			'changed',
 			'changed',
 			'changed',
@@ -119,6 +129,7 @@ describe('execute', () => {
 		]);
 
 		const e = world.entities.get(ENTITY);
+		expect(e?.description).toBe('Hush claims for: l/W\nGiftee: a/grandma');
 		expect(e?.rules.authorized_accounts).toEqual({
 			[SERVICE_ACCOUNT_ID]: { role: 'owner' },
 			'a/grandma': { role: 'viewer' }
@@ -129,16 +140,16 @@ describe('execute', () => {
 			archived: true
 		});
 		expect(item?.value.value).toBe(1);
-		expect(notices).toEqual([steps[8]]);
+		expect(notices).toEqual([steps[9]]);
 	});
 
 	it('is idempotent: a second run changes nothing', async () => {
 		const world = createMemoryDjibb();
 		const hush = world.gateway(SERVICE_ACCOUNT_ID);
 		const steps = everyStep().filter((s) => s.type !== 'ensureArchived');
-		await execute(hush, steps);
+		await execute(hush, steps, CLAIMS_AT);
 		const after = structuredClone(stateOf(world));
-		const again = await execute(hush, steps);
+		const again = await execute(hush, steps, CLAIMS_AT);
 		expect(stateOf(world)).toEqual(after);
 		expect(world.entities.size).toBe(1);
 		// Role deltas read first, so a repeat writes no rules at all.
@@ -163,7 +174,9 @@ describe('execute', () => {
 
 	it('the notice handler is a no-op by default and the step carries no content', async () => {
 		const world = createMemoryDjibb();
-		const step = everyStep()[8];
+		const step = /** @type {import('./steps.js').Step} */ (
+			everyStep().find((s) => s.type === 'ensureNotice')
+		);
 		const done = await execute(world.gateway(SERVICE_ACCOUNT_ID), [step]);
 		expect(done).toEqual([{ step, outcome: 'sent' }]);
 		expect(Object.keys(step).sort()).toEqual([
@@ -207,7 +220,7 @@ describe('execute', () => {
 					entityId: ENTITY,
 					accountId: 'a/grandma',
 					role: 'viewer',
-					mode: 'atLeast'
+					mode: 'atLeast', grant: 'exchange'
 				}
 			]);
 			expect(done[0].outcome).toBe('changed');
@@ -233,7 +246,7 @@ describe('execute', () => {
 					entityId: ENTITY,
 					accountId: 'a/grandma',
 					role: 'viewer',
-					mode: 'exact'
+					mode: 'exact', grant: 'exchange'
 				}
 			]);
 			expect(memberOutcomes(world)).toEqual(['stale', 'applied']);
@@ -279,7 +292,7 @@ describe('execute', () => {
 					entityId: ENTITY,
 					accountId: SERVICE_ACCOUNT_ID,
 					role: 'viewer',
-					mode: 'exact'
+					mode: 'exact', grant: 'exchange'
 				}
 			])) {
 				const err = await execute(hush, [step]).catch((e) => e);
@@ -299,7 +312,7 @@ describe('execute', () => {
 						entityId: ENTITY,
 						accountId: 'a/x',
 						role: /** @type {any} */ (role),
-						mode: 'exact'
+						mode: 'exact', grant: 'exchange'
 					}
 				]).catch((e) => e);
 				expect(err.failure.code).toBe('guard');
@@ -329,7 +342,7 @@ describe('execute', () => {
 				entityId: ENTITY,
 				accountId: 'a/x',
 				role: 'checker',
-				mode: 'exact'
+				mode: 'exact', grant: 'exchange'
 			}
 		]).catch((e) => e);
 		expect(err).toBeInstanceOf(ExecuteError);
@@ -367,7 +380,7 @@ describe('execute', () => {
 				entityId: 'l/BAAAAAAAAAAAAAAAAAAAA',
 				accountId: 'a/x',
 				role: 'viewer',
-				mode: 'exact'
+				mode: 'exact', grant: 'exchange'
 			}
 		]).catch((e) => e);
 		expect(unreadable.failure.code).toBe('missing');
@@ -434,7 +447,8 @@ describe('ensureRole modes', () => {
 		entityId: ENTITY,
 		accountId: 'a/aunt',
 		role,
-		mode
+		mode,
+		grant: 'shared-list'
 	});
 
 	it('atLeast does not demote an editor to viewer', async () => {
@@ -512,6 +526,92 @@ describe('ensureRole modes', () => {
 		const err = await execute(hush, [step]).catch((e) => e);
 		expect(err.failure.code).toBe('guard');
 		expect(auntRole(world)).toBe('viewer');
+	});
+
+	it('refuses a step with no grant kind: there is no default either (GH #199)', async () => {
+		const { world, hush } = await sharedWith('viewer');
+		const step = /** @type {any} */ ({
+			...grant('checker', 'exact'),
+			grant: undefined
+		});
+		const err = await execute(hush, [step]).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		expect(auntRole(world)).toBe('viewer');
+	});
+
+	it('refuses a Claims grant that is anything but an exact checker naming its Wishlist', async () => {
+		const { world, hush } = await sharedWith();
+		const claims = /** @type {const} */ ({
+			...grant('checker', 'exact'),
+			grant: 'claims',
+			wishlistId: 'l/W'
+		});
+		for (const bad of [
+			{ ...claims, role: 'viewer' },
+			{ ...claims, mode: 'atLeast' },
+			{ ...claims, wishlistId: '' }
+		]) {
+			const err = await execute(hush, [/** @type {any} */ (bad)]).catch(
+				(e) => e
+			);
+			expect(err.failure.code).toBe('guard');
+		}
+		expect(auntRole(world)).toBeUndefined();
+		const done = await execute(hush, [claims]);
+		expect(done[0].outcome).toBe('changed');
+		expect(auntRole(world)).toBe('checker');
+	});
+});
+
+describe('ensureGiftees (GH #204)', () => {
+	const W = 'l/W';
+	/** @param {string} description */
+	async function claimsWith(description) {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, { name: 'Hush claims', description });
+		return { world, hush };
+	}
+	/** @param {string[]} accounts @returns {import('./steps.js').Step} */
+	const record = (accounts) => ({ type: 'ensureGiftees', entityId: ENTITY, wishlistId: W, accounts });
+	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
+	const description = (world) => world.entities.get(ENTITY)?.description;
+
+	it('adds only the missing giftees, never removes one, and is a no-op when all are there', async () => {
+		const { world, hush } = await claimsWith(`Hush claims for: ${W}\nGiftee: a/joe`);
+		const done = await execute(hush, [record(['a/may', 'a/joe'])], CLAIMS_AT);
+		expect(done[0].outcome).toBe('changed');
+		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/joe\nGiftee: a/may`);
+		const again = await execute(hush, [record(['a/may'])], CLAIMS_AT);
+		expect(again[0].outcome).toBe('unchanged');
+		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/joe\nGiftee: a/may`);
+	});
+
+	it('merges with a giftee another reconcile recorded between its read and its write', async () => {
+		const { world, hush } = await claimsWith(`Hush claims for: ${W}`);
+		world.interleave(() => {
+			const e = /** @type {any} */ (world.entities.get(ENTITY));
+			e.description = `Hush claims for: ${W}\nGiftee: a/ann`;
+		});
+		await execute(hush, [record(['a/joe'])], CLAIMS_AT);
+		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/ann\nGiftee: a/joe`);
+	});
+
+	it('refuses an entity that isn’t that W’s Claims', async () => {
+		const { world, hush } = await claimsWith('Hush claims for: l/OTHER');
+		const err = await execute(hush, [record(['a/joe'])], CLAIMS_AT).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		expect(description(world)).toBe('Hush claims for: l/OTHER');
+	});
+
+	it('refuses to write anywhere but the derived Claims id of the W it names, and without the ids at all', async () => {
+		const { world, hush } = await claimsWith(`Hush claims for: ${W}`);
+		const elsewhere = { claimsIds: async () => ['l/SomeOtherIdAAAAAAAAA'] };
+		const err = await execute(hush, [record(['a/joe'])], elsewhere).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		const none = await execute(hush, [record(['a/joe'])]).catch((e) => e);
+		expect(none.failure.code).toBe('guard');
+		expect(description(world)).toBe(`Hush claims for: ${W}`);
 	});
 });
 
@@ -746,7 +846,7 @@ describe('final refusals (djibb #164)', () => {
 					entityId: ENTITY,
 					accountId: 'a/x',
 					role: 'viewer',
-					mode: 'exact'
+					mode: 'exact', grant: 'exchange'
 				}
 			],
 			{ maxAttempts: 5 }
@@ -786,7 +886,7 @@ describe('final refusals (djibb #164)', () => {
 					entityId: ENTITY,
 					accountId: 'a/x',
 					role: 'checker',
-					mode: 'atLeast'
+					mode: 'atLeast', grant: 'exchange'
 				}
 			]).catch((e) => e);
 			expect(sends).toBe(1);
@@ -814,8 +914,8 @@ describe('final refusals (djibb #164)', () => {
 		const done = await execute(
 			world.gateway(SERVICE_ACCOUNT_ID),
 			[
-				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/joe', role: 'viewer', mode: 'atLeast' },
-				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/ann', role: 'viewer', mode: 'atLeast' },
+				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/joe', role: 'viewer', mode: 'atLeast', grant: 'exchange' },
+				{ type: 'ensureRole', entityId: ENTITY, accountId: 'a/ann', role: 'viewer', mode: 'atLeast', grant: 'exchange' },
 				{ type: 'ensureAbsent', entityId: ENTITY, accountId: 'a/x', onlyIf: 'viewer' }
 			],
 			{
@@ -1080,7 +1180,7 @@ describe('every write is confirmed by reading back', () => {
 				entityId: MALLORY_LIST,
 				accountId: 'a/x',
 				role: 'viewer',
-				mode: 'atLeast'
+				mode: 'atLeast', grant: 'exchange'
 			}
 		]).catch((e) => e);
 		expect(err.failure.code).toBe('forbidden');

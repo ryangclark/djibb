@@ -14,16 +14,22 @@
  */
 
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
-import { execute } from './reconcile/execute.js';
+import { ExecuteError, StepError, execute } from './reconcile/execute.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
 import {
+	claimsGrantWanted,
+	claimsOffFor,
+	recordedGiftees,
 	grantWanted,
 	plan,
 	planBind,
 	planRelease,
 	planReissue,
+	planSeeClaims,
 	planShare
 } from './reconcile/plan.js';
+import { everBrought } from '$lib/records/rosterSlot.js';
+import { parseClaimsHeader } from '$lib/records/claimsHeader.js';
 import { hushMarkerKinds } from '$lib/records/hushMarker.js';
 import {
 	shareState,
@@ -32,6 +38,7 @@ import {
 	isOpen,
 	isOrganizer,
 	liveBindings,
+	liveRows,
 	liveSlots,
 	roleOn,
 	sharedListOf
@@ -72,8 +79,19 @@ import {
  *   list they tried to bring.
  * - `not-shareable` (422): that's a Hush-managed entity (an Exchange, the
  *   roster, Claims), not a person's list.
+ * - `giftee` (403): the caller brought that list here (now or before), so
+ *   its claims are about them; they can never see them (GH #204).
+ * - `not-keeper` (403): only an owner or admin of that list can ask to see
+ *   its claims; everyone else who gives here already can.
+ * - `not-linked` (404): nobody brings that list to this Exchange.
+ * - `claims-off` (409): claims are off for that list here (`detail.why`:
+ *   `workspace`, it's filed under a djibb.com Workspace; `not-shared`, it
+ *   isn't shared here), so there is nothing to see.
+ * - `in-workspace` (422): that list is filed under a djibb.com Workspace,
+ *   whose members the service can't see, so its claims couldn't be kept
+ *   secret.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable' | 'giftee' | 'not-keeper' | 'not-linked' | 'claims-off' | 'in-workspace'} RefusalReason
  */
 
 /** @type {Record<RefusalReason, number>} */
@@ -91,7 +109,12 @@ const STATUS = {
 	'slow-down': 429,
 	'not-joined': 403,
 	'cant-edit': 403,
-	'not-shareable': 422
+	'not-shareable': 422,
+	giftee: 403,
+	'not-keeper': 403,
+	'not-linked': 404,
+	'claims-off': 409,
+	'in-workspace': 422
 };
 
 export class Refusal extends Error {
@@ -111,7 +134,7 @@ export class Refusal extends Error {
 /**
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
- * @param {{ hidden?: boolean, shared?: boolean }} [opts]
+ * @param {{ hidden?: boolean, shared?: boolean, claims?: boolean }} [opts]
  */
 async function load(ctx, exchangeId, opts = { hidden: false }) {
 	try {
@@ -147,14 +170,30 @@ const UNREADABLE = 'not-found';
 const run = (ctx, steps, exchangeId) => executePlan(ctx, exchangeId, steps);
 
 /**
- * Apply one Exchange's plan through the executor, re-checking each
- * `viewer` grant on a shared list just before it is written
- * (`grantWanted` over a fresh read of the Exchange, its roster and that
- * list's rules). Reconciles aren't serialized: one that read the roster
- * before an unshare or a removal would otherwise grant after a later
- * reconcile wrote the revokes off, and nothing would revoke again. The
- * read is made once per list per run, so the window left is between that
- * read and the run's last grant on the list.
+ * Apply one Exchange's plan through the executor, re-checking each grant
+ * by its kind (`step.grant`, GH #199) just before it is written:
+ *
+ * A kind the executor doesn't know, an `exchange` grant on anything but
+ * this Exchange, or a `shared-list` grant of anything but `viewer` is a
+ * bug, refused as a `guard` failure, never quietly skipped.
+ *
+ * - `exchange`: no premise; the plan's word stands.
+ * - `shared-list`: `grantWanted`, over a fresh read of the Exchange, its
+ *   roster and that list's rules. Reconciles aren't serialized: one that
+ *   read the roster before an unshare or a removal would otherwise grant
+ *   after a later reconcile wrote the revokes off, and nothing would
+ *   revoke again. The read is made once per list per run, so the window
+ *   left is between that read and the run's last grant on the list.
+ * - `claims`: `claimsGrantWanted`, over a fresh read of the Exchange, its
+ *   roster and W's rules (once per W per run; Claims follow W's sharing),
+ *   and then **again after the write**, on a read made after it, even when
+ *   a later step of the run failed. A giver who links W between the first read and
+ *   the grant is W's giftee by then; if their own share call's reconcile
+ *   read Claims(W) before the grant landed, it saw nothing to take away,
+ *   but this second read (made after the grant, so after their roster
+ *   write) sees them as a giftee and takes the role straight back. Claims
+ *   are the secret, so the window is closed rather than left to the next
+ *   reconcile.
  *
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
@@ -164,19 +203,251 @@ export async function executePlan(ctx, exchangeId, steps) {
 	if (steps.length === 0) return [];
 	/** @type {Map<string, Promise<import('./reconcile/snapshot.js').Snapshot>>} */
 	const fresh = new Map();
-	return execute(ctx.gateway, steps, {
-		now: ctx.now,
-		async premise(step) {
-			// The Exchange's own viewers and anything but a shared-list
-			// viewer grant keep the plan's word.
-			if (step.entityId === exchangeId || step.role !== 'viewer') return true;
-			let read = fresh.get(step.entityId);
-			if (!read) {
-				read = readPremise(ctx, exchangeId, step.entityId);
-				fresh.set(step.entityId, read);
-			}
-			return grantWanted(await read, step.entityId, step.accountId);
+	/** Once per list per run. @param {string} listId */
+	const premiseFor = (listId) => {
+		let read = fresh.get(listId);
+		if (!read) {
+			read = readPremise(ctx, exchangeId, listId);
+			fresh.set(listId, read);
 		}
+		return read;
+	};
+
+	/** @type {import('./reconcile/execute.js').StepResult[]} */
+	let done;
+	/** @type {ExecuteError | null} */
+	let failure = null;
+	try {
+		done = await execute(ctx.gateway, steps, {
+			now: ctx.now,
+			claimsIds: (w) => ctx.ids.acrossVersions('claims', w),
+			async premise(step) {
+				switch (step.grant) {
+					case 'exchange':
+						// Only the Exchange List's own viewers keep the plan's word.
+						if (step.entityId !== exchangeId) {
+							throw new StepError(
+								'guard',
+								step,
+								`an 'exchange' grant on ${step.entityId}, not the Exchange`
+							);
+						}
+						return true;
+					case 'shared-list':
+						if (step.role !== 'viewer') {
+							throw new StepError(
+								'guard',
+								step,
+								`a 'shared-list' grant is viewer, got ${step.role}`
+							);
+						}
+						return grantWanted(
+							await premiseFor(step.entityId),
+							step.entityId,
+							step.accountId
+						);
+					case 'claims': {
+						// W's own rules too: Claims follow W's sharing (in v1 a
+						// shared list is its Wishlist; lenses will name theirs).
+						// And Claims(W)'s `Giftee:` record, read now: who W is
+						// for in every Exchange (GH #204).
+						let read = fresh.get(step.entityId);
+						if (!read) {
+							read = readClaimsPremise(ctx, exchangeId, step.wishlistId, step.entityId);
+							fresh.set(step.entityId, read);
+						}
+						return claimsPremiseHolds(await read, step.wishlistId, step.accountId);
+					}
+					default:
+						// Never guessed: an unknown kind is a bug, not a skip.
+						throw new StepError(
+							'guard',
+							step,
+							`unknown grant kind ${/** @type {any} */ (step).grant}`
+						);
+				}
+			}
+		});
+	} catch (err) {
+		if (!(err instanceof ExecuteError)) throw err;
+		// A later step failed: the Claims grants that did land still get
+		// their second check before the failure goes up.
+		done = err.done;
+		failure = err;
+	}
+
+	const undone = [
+		...(await recheckClaimsGrants(ctx, exchangeId, done)),
+		...(await sweepRecordedGiftees(ctx, done))
+	];
+	if (failure) throw failure;
+	return [...done, ...undone];
+}
+
+/**
+ * After a `Giftee:` record lands on Claims(W), take a role away from
+ * anyone it now names who holds one (GH #204). This closes the race with
+ * another Exchange granting them: that grant's own second check either
+ * reads the record (and takes it back), or ran before the record was
+ * written, in which case the grant landed before it too, and this read,
+ * made after the record, sees it. A failed take-back is logged loudly.
+ *
+ * @param {ServiceContext} ctx
+ * @param {import('./reconcile/execute.js').StepResult[]} done
+ * @returns {Promise<import('./reconcile/execute.js').StepResult[]>}
+ */
+async function sweepRecordedGiftees(ctx, done) {
+	const recorded = done.flatMap((d) =>
+		d.outcome === 'changed' && d.step.type === 'ensureGiftees' ? [d.step] : []
+	);
+	/** @type {import('./reconcile/execute.js').StepResult[]} */
+	const out = [];
+	for (const st of recorded) {
+		const entity = await ctx.gateway.readEntity(st.entityId).catch(() => null);
+		if (!entity) continue;
+		const giftees = parseClaimsHeader(entity.description).giftees;
+		for (const a of giftees) {
+			const role = entity.rules.authorized_accounts[a]?.role;
+			if (!role || role === 'owner') continue;
+			try {
+				out.push(
+					...(await execute(ctx.gateway, [
+						{ type: 'ensureAbsent', entityId: st.entityId, accountId: a }
+					]))
+				);
+			} catch (err) {
+				console.error(
+					'hush: ALERT a recorded giftee still holds a role on their Claims',
+					{
+						claimsId: st.entityId,
+						accountId: a,
+						error: String(/** @type {any} */ (err)?.message ?? err)
+					}
+				);
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * A Claims grant's premise over a fresh read: Claims(W) itself must have
+ * been read (an unreadable one says nothing about who W is for, so it is
+ * not an empty `Giftee:` record: nobody is granted), and then
+ * `claimsGrantWanted`.
+ *
+ * @param {import('./reconcile/snapshot.js').Snapshot} read From `readClaimsPremise`.
+ * @param {string} wishlistId
+ * @param {string} account
+ */
+function claimsPremiseHolds(read, wishlistId, account) {
+	if (!read.claims[wishlistId]?.entity) return false;
+	return claimsGrantWanted(read, wishlistId, account);
+}
+
+/**
+ * `readPremise` for W, plus Claims(W) as djibb has it now (its `Giftee:`
+ * record): everything `claimsGrantWanted` needs.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} wishlistId
+ * @param {string} claimsId
+ */
+async function readClaimsPremise(ctx, exchangeId, wishlistId, claimsId) {
+	const s = await readPremise(ctx, exchangeId, wishlistId);
+	const entity = await ctx.gateway.readEntity(claimsId);
+	return {
+		...s,
+		claims: {
+			[wishlistId]: {
+				id: claimsId,
+				olderIds: [],
+				entity,
+				audit: [],
+				sections: { claims: '', suggestions: '' }
+			}
+		}
+	};
+}
+
+/**
+ * The second check on every Claims grant this run wrote: read the roster
+ * and W's rules again, after the write, and take back each grant whose
+ * premise no longer holds. If that read fails, every such grant is taken
+ * back anyway (the next reconcile re-grants what is still wanted), so a
+ * giftee is never left holding one. An undo that fails is logged loudly
+ * and the rest still run.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {import('./reconcile/execute.js').StepResult[]} done
+ * @returns {Promise<import('./reconcile/execute.js').StepResult[]>}
+ */
+async function recheckClaimsGrants(ctx, exchangeId, done) {
+	const granted = done.flatMap((d) =>
+		d.outcome === 'changed' &&
+		d.step.type === 'ensureRole' &&
+		d.step.grant === 'claims'
+			? [d.step]
+			: []
+	);
+	if (granted.length === 0) return [];
+	/** @type {Map<string, import('./reconcile/snapshot.js').Snapshot | null>} */
+	const after = new Map();
+	for (const w of new Set(granted.map((st) => st.wishlistId))) {
+		after.set(
+			w,
+			await readClaimsPremise(
+				ctx,
+				exchangeId,
+				w,
+				/** @type {string} */ (granted.find((st) => st.wishlistId === w)?.entityId)
+			).catch((err) => {
+				console.error(
+					'hush: the check after a Claims grant could not read; taking the grants back',
+					{ wishlistId: w, error: String(err?.message ?? err) }
+				);
+				return null;
+			})
+		);
+	}
+	/** @type {import('./reconcile/execute.js').StepResult[]} */
+	const undone = [];
+	for (const st of granted) {
+		const read = after.get(st.wishlistId);
+		if (read && claimsPremiseHolds(read, st.wishlistId, st.accountId)) continue;
+		try {
+			undone.push(
+				...(await execute(ctx.gateway, [
+					{ type: 'ensureAbsent', entityId: st.entityId, accountId: st.accountId }
+				]))
+			);
+		} catch (err) {
+			console.error(
+				'hush: ALERT a Claims grant that failed its check could not be taken back',
+				{
+					claimsId: st.entityId,
+					accountId: st.accountId,
+					error: String(/** @type {any} */ (err)?.message ?? err)
+				}
+			);
+		}
+	}
+	return undone;
+}
+
+/**
+ * The Exchange and its roster as djibb has them now: what
+ * `claimsGrantWanted` needs.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ */
+function readRoster(ctx, exchangeId) {
+	return loadSnapshot(ctx.gateway, exchangeId, ctx.ids, {
+		hidden: false,
+		shared: false
 	});
 }
 
@@ -189,15 +460,18 @@ export async function executePlan(ctx, exchangeId, steps) {
  * @param {string} listId
  */
 async function readPremise(ctx, exchangeId, listId) {
-	const s = await loadSnapshot(ctx.gateway, exchangeId, ctx.ids, {
-		hidden: false,
-		shared: false
-	});
+	const s = await readRoster(ctx, exchangeId);
 	const entity = await ctx.gateway.readEntity(listId).catch(() => null);
 	return {
 		...s,
 		sharedLists: {
-			[listId]: entity ? { rules: entity.rules, roleLog: [] } : null
+			[listId]: entity
+				? {
+						rules: entity.rules,
+						roleLog: [],
+						workspaceId: entity.workspaceId ?? null
+					}
+				: null
 		}
 	};
 }
@@ -227,8 +501,29 @@ export async function reconcileExchange(ctx, exchangeId, caller) {
 		roleOn(s, caller) !== null ||
 		s.bindings.some((b) => b.accountId === caller);
 	if (!member) throw new Refusal('not-member');
-	await run(ctx, plan(s, (ctx.now ?? (() => new Date()))()), exchangeId);
-	return { ...exchangeView(s, caller), visible: visibleTo(s, caller) };
+	const steps = plan(s, (ctx.now ?? (() => new Date()))());
+	await run(ctx, steps, exchangeId);
+	// A Claims entity this run created is the caller's to use at once: read
+	// the Claims back (the owner check is what makes an id visible), so
+	// the first giver to open a list can claim on it without a second call.
+	const created = steps.some(
+		(st) =>
+			st.type === 'createOwned' &&
+			Object.values(s.claims).some((c) => c.id === st.entityId)
+	);
+	const seen = created
+		? {
+				...s,
+				claims: (
+					await load(ctx, exchangeId, {
+						hidden: false,
+						shared: false,
+						claims: true
+					})
+				).claims
+			}
+		: s;
+	return { ...exchangeView(s, caller), visible: visibleTo(seen, caller) };
 }
 
 /**
@@ -401,9 +696,14 @@ async function bind(ctx, s, slotId, caller) {
 	}
 	await run(ctx, planned.steps, s.exchangeId);
 
-	// With the shared lists' rules, so the reconcile below grants the joiner
-	// `viewer` on the lists already shared at once.
-	let after = await load(ctx, s.exchangeId, { hidden: false, shared: true });
+	// With the shared lists' rules and the Claims, so the reconcile below
+	// grants the joiner `viewer` on the lists already shared, and `checker`
+	// on their Claims, at once.
+	let after = await load(ctx, s.exchangeId, {
+		hidden: false,
+		shared: true,
+		claims: true
+	});
 	const holder = after.bindings.find((b) => b.slotId === slotId)?.accountId;
 	if (holder !== caller) {
 		// Someone else's join landed first.
@@ -477,6 +777,9 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList
 			throw new Refusal('cant-edit');
 		}
 		if (hushManaged(s, wishlistId, view)) throw new Refusal('not-shareable');
+		// Filed under a djibb.com Workspace: its members hold roles the
+		// service can't see, so its claims couldn't be kept secret (GH #204).
+		if (view.workspaceId) throw new Refusal('in-workspace');
 	}
 
 	const planned = planShare(s, mine.slotId, wishlistId);
@@ -485,7 +788,14 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList
 	}
 	await run(ctx, planned.steps, exchangeId);
 
-	const after = await load(ctx, exchangeId, { hidden: false, shared: true });
+	// With the Claims, so the reconcile below creates Claims(W) for a new
+	// W, takes the caller (now W's giftee) out of it, and gives the others
+	// `checker` there at once.
+	const after = await load(ctx, exchangeId, {
+		hidden: false,
+		shared: true,
+		claims: true
+	});
 	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
 	// Confirmed by reading back: the line says what this call wrote.
 	if (
@@ -516,6 +826,91 @@ export async function shareList(ctx, exchangeId, caller, { wishlistId, proveList
 				)
 			: { visible: false, waitingFor: null })
 	};
+}
+
+/**
+ * "Show me what's claimed" (GH #204): an owner or admin of a list someone
+ * brings here asks to see its claims, or stops (`on: false`). Owners and
+ * admins of W are kept out of Claims(W) by default, because a list's
+ * keeper is usually its giftee or close to them; a parent helping choose
+ * for a child's list can opt in, per Exchange and per list.
+ *
+ * 1. The caller must hold a live slot. Turning it on needs an open
+ *    Exchange; turning it off doesn't.
+ * 2. Turning it on: a live line here must bring W (`not-linked`); the
+ *    caller must never have brought W here (`giftee`, checked from the
+ *    roster before their token is used); and **owner proof**: `proveList`
+ *    reads W once with the caller's own token, and they must hold `owner`
+ *    or `admin` there (`not-keeper`).
+ * 3. The opt-in is recorded on the caller's roster line (`Sees claims:`)
+ *    and confirmed by reading it back.
+ * 4. A reconcile (with the Claims and W's rules) grants or takes back
+ *    `checker` on Claims(W) at once. The planner honours the opt-in only
+ *    while the caller is still not a bringer, so a giftee never gets there.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} caller
+ * @param {{
+ *   wishlistId: string,
+ *   on: boolean,
+ *   proveList: (listId: string) => Promise<import('./djibb/gateway.js').CallerView | null>
+ * }} input
+ * @returns {Promise<{ exchangeId: string, wishlistId: string, seesClaims: boolean }>}
+ */
+export async function seeClaims(ctx, exchangeId, caller, { wishlistId, on, proveList }) {
+	const opts = { hidden: false, shared: true, claims: true };
+	const s = await load(ctx, exchangeId, opts);
+	if (!isExchange(s)) throw new Refusal('not-found');
+	const mine = liveBindings(s).find((b) => b.accountId === caller);
+	if (!mine) {
+		throw new Refusal(roleOn(s, caller) === null ? 'not-member' : 'not-joined');
+	}
+	if (on) {
+		if (!isOpen(s)) throw new Refusal('closed');
+		if (!liveRows(s).some((r) => r.wishlistId === wishlistId)) {
+			throw new Refusal('not-linked');
+		}
+		// A giftee here (any line, now or ever) or anywhere (Claims(W)'s
+		// `Giftee:` record, GH #204): never.
+		const bringer =
+			s.rosterSlots.some(
+				(r) => r.accountId === caller && everBrought(r).includes(wishlistId)
+			) || recordedGiftees(s, wishlistId).includes(caller);
+		if (bringer) throw new Refusal('giftee');
+		const off = claimsOffFor(s, wishlistId);
+		if (off) throw new Refusal('claims-off', { why: off });
+		const view = await proveList(wishlistId);
+		if (!view || (view.role !== 'owner' && view.role !== 'admin')) {
+			throw new Refusal('not-keeper');
+		}
+	}
+
+	const planned = planSeeClaims(s, mine.slotId, wishlistId, on);
+	if (!planned.ok) throw new Refusal(planned.reason);
+	await run(ctx, planned.steps, exchangeId);
+
+	const after = await load(ctx, exchangeId, opts);
+	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
+	// Confirmed by reading back.
+	if (
+		!line ||
+		line.accountId !== caller ||
+		(line.seesClaims ?? []).includes(wishlistId) !== on
+	) {
+		throw new Refusal('busy');
+	}
+	// Grant or take back now; roster write-offs are left to a later
+	// reconcile, as in `shareList`.
+	const steps = plan(after, (ctx.now ?? (() => new Date()))()).filter(
+		(st) => !(st.type === 'ensureItemFields' && st.entityId === after.roster.id)
+	);
+	await run(ctx, steps, exchangeId);
+	// Claims went off for W in between: the opt-in stands, but grants
+	// nothing; say so rather than report success.
+	const offNow = on ? claimsOffFor(after, wishlistId) : null;
+	if (offNow) throw new Refusal('claims-off', { why: offNow });
+	return { exchangeId, wishlistId, seesClaims: on };
 }
 
 /**

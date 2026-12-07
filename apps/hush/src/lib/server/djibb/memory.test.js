@@ -433,7 +433,8 @@ describe('memory djibb: the behaviour the executor relies on', () => {
 		expect(await hush.callerView('may', 'a/may', ID)).toEqual({
 			role: 'owner',
 			ownerId: 'a/may',
-			description: ''
+			description: '',
+			workspaceId: null
 		});
 		expect((await hush.callerView('joe', 'a/joe', ID))?.role).toBe('viewer');
 		// Below the read floor, or a token for someone else: nothing.

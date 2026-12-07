@@ -1,0 +1,191 @@
+// @ts-check
+/**
+ * Claims(W) as a giver's client reads and writes it (Hush ADR 0003): the
+ * rows of its Claims section, a new claim row, and this device's memory of
+ * which claims are the viewer's own. Pure: the screen hands in the store
+ * and the storage.
+ *
+ * A giver is a narrowed `checker` on Claims(W): they can read it, append a
+ * row and change a row's count, nothing else. So a claim's whole
+ * description lands at creation, and djibb refuses any rename, text edit
+ * or archive (GH #98).
+ */
+
+import { formatClaimRecord, parseClaimRecord } from '$lib/records/claimRecord.js';
+
+/** @typedef {import('./giverView.js').ClaimRow} ClaimRow */
+/** @typedef {import('$lib/records/claimRecord.js').ClaimSnapshot} ClaimSnapshot */
+/** @typedef {import('$lib/records/exchangeSettings.js').Signing} Signing */
+
+/** The name of the section claims live in; the service made it. */
+export const CLAIMS_SECTION = 'Claims';
+
+/**
+ * The Claims section's id, or `null` until it has synced. Only the
+ * service (the owner) can name sections, so the name is trustworthy.
+ *
+ * @param {Record<string, any>} data Claims(W)'s key → value store.
+ * @param {string} claimsId
+ * @returns {string | null}
+ */
+export function claimsSectionOf(data, claimsId) {
+	for (const ref of data[claimsId]?.child_element_refs ?? []) {
+		const el = data[ref];
+		if (el?.type === 'group' && !el.time_deleted && el.name === CLAIMS_SECTION) {
+			return el.id;
+		}
+	}
+	return null;
+}
+
+/**
+ * Every live row of the Claims section, oldest first. A row whose count
+ * isn't a number reads as 0 (retracted).
+ *
+ * Rows are found by their own `parent_element_ref`, not the section's
+ * `child_element_refs`: djibb doesn't bump a group's version when an item
+ * is appended to it (GH #206), so an incremental pull never re-sends the
+ * section and its child list goes stale on every client but the writer's,
+ * while the row itself does arrive. A checker can't reparent a row, so its
+ * parent is fixed at creation.
+ *
+ * @param {Record<string, any>} data
+ * @param {string} claimsId
+ * @returns {ClaimRow[]}
+ */
+export function claimRows(data, claimsId) {
+	const section = claimsSectionOf(data, claimsId);
+	if (!section) return [];
+	/** @type {(ClaimRow & { at: string })[]} */
+	const rows = [];
+	for (const el of Object.values(data)) {
+		if (
+			!el ||
+			el.type !== 'item' ||
+			el.time_deleted ||
+			el.parent_element_ref !== section
+		)
+			continue;
+		const value = Number(el.value?.value);
+		rows.push({
+			id: el.id,
+			itemId: typeof el.name === 'string' ? el.name : '',
+			count: Number.isFinite(value) && value > 0 ? Math.floor(value) : 0,
+			record: parseClaimRecord(el.description),
+			at: String(el.time_created ?? '')
+		});
+	}
+	return rows
+		.sort((a, b) =>
+			a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+		)
+		.map(({ at: _at, ...row }) => row);
+}
+
+/**
+ * @typedef {object} NewClaim
+ * @property {string} id A fresh item id.
+ * @property {string} sectionId The Claims section.
+ * @property {string} wishlistId W: the master Wishlist.
+ * @property {string} itemId The master item claimed.
+ * @property {number} count How many this giver is getting, at least 1.
+ * @property {string} note
+ * @property {string} exchangeId The giver's own Exchange.
+ * @property {Signing} sign When it gets signed: the Exchange's default.
+ * @property {ClaimSnapshot} snapshot The item as the giver sees it now.
+ * @property {Date} now
+ */
+
+/**
+ * A claim row, ready for `createListItem` (Hush ADR 0003 §A claim row):
+ * `name` is the master item id, `references_entity_id` is W, the count is
+ * the Quantity's `value`, and the description carries the note, the
+ * Exchange, the signing and the snapshot. No `Signed:` line: only the
+ * service writes that (GH #114).
+ *
+ * @param {NewClaim} claim
+ */
+export function newClaimItem({
+	id,
+	sectionId,
+	wishlistId,
+	itemId,
+	count,
+	note,
+	exchangeId,
+	sign,
+	snapshot,
+	now
+}) {
+	const at = now.toISOString();
+	return {
+		id,
+		type: /** @type {const} */ ('item'),
+		name: itemId,
+		description: formatClaimRecord({
+			notes: note,
+			exchangeId,
+			sign,
+			signed: null,
+			snapshot,
+			extra: []
+		}),
+		parent_element_ref: sectionId,
+		references_entity_id: wishlistId,
+		time_created: at,
+		time_updated: at,
+		time_deleted: null,
+		// `value` is the count; `target_value` is unused (1), so the row
+		// never reads as "done" on djibb.com because of it.
+		value: { target_value: 1, value: Math.max(1, Math.floor(count)), unit: '' },
+		version: 0
+	};
+}
+
+/**
+ * The snapshot a claim saves: the item's name, main link and price now.
+ *
+ * @param {import('$lib/wishlist/items.js').Row} row
+ * @returns {ClaimSnapshot}
+ */
+export function snapshotOf(row) {
+	return {
+		name: row.name.trim(),
+		link: (row.fields.links[0] ?? '').trim(),
+		price: row.fields.price.trim()
+	};
+}
+
+/** @param {string} accountId */
+const mineKey = (accountId) => `hush:claims:${accountId}`;
+
+/**
+ * The claim ids this device has written for the account. A cache, never
+ * the truth: the service's "which claims are mine" (S7) is. Only ids are
+ * kept, nothing about the item or the person.
+ *
+ * @param {Pick<Storage, 'getItem'>} storage
+ * @param {string} accountId
+ * @returns {Set<string>}
+ */
+export function myClaimIds(storage, accountId) {
+	try {
+		const ids = JSON.parse(storage.getItem(mineKey(accountId)) ?? '[]');
+		return new Set(
+			Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []
+		);
+	} catch {
+		return new Set();
+	}
+}
+
+/**
+ * @param {Pick<Storage, 'getItem' | 'setItem'>} storage
+ * @param {string} accountId
+ * @param {string} claimId
+ */
+export function rememberClaim(storage, accountId, claimId) {
+	const ids = myClaimIds(storage, accountId);
+	ids.add(claimId);
+	storage.setItem(mineKey(accountId), JSON.stringify([...ids]));
+}

@@ -24,7 +24,11 @@ import {
 	sameQuantity
 } from '../djibb/gateway.js';
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
-import { GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
+import { GRANT_KINDS, GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
+import {
+	formatClaimsHeader,
+	parseClaimsHeader
+} from '$lib/records/claimsHeader.js';
 
 /** @typedef {import('./steps.js').Step} Step */
 /** @typedef {import('../djibb/gateway.js').DjibbGateway} DjibbGateway */
@@ -191,6 +195,10 @@ const isStale = (err) =>
  *   `superseded`. Plans are made from a snapshot and reconciles aren't
  *   serialized, so a grant planned before an unshare could otherwise land
  *   after the revokes were written off. Default: always holds.
+ * @property {(wishlistId: string) => Promise<string[]>} [claimsIds]
+ *   Claims(W)'s derived id under every key version (`ids.acrossVersions`).
+ *   An `ensureGiftees` writes only to one of these, for the W it names; the
+ *   executor holds no keyring, so without this it refuses every one.
  */
 
 /**
@@ -206,7 +214,8 @@ export async function execute(gateway, steps, opts = {}) {
 		onNotice = async () => {},
 		maxAttempts = 5,
 		now = () => new Date(),
-		premise = async () => true
+		premise = async () => true,
+		claimsIds = async () => []
 	} = opts;
 	/** @type {StepResult[]} */
 	const done = [];
@@ -221,7 +230,8 @@ export async function execute(gateway, steps, opts = {}) {
 								onNotice,
 								maxAttempts,
 								now,
-								premise
+								premise,
+								claimsIds
 							})
 			});
 		} catch (err) {
@@ -259,6 +269,26 @@ async function applyStep(gateway, step, opts) {
 					'guard',
 					step,
 					`ensureRole needs a mode (exact | atLeast), got ${step.mode}`
+				);
+			}
+			if (!GRANT_KINDS.includes(step.grant)) {
+				// Nor a default kind: the premise is chosen by it (GH #199).
+				throw new StepError(
+					'guard',
+					step,
+					`ensureRole needs a grant kind (${GRANT_KINDS.join(' | ')}), got ${step.grant}`
+				);
+			}
+			if (
+				step.grant === 'claims' &&
+				(step.role !== 'checker' || step.mode !== 'exact' || !step.wishlistId)
+			) {
+				// Givers on Claims are narrowed checkers and nothing else
+				// (Hush ADR 0003), set exactly on the service's own entity.
+				throw new StepError(
+					'guard',
+					step,
+					'a Claims grant is `checker`, `exact`, and names its Wishlist'
 				);
 			}
 			// Resolved against each read, including every re-read after a
@@ -425,6 +455,19 @@ async function applyStep(gateway, step, opts) {
 			await opts.onNotice(step);
 			return 'sent';
 
+		case 'ensureGiftees':
+			// The target must be the derived Claims id of the W the header
+			// names: the service's one `setDescription` never lands anywhere
+			// else, whatever a plan says.
+			if (!(await opts.claimsIds(step.wishlistId)).includes(step.entityId)) {
+				throw new StepError(
+					'guard',
+					step,
+					`${step.entityId} isn't the derived Claims id of ${step.wishlistId}`
+				);
+			}
+			return applyGiftees(gateway, step, opts.maxAttempts);
+
 		default:
 			return unreachable(step);
 	}
@@ -557,6 +600,57 @@ async function applyMemberDelta(gateway, step, maxAttempts, resolve) {
 			if (isStale(err)) continue;
 			// Every refusal is permanent (djibb #164): never retried.
 			throw err;
+		}
+	}
+}
+
+/**
+ * Merge giftees into Claims(W)'s `Giftee:` record (GH #204). Read, add what
+ * is missing to what was read, write with `expected` set to the
+ * description as read, and read again: a giftee another reconcile added
+ * meanwhile makes the write `stale` (or a silent no-op over HTTP), and the
+ * next read merges it in. Nothing is ever removed.
+ *
+ * @param {DjibbGateway} gateway
+ * @param {import('./steps.js').EnsureGifteesStep} step
+ * @param {number} maxAttempts
+ * @returns {Promise<'changed' | 'unchanged'>}
+ */
+async function applyGiftees(gateway, step, maxAttempts) {
+	for (let writes = 0; ; writes++) {
+		const entity = await gateway.readEntity(step.entityId);
+		if (!entity) {
+			throw new StepError('missing', step, `${step.entityId} is not readable`);
+		}
+		const header = parseClaimsHeader(entity.description);
+		if (header.wishlistId !== step.wishlistId) {
+			throw new StepError(
+				'guard',
+				step,
+				`${step.entityId} isn't the Claims of ${step.wishlistId}`
+			);
+		}
+		const missing = step.accounts.filter((a) => !header.giftees.includes(a));
+		if (missing.length === 0) return writes === 0 ? 'unchanged' : 'changed';
+		if (writes >= maxAttempts) {
+			throw new StepError('conflict', step, 'the giftee record kept moving');
+		}
+		try {
+			await gateway.apply(step.entityId, [
+				{
+					name: 'setDescription',
+					args: {
+						listId: step.entityId,
+						description: formatClaimsHeader({
+							wishlistId: step.wishlistId,
+							giftees: [...header.giftees, ...missing]
+						}),
+						expected: { description: entity.description }
+					}
+				}
+			]);
+		} catch (err) {
+			if (!isStale(err)) throw err;
 		}
 	}
 }

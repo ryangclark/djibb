@@ -9,6 +9,7 @@
 //   await djibbRole(ryan.hush.token, listId, ryan.hush.accountId);  // via djibb pull
 import { createTransport, bearerToken } from '@djibb/client/transport';
 import { newOneShotClient, pullEntity, pushMutation } from '@djibb/client/oneshot';
+import { newId } from '@djibb/protocol/id';
 import { stack } from './stack.mjs';
 
 let seq = 0;
@@ -241,6 +242,84 @@ export async function djibbSetRole(actor, entityId, targetAccountId, role) {
         accountId: actor.accountId,
         profileID: 'e2e',
     });
+}
+
+/**
+ * One raw mutation as `actor`'s own client would push it, outside any app's
+ * UI: for checking that djibb itself refuses something (a narrowed role's
+ * rename, say). Throws `PushRefusedError` when djibb reports a refusal.
+ *
+ * @param {{ token: string, accountId: string }} actor  e.g. `account.hush`
+ * @param {string} entityId
+ * @param {string} name  The mutator.
+ * @param {Record<string, unknown>} args
+ */
+export async function djibbPush(actor, entityId, name, args) {
+    const { urls } = stack();
+    const transport = createTransport({
+        baseUrl: urls.worker,
+        credential: bearerToken(actor.token, { origin: urls.hush }),
+    });
+    await pushMutation(transport, {
+        client: newOneShotClient(),
+        kind: 'list',
+        entityId,
+        name,
+        args,
+        accountId: actor.accountId,
+        profileID: 'e2e',
+    });
+}
+
+/**
+ * The id of an account's first Workspace (djibb mints a personal one at
+ * sign-up; djibb.com files new Lists there by default).
+ *
+ * @param {{ token: string, accountId: string }} actor
+ * @returns {Promise<string>}
+ */
+export async function djibbWorkspaceId(actor) {
+    const { urls } = stack();
+    const suffix = actor.accountId.slice(actor.accountId.indexOf('/') + 1);
+    const res = await fetch(`${urls.worker}/a/${encodeURIComponent(suffix)}/workspaces`, {
+        headers: { Authorization: `Bearer ${actor.token}`, Origin: urls.hush },
+    });
+    if (!res.ok) throw new Error(`GET workspaces: ${res.status}`);
+    const rows = await res.json();
+    const id = rows?.[0]?.workspace?.id;
+    if (typeof id !== 'string') throw new Error('the account has no workspace');
+    return id;
+}
+
+/**
+ * Make a List as `actor`'s own client would, optionally filed under a
+ * Workspace (as djibb.com does). Returns its id.
+ *
+ * @param {{ token: string, accountId: string }} actor
+ * @param {{ name: string, description?: string, workspaceId?: string | null }} list
+ * @returns {Promise<string>}
+ */
+export async function djibbCreateList(actor, { name, description = '', workspaceId = null }) {
+    const id = newId('list');
+    await djibbPush(actor, id, 'initList', { listId: id, workspaceId, name, description });
+    return id;
+}
+
+/**
+ * The ids in an account's own catalog (`GET /entities`), which lags the
+ * entity itself: poll it before relying on it.
+ *
+ * @param {{ token: string }} actor
+ * @returns {Promise<string[]>}
+ */
+export async function djibbCatalog(actor) {
+    const { urls } = stack();
+    const res = await fetch(`${urls.worker}/entities`, {
+        headers: { Authorization: `Bearer ${actor.token}`, Origin: urls.hush },
+    });
+    if (!res.ok) throw new Error(`GET /entities: ${res.status}`);
+    const body = await res.json();
+    return (body?.entities ?? []).map(e => e.id);
 }
 
 /**

@@ -20,15 +20,21 @@ async function catalog() {
 }
 
 /**
+ * A List's description and the Workspace it's filed under.
+ *
  * @param {string} id
- * @returns {Promise<string | null>}
+ * @returns {Promise<{ description: string, workspaceId: string | null } | null>}
  */
 async function readDescription(id) {
 	try {
 		const puts = await pullEntity(api, { entityId: id, profileID: 'hush' });
 		const root = puts.find((p) => p.key === id)?.value;
 		if (!root) return null;
-		return typeof root.description === 'string' ? root.description : '';
+		return {
+			description: typeof root.description === 'string' ? root.description : '',
+			workspaceId:
+				typeof root.workspace_id === 'string' ? root.workspace_id : null
+		};
 	} catch (err) {
 		// Gone, or no longer ours: not the Wishlist. Anything else (offline,
 		// 5xx, 429, an expired sign-in) the caller handles.

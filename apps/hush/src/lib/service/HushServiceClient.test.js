@@ -95,6 +95,7 @@ describe('HushServiceClient refusals and Exchange calls', () => {
 		await client.join('c');
 		await client.share('l/x', 'l/w');
 		await client.share('l/x', null);
+		await client.seeClaims('l/x', 'l/w', true);
 		expect(
 			calls.map(([url, init]) => [
 				String(url).replace('https://hush.gifts', ''),
@@ -110,7 +111,11 @@ describe('HushServiceClient refusals and Exchange calls', () => {
 			['/api/join/preview', '{"code":"c"}'],
 			['/api/join', '{"code":"c"}'],
 			['/api/exchange/share', '{"exchangeId":"l/x","wishlistId":"l/w"}'],
-			['/api/exchange/share', '{"exchangeId":"l/x","wishlistId":null}']
+			['/api/exchange/share', '{"exchangeId":"l/x","wishlistId":null}'],
+			[
+				'/api/exchange/see-claims',
+				'{"exchangeId":"l/x","wishlistId":"l/w","on":true}'
+			]
 		]);
 	});
 });

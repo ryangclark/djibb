@@ -173,6 +173,22 @@ export function forgetJoinCode(session) {
  */
 
 /**
+ * Why Hush won't share a List filed in a djibb.com Workspace (GH #204).
+ * A djibb List can move between Workspaces but never out of one, so the
+ * way forward is a Hush Wishlist, which isn't filed.
+ */
+export const IN_WORKSPACE =
+	'This list is in a djibb.com workspace, so Hush can’t keep what’s claimed on it secret. Share a Hush Wishlist instead.';
+
+/** Why claims are off for a List filed in a Workspace after it was shared. */
+export const CLAIMS_OFF_WORKSPACE =
+	'It’s in a djibb.com workspace, so Hush can’t keep what’s claimed on it secret. Its owner can start a new Hush Wishlist in My List and share that instead.';
+
+/** My List, when the person's Wishlist is in a djibb.com Workspace. */
+export const FILED_WISHLIST =
+	'Your list is in a djibb.com workspace, so Hush can’t keep what’s claimed on it secret, and it can’t be shared in an exchange. Start a new Hush Wishlist to share instead. We’ll copy your items over, and this list stays on djibb.com as it is.';
+
+/**
  * Plain words for a service refusal, or for a failure that isn't one
  * (`null`).
  *
@@ -213,6 +229,18 @@ export function refusalMessage(reason, detail, { organizer } = {}) {
 			return 'Take your place in this exchange first, then share your list.';
 		case 'not-shareable':
 			return 'That isn’t a wishlist, so it can’t be shared here.';
+		case 'giftee':
+			return 'This is your own list here, so what’s claimed on it stays hidden from you.';
+		case 'not-keeper':
+			return 'Only someone who looks after this list can ask to see what’s claimed.';
+		case 'not-linked':
+			return 'This list isn’t part of this exchange any more.';
+		case 'in-workspace':
+			return IN_WORKSPACE;
+		case 'claims-off':
+			return detail.why === 'workspace'
+				? `Claims are off for this list. ${CLAIMS_OFF_WORKSPACE}`
+				: 'Claims are off for this list until it’s shared here.';
 		default:
 			return 'Something went wrong. Check your connection and try again.';
 	}

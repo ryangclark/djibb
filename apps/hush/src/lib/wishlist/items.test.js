@@ -4,7 +4,8 @@ import {
 	wishlistRows,
 	newWishlistItem,
 	itemChanges,
-	editConflict
+	editConflict,
+	copiedItems
 } from './items.js';
 
 const L = 'l/' + 'L'.repeat(21);
@@ -193,5 +194,39 @@ describe('editConflict', () => {
 		);
 		expect(editConflict({ ...base, name: 'Silk scarf' }, changes)).toBe(true);
 		expect(editConflict(null, changes)).toBe(true);
+	});
+});
+
+describe('copiedItems', () => {
+	it('copies each live item into the new list as is: name, notes and links, count and received mark, new ids, in order', () => {
+		const NEW = 'l/' + 'N'.repeat(21);
+		const data = {
+			[L]: { id: L, type: 'list', child_element_refs: [id('b'), id('a')] },
+			[id('a')]: item(id('a'), {
+				description: 'Size M\n\nLink: x\nPrice: $30',
+				value: { target_value: 2, max_value: 2, value: 0, unit: '' }
+			}),
+			[id('b')]: item(id('b'), {
+				value: { target_value: 1, max_value: 1, value: 1, unit: '' }
+			})
+		};
+		let n = 0;
+		const copies = copiedItems(wishlistRows(data, L), {
+			listId: NEW,
+			makeId: () => id(String.fromCharCode(112 + n++)),
+			now: new Date('2026-12-07T00:00:00.000Z')
+		});
+		expect(copies.map((c) => [c.id, c.name, c.parent_element_ref])).toEqual([
+			[id('p'), 'name b', NEW],
+			[id('q'), 'name a', NEW]
+		]);
+		expect(copies[1]).toMatchObject({
+			description: 'Size M\n\nLink: x\nPrice: $30',
+			value: { target_value: 2, max_value: 2, value: 0, unit: '' },
+			references_entity_id: null,
+			time_deleted: null
+		});
+		expect(copies[0].value.value).toBe(1);
+		for (const c of copies) expect(ListItemSchema.safeParse(c).success).toBe(true);
 	});
 });

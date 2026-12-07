@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { createMemoryDjibb } from './djibb/memory.js';
 import {
 	GatewayError,
+	PushRefusedError,
 	SERVICE_ACCOUNT_ID,
 	initListMutation
 } from './djibb/gateway.js';
@@ -23,11 +24,12 @@ import {
 	previewJoin,
 	reconcileExchange,
 	redeemJoin,
+	seeClaims,
 	shareList
 } from './exchanges.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
 import { plan, planShare } from './reconcile/plan.js';
-import { execute } from './reconcile/execute.js';
+import { ExecuteError, execute } from './reconcile/execute.js';
 
 const ring = { current: 'A', keys: { A: 'test-key-A-0123456789abcdef' } };
 
@@ -922,5 +924,666 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 		await bindSelf(ctx, EX, SLOT.ryan, ORG);
 		world.setRole(EX, SERVICE_ACCOUNT_ID, 'viewer');
 		expect((await refused(share(ctx, ORG, W.ryan))).reason).toBe('closed');
+	});
+
+	describe('Hidden claims (S6)', () => {
+		/** Claims(W)'s id. @param {string} w */
+		const claimsOf = (w) => ids(ring).claims(w);
+
+		/** @param {import('./djibb/memory.js').MemoryDjibb} world @param {string} id @param {string} account */
+		const roleOnClaims = (world, id, account) =>
+			world.entities.get(id)?.rules.authorized_accounts[account]?.role ?? null;
+
+		/**
+		 * A giver's claim, as their client writes it: one `createListItem`
+		 * into the Claims section, with the whole description at creation.
+		 *
+		 * @param {import('./djibb/memory.js').MemoryDjibb} world
+		 * @param {string} giver
+		 * @param {string} w
+		 * @param {{ id: string, itemId: string, note?: string, count?: number }} claim
+		 */
+		async function claim(world, giver, w, { id, itemId, note = '', count = 1 }) {
+			const claimsId = await claimsOf(w);
+			const entity = await world.gateway(giver).readEntity(claimsId);
+			const section = entity?.groups.find((g) => g.name === 'Claims');
+			if (!section) throw new Error(`${giver} can't see the Claims section`);
+			await world.gateway(giver).apply(claimsId, [
+				{
+					name: 'createListItem',
+					args: {
+						item: {
+							type: 'item',
+							id,
+							name: itemId,
+							description: `${note}\n\nExchange: ${EX}\nSign: now\nItem: Scarf`,
+							parent_element_ref: section.id,
+							references_entity_id: w,
+							value: { value: count, target_value: 1, unit: '' },
+							time_created: '2026-12-06T00:00:00.000Z',
+							time_updated: '2026-12-06T00:00:00.000Z',
+							time_deleted: null,
+							version: 0
+						}
+					}
+				}
+			]);
+		}
+
+		it('done: B claims on A’s list with a note; C sees it; A can’t read Claims(W) and is never handed its id; C can’t rename B’s claim', async () => {
+			const { world, ctx } = await sharedThree();
+			// A = Ryan (the list), B = Aunt May (claims), C = Cousin Joe.
+			const claimsA = await claimsOf(W.ryan);
+
+			// Each giver is told the Claims of every other list; A never his own.
+			const forMay = await reconcileExchange(ctx, EX, MAY);
+			expect(forMay.visible.claims[W.ryan]).toEqual({
+				claimsId: claimsA,
+				wishlistId: W.ryan
+			});
+			expect(Object.keys(forMay.visible.claims).sort()).toEqual(
+				[W.joe, W.ryan].sort()
+			);
+			const forRyan = await reconcileExchange(ctx, EX, ORG);
+			expect(forRyan.visible.claims[W.ryan]).toBeUndefined();
+			expect(JSON.stringify(forRyan)).not.toContain(claimsA);
+
+			// Claims(W.ryan): the service owns it, May and Joe are checkers,
+			// Ryan has no role, and the floor is restricted.
+			const rules = world.entities.get(claimsA)?.rules;
+			expect(rules?.authorized_accounts).toEqual({
+				[SERVICE_ACCOUNT_ID]: { role: 'owner' },
+				[MAY]: { role: 'checker' },
+				[JOE]: { role: 'checker' }
+			});
+			expect(rules?.default_role).toBe('restricted');
+			expect(
+				(await world.gateway(SERVICE_ACCOUNT_ID).readEntity(claimsA))?.groups.map(
+					(g) => g.name
+				)
+			).toEqual(['Claims', 'Suggestions']);
+
+			// B claims with a note.
+			await claim(world, MAY, W.ryan, {
+				id: 'i/MayClaimAAAAAAAAAAAA',
+				itemId: 'i/RyanScarfAAAAAAAAAAA',
+				note: 'The blue one'
+			});
+
+			// C sees it (and so can show the item as Taken).
+			const seen = await world.gateway(JOE).readEntity(claimsA);
+			expect(seen?.items).toEqual([
+				expect.objectContaining({
+					id: 'i/MayClaimAAAAAAAAAAAA',
+					name: 'i/RyanScarfAAAAAAAAAAA',
+					value: expect.objectContaining({ value: 1 })
+				})
+			]);
+			expect(seen?.items[0].description).toContain('The blue one');
+
+			// A reads nothing: below the floor, the entity doesn't exist for him.
+			expect(await world.gateway(ORG).readEntity(claimsA)).toBeNull();
+			// Nor can he write there.
+			await expect(
+				claim(world, ORG, W.ryan, { id: 'i/RyanPeekAAAAAAAAAAA', itemId: 'x' })
+			).rejects.toThrow();
+
+			// C's rename of B's claim is refused by djibb (checker < editor)…
+			const rename = world.gateway(JOE).apply(claimsA, [
+				{
+					name: 'setItemFields',
+					args: { id: 'i/MayClaimAAAAAAAAAAAA', fields: { name: 'mine now' } }
+				}
+			]);
+			await expect(rename).rejects.toBeInstanceOf(PushRefusedError);
+			// …and so is archiving it.
+			await expect(
+				world.gateway(JOE).apply(claimsA, [
+					{ name: 'archiveListItem', args: { id: 'i/MayClaimAAAAAAAAAAAA' } }
+				])
+			).rejects.toBeInstanceOf(PushRefusedError);
+			const after = await world.gateway(JOE).readEntity(claimsA);
+			expect(after?.items[0]).toMatchObject({
+				name: 'i/RyanScarfAAAAAAAAAAA',
+				description: expect.stringContaining('The blue one')
+			});
+		});
+
+		it('a reconcile that creates Claims(W) hands its id out in the same answer', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsA = await claimsOf(W.ryan);
+			world.entities.delete(claimsA);
+			const forMay = await reconcileExchange(ctx, EX, MAY);
+			expect(forMay.visible.claims[W.ryan]?.claimsId).toBe(claimsA);
+			expect(roleOnClaims(world, claimsA, MAY)).toBe('checker');
+			expect(roleOnClaims(world, claimsA, ORG)).toBeNull();
+		});
+
+		it('a joiner is a checker on the Claims already there as soon as they join; never on their own', async () => {
+			const { world, ctx } = await openExchange({ tokens: TOKENS });
+			await bindSelf(ctx, EX, SLOT.ryan, ORG);
+			await world.plant(ORG, W.ryan, 'Wishlist');
+			world.setRole(W.ryan, SERVICE_ACCOUNT_ID, 'admin');
+			await share(ctx, ORG, W.ryan);
+			await redeemJoin(ctx, (await linkForSlot(ctx, EX, SLOT.may, ORG)).code, MAY);
+			expect(roleOnClaims(world, await claimsOf(W.ryan), MAY)).toBe('checker');
+			expect(roleOnClaims(world, await claimsOf(W.ryan), ORG)).toBeNull();
+		});
+
+		it('a giver who links a W someone else brings is taken out of Claims(W) by their own share call', async () => {
+			const { world, ctx } = await sharedThree();
+			// Joe can edit May's Wishlist (they're a couple) and brings it too.
+			world.setRole(W.may, JOE, 'editor');
+			expect(roleOnClaims(world, await claimsOf(W.may), JOE)).toBe('checker');
+			await share(ctx, JOE, W.may);
+			expect(roleOnClaims(world, await claimsOf(W.may), JOE)).toBeNull();
+			// And the reconcile doesn't hand the id back to him.
+			expect(
+				(await reconcileExchange(ctx, EX, JOE)).visible.claims[W.may]
+			).toBeUndefined();
+			expect(roleOnClaims(world, await claimsOf(W.may), JOE)).toBeNull();
+		});
+
+		it('a stale plan’s Claims grant to someone who has since become W’s giftee is skipped: its premise is re-read first', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsMay = await claimsOf(W.may);
+			// Ryan isn't on Claims(W.may) yet when a reconcile reads…
+			world.setRole(claimsMay, ORG, null);
+			const stale = await loadSnapshot(ctx.gateway, EX, ctx.ids);
+			// …then Ryan links May's list as his own (he can edit it).
+			world.setRole(W.may, ORG, 'editor');
+			await share(ctx, ORG, W.may);
+			const done = await executePlan(ctx, EX, plan(stale, new Date()));
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			expect(
+				done
+					.filter(
+						(d) =>
+							d.step.type === 'ensureRole' &&
+							d.step.entityId === claimsMay &&
+							d.step.accountId === ORG
+					)
+					.map((d) => d.outcome)
+			).toEqual(['superseded']);
+		});
+
+		it('a Claims grant that lands just as its account becomes W’s giftee is taken straight back', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsMay = await claimsOf(W.may);
+			world.setRole(claimsMay, ORG, null);
+			// The premise reads Ryan as a giver; just before the grant lands,
+			// his roster line comes to bring W.may (his share call's write).
+			const lineId = await ids(ring).rosterSlot(EX, SLOT.ryan);
+			const roster = world.entities.get(await ids(ring).roster(EX));
+			world.interleave(() => {
+				const line = /** @type {any} */ (roster?.elements.get(lineId));
+				line.description = line.description.replace(W.ryan, W.may);
+			});
+			const done = await executePlan(ctx, EX, [
+				{
+					type: 'ensureRole',
+					entityId: claimsMay,
+					accountId: ORG,
+					role: 'checker',
+					mode: 'exact',
+					grant: 'claims',
+					wishlistId: W.may
+				}
+			]);
+			expect(done.map((d) => [d.step.type, d.outcome])).toEqual([
+				['ensureRole', 'changed'],
+				['ensureAbsent', 'changed']
+			]);
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+		});
+
+		it('Claims follow W’s sharing: none while the list waits for the service, then givers once it is shared', async () => {
+			const { world, ctx } = await joinedThree();
+			world.setRole(W.may, SERVICE_ACCOUNT_ID, null);
+			expect(await share(ctx, MAY, W.may)).toMatchObject({
+				visible: false,
+				waitingFor: 'service'
+			});
+			const claimsMay = await claimsOf(W.may);
+			// Made at once, recording who it's for (GH #204), but nobody's on it.
+			expect(world.entities.get(claimsMay)?.description).toBe(
+				`Hush claims for: ${W.may}\nGiftee: ${MAY}`
+			);
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			expect((await reconcileExchange(ctx, EX, ORG)).visible.claims[W.may]).toBeUndefined();
+
+			world.setRole(W.may, SERVICE_ACCOUNT_ID, 'admin');
+			await share(ctx, MAY, W.may);
+			expect(roleOnClaims(world, claimsMay, ORG)).toBe('checker');
+			expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+			expect(roleOnClaims(world, claimsMay, MAY)).toBeNull();
+		});
+
+		it('an editor’s link gives nobody Claims(W); a linker demoted below admin loses them for the others at the next reconcile', async () => {
+			const { world, ctx } = await joinedThree();
+			// Joe owns W.joe2 (service admin there) and makes May an editor.
+			world.setRole(W.joe2, MAY, 'editor');
+			await share(ctx, MAY, W.joe2);
+			const claimsJoe2 = await claimsOf(W.joe2);
+			expect(roleOnClaims(world, claimsJoe2, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBeNull();
+
+			// Promoted to admin: shared, so Claims(W.joe2) and its givers.
+			world.setRole(W.joe2, MAY, 'admin');
+			await reconcileExchange(ctx, EX, ORG);
+			expect(roleOnClaims(world, claimsJoe2, ORG)).toBe('checker');
+			// Joe owns W.joe2: its keeper stays out unless he opts in (GH #204).
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBeNull();
+
+			// Demoted again: viewer on the list and checker on its Claims go.
+			world.setRole(W.joe2, MAY, 'editor');
+			await reconcileExchange(ctx, EX, ORG);
+			expect(roleOnList(world, W.joe2, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe2, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBeNull();
+			expect((await reconcileExchange(ctx, EX, ORG)).visible.claims[W.joe2]).toBeUndefined();
+		});
+
+		it('one of a couple who stops sharing stays out of the Claims for good, even after the tombstone is gone (GH #205)', async () => {
+			const { world, ctx } = await sharedThree();
+			// Joe brings May's list too (they're a couple), then stops.
+			world.setRole(W.may, JOE, 'admin');
+			await share(ctx, JOE, W.may);
+			await share(ctx, JOE, null);
+			for (let i = 0; i < 3; i++) await reconcileExchange(ctx, EX, ORG);
+			const line = await lineOf(ctx, SLOT.joe);
+			expect(line?.unshared).toEqual([]);
+			expect(line?.brought).toEqual(expect.arrayContaining([W.joe, W.may]));
+			expect(roleOnClaims(world, await claimsOf(W.may), JOE)).toBeNull();
+			expect((await reconcileExchange(ctx, EX, JOE)).visible.claims[W.may]).toBeUndefined();
+		});
+
+		it('a Claims grant still gets its second check when a later step of the run fails, and the failure still goes up', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsMay = await claimsOf(W.may);
+			world.setRole(claimsMay, ORG, null);
+			const lineId = await ids(ring).rosterSlot(EX, SLOT.ryan);
+			const roster = world.entities.get(await ids(ring).roster(EX));
+			world.interleave(() => {
+				const line = /** @type {any} */ (roster?.elements.get(lineId));
+				line.description = line.description.replace(W.ryan, W.may);
+			});
+			const err = await executePlan(ctx, EX, [
+				{
+					type: 'ensureRole',
+					entityId: claimsMay,
+					accountId: ORG,
+					role: 'checker',
+					mode: 'exact',
+					grant: 'claims',
+					wishlistId: W.may
+				},
+				{ type: 'ensureArchived', entityId: 'l/NoSuchEntityAAAAAAAA', itemId: 'i/x' }
+			]).catch((e) => e);
+			expect(err).toBeInstanceOf(ExecuteError);
+			expect(err.failure.code).toBe('missing');
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+		});
+
+		it('if the second check can’t read, the grant is taken back anyway', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsMay = await claimsOf(W.may);
+			world.setRole(claimsMay, ORG, null);
+			let reads = 0;
+			const flaky = {
+				...ctx,
+				gateway: {
+					...ctx.gateway,
+					/** @param {string} id */
+					readEntity: (id) => {
+						// The Exchange's first read is the premise; its second
+						// is the check after the write: that one fails.
+						if (id === EX && ++reads === 2) {
+							return Promise.reject(new GatewayError('transport', 'down'));
+						}
+						return ctx.gateway.readEntity(id);
+					}
+				}
+			};
+			const errors = [];
+			const log = console.error;
+			console.error = (...args) => errors.push(args);
+			try {
+				await executePlan(flaky, EX, [
+					{
+						type: 'ensureRole',
+						entityId: claimsMay,
+						accountId: ORG,
+						role: 'checker',
+						mode: 'exact',
+						grant: 'claims',
+						wishlistId: W.may
+					}
+				]);
+			} finally {
+				console.error = log;
+			}
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			expect(errors.length).toBeGreaterThan(0);
+		});
+
+		describe('owners and admins of W (GH #204)', () => {
+			/**
+			 * The opt-in call as the route makes it: the caller's own token
+			 * proves their role on W, once.
+			 *
+			 * @param {import('./exchanges.js').ServiceContext} ctx
+			 * @param {string} caller
+			 * @param {string} wishlistId
+			 * @param {boolean} on
+			 */
+			function see(ctx, caller, wishlistId, on) {
+				/** @type {string[]} */
+				const proved = [];
+				const call = seeClaims(ctx, EX, caller, {
+					wishlistId,
+					on,
+					proveList: (id) => {
+						proved.push(id);
+						return ctx.gateway.callerView(TOKEN_OF[caller], caller, id);
+					}
+				});
+				return Object.assign(call, { proved });
+			}
+
+			/** May shares her list; Ryan co-admins it (a parent, say). */
+			async function parentOfMay() {
+				const { world, ctx } = await joinedThree();
+				world.setRole(W.may, ORG, 'admin');
+				await share(ctx, MAY, W.may);
+				return { world, ctx, claimsMay: await claimsOf(W.may) };
+			}
+
+			it('keeps an admin of W who gives here out of Claims(W) by default, and doesn’t hand them its id', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				const view = await reconcileExchange(ctx, EX, ORG);
+				expect(view.visible.claims[W.may]).toBeUndefined();
+				expect(view.seesClaims).toEqual([]);
+			});
+
+			it('opting in records it on their line, proves their role with their own token, and grants checker', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				const call = see(ctx, ORG, W.may, true);
+				expect(await call).toEqual({ exchangeId: EX, wishlistId: W.may, seesClaims: true });
+				expect(call.proved).toEqual([W.may]);
+				expect((await lineOf(ctx, SLOT.ryan))?.seesClaims).toEqual([W.may]);
+				expect(roleOnClaims(world, claimsMay, ORG)).toBe('checker');
+				const view = await reconcileExchange(ctx, EX, ORG);
+				expect(view.visible.claims[W.may]?.claimsId).toBe(claimsMay);
+				expect(view.seesClaims).toEqual([W.may]);
+			});
+
+			it('opting out takes the role back', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				await see(ctx, ORG, W.may, true);
+				const off = see(ctx, ORG, W.may, false);
+				expect(await off).toEqual({ exchangeId: EX, wishlistId: W.may, seesClaims: false });
+				// Turning it off proves nothing: there's nothing to prove.
+				expect(off.proved).toEqual([]);
+				expect((await lineOf(ctx, SLOT.ryan))?.seesClaims).toEqual([]);
+				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			});
+
+			it('refuses the person who brought W, even as its owner, and anyone who brought it before', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				const call = see(ctx, MAY, W.may, true);
+				expect((await refused(call)).reason).toBe('giftee');
+				expect(call.proved).toEqual([]);
+				expect(roleOnClaims(world, claimsMay, MAY)).toBeNull();
+
+				// Joe co-brings May's list, then stops: still refused.
+				world.setRole(W.may, JOE, 'admin');
+				await share(ctx, JOE, W.may);
+				await share(ctx, JOE, null);
+				expect((await refused(see(ctx, JOE, W.may, true))).reason).toBe('giftee');
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('refuses someone who doesn’t keep W (an ordinary giver), a W nobody brings here, a closed Exchange, and an outsider', async () => {
+				const { world, ctx } = await parentOfMay();
+				expect((await refused(see(ctx, JOE, W.may, true))).reason).toBe('not-keeper');
+				expect((await refused(see(ctx, ORG, W.joe2, true))).reason).toBe('not-linked');
+				expect((await refused(see(ctx, OUTSIDER, W.may, true))).reason).toBe('not-member');
+				world.setRole(EX, SERVICE_ACCOUNT_ID, 'viewer');
+				expect((await refused(see(ctx, ORG, W.may, true))).reason).toBe('closed');
+			});
+
+			it('a giver promoted to admin on W loses checker at the next reconcile', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				world.setRole(W.may, JOE, 'admin');
+				await reconcileExchange(ctx, EX, ORG);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				expect((await reconcileExchange(ctx, EX, JOE)).visible.claims[W.may]).toBeUndefined();
+			});
+
+			it('a W the service can no longer read grants nothing, and this Exchange’s givers give theirs back', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				world.setRole(W.may, SERVICE_ACCOUNT_ID, null);
+				await reconcileExchange(ctx, EX, ORG);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
+			});
+
+			/**
+			 * A second Exchange where Joe organizes and brings May's list (he
+			 * co-admins it): there he is its giftee.
+			 *
+			 * @param {import('./djibb/memory.js').MemoryDjibb} world
+			 * @param {import('./exchanges.js').ServiceContext} ctx
+			 */
+			async function joeBringsItElsewhere(world, ctx) {
+				const EX2 = 'l/SecondExchangeAAAAAAA';
+				const slot = 'i/SlotJoeElsewhereAAAA';
+				const at = '2026-12-06T00:00:00.000Z';
+				await world.gateway(JOE).apply(EX2, [
+					initListMutation(EX2, {
+						name: 'Joe’s birthday',
+						description: formatExchangeSettings({
+							notes: '',
+							date: '2027-05-01',
+							timeZone: null,
+							mode: 'open',
+							signing: 'now',
+							organizer: 'Joe',
+							extra: []
+						})
+					}),
+					{
+						name: 'createListItem',
+						args: {
+							item: {
+								type: 'item',
+								id: slot,
+								name: 'Joe',
+								description: '',
+								parent_element_ref: EX2,
+								references_entity_id: null,
+								value: { value: 0, target_value: 1, max_value: 1, unit: '' },
+								time_created: at,
+								time_updated: at,
+								time_deleted: null,
+								version: 0
+							}
+						}
+					}
+				]);
+				world.setRole(EX2, SERVICE_ACCOUNT_ID, 'admin');
+				await bindSelf(ctx, EX2, slot, JOE);
+				world.setRole(W.may, JOE, 'admin');
+				await shareList(ctx, EX2, JOE, {
+					wishlistId: W.may,
+					proveList: (id) => ctx.gateway.callerView(TOKEN_OF[JOE], JOE, id)
+				});
+				return EX2;
+			}
+
+			it('a giftee in another Exchange is recorded on Claims(W), loses checker here, and can’t opt in here', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				await joeBringsItElsewhere(world, ctx);
+				expect(world.entities.get(claimsMay)?.description).toBe(
+					`Hush claims for: ${W.may}\nGiftee: ${MAY}\nGiftee: ${JOE}`
+				);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				// Here, Joe admins W.may and gives: he's still refused.
+				const call = see(ctx, JOE, W.may, true);
+				expect((await refused(call)).reason).toBe('giftee');
+				expect(call.proved).toEqual([]);
+				const view = await reconcileExchange(ctx, EX, JOE);
+				expect(view.visible.claims[W.may]).toBeUndefined();
+				expect(view.giftOf).toContain(W.may);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('a grant that lands just as another Exchange records its account as a giftee is taken straight back', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				world.setRole(claimsMay, JOE, null);
+				world.interleave(() => {
+					const e = /** @type {any} */ (world.entities.get(claimsMay));
+					e.description = `${e.description}\nGiftee: ${JOE}`;
+				});
+				await executePlan(ctx, EX, [
+					{
+						type: 'ensureRole',
+						entityId: claimsMay,
+						accountId: JOE,
+						role: 'checker',
+						mode: 'exact',
+						grant: 'claims',
+						wishlistId: W.may
+					}
+				]);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('a Claims grant whose premise can’t read Claims(W) is skipped: unreadable is not an empty giftee record', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				world.setRole(claimsMay, JOE, null);
+				let first = true;
+				const blind = {
+					...ctx,
+					gateway: {
+						...ctx.gateway,
+						/** @param {string} id */
+						readEntity: (id) => {
+							if (id === claimsMay && first) {
+								first = false;
+								return Promise.resolve(null);
+							}
+							return ctx.gateway.readEntity(id);
+						}
+					}
+				};
+				const done = await executePlan(blind, EX, [
+					{
+						type: 'ensureRole',
+						entityId: claimsMay,
+						accountId: JOE,
+						role: 'checker',
+						mode: 'exact',
+						grant: 'claims',
+						wishlistId: W.may
+					}
+				]);
+				expect(done.map((d) => d.outcome)).toEqual(['superseded']);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('a record that lands after another Exchange’s grant sweeps the role away', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				const done = await executePlan(ctx, EX, [
+					{ type: 'ensureGiftees', entityId: claimsMay, wishlistId: W.may, accounts: [JOE] }
+				]);
+				expect(done.map((d) => [d.step.type, d.outcome])).toEqual([
+					['ensureGiftees', 'changed'],
+					['ensureAbsent', 'changed']
+				]);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('refuses to opt in where claims are off for the list, and says why', async () => {
+				const { world, ctx } = await parentOfMay();
+				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
+				const err = await refused(see(ctx, ORG, W.may, true));
+				expect(err.reason).toBe('claims-off');
+				expect(err.detail).toEqual({ why: 'workspace' });
+				expect((await lineOf(ctx, SLOT.ryan))?.seesClaims ?? []).toEqual([]);
+			});
+
+			it('a W filed under a Workspace fails closed', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
+				await reconcileExchange(ctx, EX, ORG);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				// And everyone here is told claims are off for it, and why.
+				expect((await reconcileExchange(ctx, EX, JOE)).claimsOff).toEqual({
+					[W.may]: 'workspace'
+				});
+			});
+
+			it('refuses to link a list filed under a Workspace (in-workspace)', async () => {
+				const { world, ctx } = await joinedThree();
+				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
+				expect((await refused(share(ctx, MAY, W.may))).reason).toBe('in-workspace');
+				expect((await lineOf(ctx, SLOT.may))?.wishlistId ?? null).toBeNull();
+			});
+		});
+
+		it('refuses an unknown or mis-tagged grant kind as a guard, never as a quiet skip', async () => {
+			const { ctx } = await sharedThree();
+			const base = {
+				type: /** @type {const} */ ('ensureRole'),
+				accountId: MAY,
+				mode: /** @type {const} */ ('atLeast')
+			};
+			for (const step of [
+				{ ...base, entityId: EX, role: 'viewer', grant: 'mystery' },
+				{ ...base, entityId: W.ryan, role: 'viewer', grant: 'exchange' },
+				{ ...base, entityId: W.ryan, role: 'editor', grant: 'shared-list' }
+			]) {
+				const err = await executePlan(ctx, EX, [/** @type {any} */ (step)]).catch(
+					(e) => e
+				);
+				expect(err).toBeInstanceOf(ExecuteError);
+				expect(err.failure.code).toBe('guard');
+			}
+		});
+
+		it('stopping sharing takes checker on that W’s Claims back from everyone', async () => {
+			const { world, ctx } = await sharedThree();
+			const claimsJoe = await claimsOf(W.joe);
+			await share(ctx, JOE, null);
+			expect(roleOnClaims(world, claimsJoe, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe, MAY)).toBeNull();
+			await reconcileExchange(ctx, EX, ORG);
+			await reconcileExchange(ctx, EX, ORG);
+			expect((await lineOf(ctx, SLOT.joe))?.unshared).toEqual([]);
+		});
+
+		it('a removed slot loses checker on the others’ Claims, and its own W’s Claims stop being reachable', async () => {
+			const { world, ctx } = await sharedThree();
+			/** @type {any} */ (world.entities.get(EX)).elements.get(
+				SLOT.joe
+			).archived = true;
+			await reconcileExchange(ctx, EX, ORG);
+			expect(roleOnClaims(world, await claimsOf(W.ryan), JOE)).toBeNull();
+			expect(roleOnClaims(world, await claimsOf(W.may), JOE)).toBeNull();
+			expect(roleOnClaims(world, await claimsOf(W.joe), ORG)).toBeNull();
+			expect(roleOnClaims(world, await claimsOf(W.joe), MAY)).toBeNull();
+			expect(roleOnClaims(world, await claimsOf(W.ryan), MAY)).toBe('checker');
+			// Joe is handed nothing any more; nor is anyone handed his W's.
+			expect((await reconcileExchange(ctx, EX, MAY)).visible.claims[W.joe]).toBeUndefined();
+			await reconcileExchange(ctx, EX, ORG);
+			expect((await lineOf(ctx, SLOT.joe))?.revoked).toBe(true);
+		});
 	});
 });

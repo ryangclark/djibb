@@ -21,7 +21,7 @@
  * The service's refusal reasons (`src/lib/server/exchanges.js`), which the
  * screens turn into plain words.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable' | 'giftee' | 'not-keeper' | 'not-linked' | 'claims-off' | 'in-workspace'} RefusalReason
  */
 
 /**
@@ -35,6 +35,24 @@
  *   not, what for: `owner` (only its owner can share it) or `service` (Hush
  *   isn't an admin of it yet).
  * @property {{ slotId: string, joined: boolean }[] | null} slots Organizers only.
+ * @property {Visible} [visible] The hidden entities the caller may use
+ *   (reconcile only).
+ * @property {string[]} [seesClaims] Lists whose claims the caller opted in
+ *   to see here (GH #204).
+ * @property {string[]} [giftOf] Lists the caller is a giftee of (here, or
+ *   recorded on their Claims from any Exchange): never offered the opt-in.
+ * @property {Record<string, 'workspace'>} [claimsOff] Lists brought here
+ *   whose claims are off, and why.
+ */
+
+/**
+ * What the service hands a caller from `reconcile` (Hush ADR 0003
+ * §Discovery): the Claims entity for every other participant's shared
+ * list, keyed by that list's id, never the caller's own; and their inbox.
+ *
+ * @typedef {object} Visible
+ * @property {Record<string, { claimsId: string, wishlistId: string }>} claims
+ * @property {string | null} inbox
  */
 
 /**
@@ -215,6 +233,23 @@ export class HushServiceClient {
 		return this.request('POST', '/api/exchange/share', {
 			exchangeId,
 			wishlistId
+		});
+	}
+
+	/**
+	 * "Show me what's claimed" on a list the caller keeps (owner or admin),
+	 * or stop (`on: false`). The service checks the caller didn't bring it.
+	 *
+	 * @param {string} exchangeId
+	 * @param {string} wishlistId
+	 * @param {boolean} on
+	 * @returns {Promise<{ exchangeId: string, wishlistId: string, seesClaims: boolean }>}
+	 */
+	seeClaims(exchangeId, wishlistId, on) {
+		return this.request('POST', '/api/exchange/see-claims', {
+			exchangeId,
+			wishlistId,
+			on
 		});
 	}
 }

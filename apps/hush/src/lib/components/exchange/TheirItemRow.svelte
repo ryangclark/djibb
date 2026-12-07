@@ -1,17 +1,27 @@
 <script>
+	import Button from '$lib/components/ui/Button.svelte';
 	import ListRowText from '$lib/components/ui/ListRowText.svelte';
+	import { claimLine } from '$lib/claims/giverView.js';
 
 	/**
-	 * One item on someone else's list, read-only (the giver's view, GH #94):
-	 * name, then price · how many. Tapping it shows the notes and links.
-	 * Claiming comes with the Claims slice.
+	 * One item on someone else's list (the giver's view, GH #94): name, then
+	 * price · how many · where its claims stand ("Taken", "1 of 2 claimed",
+	 * "You’re getting this"). Tapping it shows the notes and links. With
+	 * `onclaim`, a Claim button sits at the row's end, in reach of a thumb;
+	 * without it (no Claims to write to, such as your own list) the row is
+	 * read-only.
 	 *
-	 * @type {{ row: import('$lib/wishlist/items.js').Row }}
+	 * @type {{
+	 *   item: import('$lib/claims/giverView.js').ItemState & { row: import('$lib/wishlist/items.js').Row },
+	 *   onclaim?: () => void
+	 * }}
 	 */
-	let { row } = $props();
+	let { item, onclaim } = $props();
 
 	let open = $state(false);
 
+	const row = $derived(item.row);
+	const status = $derived(claimLine(item));
 	const meta = $derived(
 		[
 			row.fields.price,
@@ -19,7 +29,8 @@
 				? 'as many as they like'
 				: row.want.count > 1
 					? `×${row.want.count}`
-					: ''
+					: '',
+			status
 		].filter(Boolean)
 	);
 	const hasMore = $derived(
@@ -40,20 +51,31 @@
 </script>
 
 <li>
-	<button
-		type="button"
-		class="w-full py-2.5 pr-3 pl-4 text-left"
-		aria-expanded={hasMore ? open : undefined}
-		onclick={() => (open = !open)}
-	>
-		<!-- Clamped at two lines; open, the whole name shows. -->
-		<ListRowText
-			name={row.name}
-			meta={meta.join(' · ')}
-			struck={row.received}
-			full={open}
-		/>
-	</button>
+	<div class="flex items-center gap-2 pr-3">
+		<button
+			type="button"
+			class="min-w-0 flex-1 py-2.5 pl-4 text-left"
+			aria-expanded={hasMore ? open : undefined}
+			onclick={() => (open = !open)}
+		>
+			<!-- Clamped at two lines; open, the whole name shows. -->
+			<ListRowText
+				name={row.name}
+				meta={meta.join(' · ')}
+				struck={item.taken}
+				full={open}
+			/>
+		</button>
+		{#if onclaim}
+			<Button
+				variant="outline"
+				size="sm"
+				class="flex-none"
+				aria-label="Claim {row.name}"
+				onclick={onclaim}>Claim</Button
+			>
+		{/if}
+	</div>
 	{#if open && hasMore}
 		<div class="flex flex-col gap-2 px-4 pb-3 text-[15px] font-medium">
 			{#if row.fields.notes}

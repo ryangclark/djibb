@@ -403,6 +403,7 @@
 		busy={sharing}
 		error={shareError}
 		{needsList}
+		claimsOff={view?.myList ? (view.claimsOff?.[view.myList.id] ?? null) : null}
 		onshare={shareMine}
 		onstop={stopSharing}
 		onclose={() => (mineOpen = false)}
