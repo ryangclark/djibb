@@ -7,10 +7,14 @@
 //   2. B and C each open their own link, see "You're joining as X", sign in,
 //      say yes, and land on the grid as `viewer` (checked through djibb's
 //      own pull with their own tokens, not only the UI).
-//   3. B's link, reused by a fourth account, is refused.
-//   4. B taking a second slot is refused.
+//   3. B's link, reused by a fourth account, is refused: the redeem answers
+//      409 `used`, and djibb (read through the Organizer) gives D no role.
+//   4. B taking a second slot is refused: the UI's own /api/join answers
+//      409 `elsewhere` naming Aunt May, and djibb's roster (read as the
+//      service) binds Ryan's slot to nobody.
 import { test, expect } from '@playwright/test';
-import { newAccount, djibbRole, closeAccounts } from '../lib/accounts.mjs';
+import { newAccount, djibbRole, djibbMembers, djibbPull, closeAccounts } from '../lib/accounts.mjs';
+import { rosterBindings } from '../lib/hushRoster.mjs';
 import { stack } from '../lib/stack.mjs';
 
 test.describe.configure({ mode: 'serial' });
@@ -133,8 +137,14 @@ test("B's link reused by a fourth account is refused", async () => {
         data: { code },
     });
     expect(res.status()).toBe(409);
-    expect((await res.json()).error).toBe('used');
-    expect(await djibbRole(d.hush.token, exchangeId, d.hush.accountId)).toBeNull();
+    expect(await res.json()).toEqual({ error: 'used' });
+
+    // djibb, through the Organizer (who can read the members): D has no role.
+    const members = await djibbMembers(org.hush.token, exchangeId);
+    expect(members).not.toHaveProperty(d.hush.accountId);
+    // D's own pull answers with no content at all: below djibb's read floor
+    // the patch is empty by design (ADR 0021), not a 403.
+    expect(await djibbPull(d.hush.token, exchangeId)).toEqual({ root: undefined, items: [] });
 });
 
 test('B taking a second slot is refused', async () => {
@@ -142,11 +152,39 @@ test('B taking a second slot is refused', async () => {
     const page = b.page;
     await page.goto(links.Ryan);
     await expect(page.getByText('You’re joining as Ryan.')).toBeVisible();
+
+    // The service's own answer to the UI's join, not just the copy it shows.
+    const joined = page.waitForResponse(r => r.url() === `${stack().urls.hush}/api/join` && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Yes, I’m Ryan' }).click();
+    const res = await joined;
+    expect(res.status()).toBe(409);
+    expect(await res.json()).toEqual({ error: 'elsewhere', slot: 'Aunt May' });
     await expect(page.getByRole('heading', { name: 'This link can’t be used' })).toBeVisible();
     await expect(page.getByText('You’ve already joined this exchange as Aunt May.')).toBeVisible();
 
+    // djibb: B's role is unchanged, and the roster (read as the service)
+    // binds Aunt May → B, Cousin Joe → C, and Ryan → nobody.
     expect(await djibbRole(b.hush.token, exchangeId, b.hush.accountId)).toBe('viewer');
+    const { items } = await djibbPull(org.hush.token, exchangeId);
+    const slotId = name => {
+        const item = items.find(i => i.name === name);
+        if (!item) throw new Error(`no slot item named ${name} on ${exchangeId}`);
+        return item.id;
+    };
+    const ids = Object.fromEntries(SLOTS.map(n => [n, slotId(n)]));
+    expect(await rosterBindings(exchangeId, Object.values(ids))).toEqual({
+        [ids['Aunt May']]: b.hush.accountId,
+        [ids['Cousin Joe']]: c.hush.accountId,
+        [ids.Ryan]: null,
+    });
+
+    // The Organizer's view (the service's reconcile, and the grid) agrees.
+    const view = await org.page.request.post(`${stack().urls.hush}/api/exchange/reconcile`, {
+        headers: { Authorization: `Bearer ${org.hush.token}` },
+        data: { exchangeId },
+    });
+    expect(view.status()).toBe(200);
+    expect((await view.json()).slots).toContainEqual({ slotId: ids.Ryan, joined: false });
     await org.page.reload();
     await expect(org.page.getByText('2 of 3 joined')).toBeVisible();
 });

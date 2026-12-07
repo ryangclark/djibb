@@ -21,9 +21,12 @@ npm run e2e:stack                 # shell 1: start, print URLs, run until Ctrl-C
 npm run e2e:test -- hush-s4       # shell 2: run suites against it, as often as you like
 ```
 
-A reused stack keeps its D1. djibb allows 20 magic-link requests per IP per
-hour, and the full run makes 6, so after about three reruns sign-in gets 429.
-Restart `e2e:stack` (it wipes its state) or use `npm run e2e`.
+A reused stack keeps its D1 (accounts and lists pile up). That's harmless,
+because every account is a fresh email. Restart `e2e:stack` for a clean one.
+
+Only one stack runs at a time. A second `npm run e2e` or `e2e:stack` while
+one is up refuses with "an e2e stack is already running (pid N)". Use
+`npm run e2e:test` against it, or stop it first.
 
 Needs Google Chrome installed: the suites use system Chrome
 (`channel: 'chrome'`), so no Playwright browser download is needed. Use
@@ -61,6 +64,16 @@ These rules hold by construction. Keep them when you change the harness.
   - Nothing reads, copies or overwrites the owner's `.dev.vars` or `.env`.
     This was checked by running green with deliberately wrong decoy files
     in place.
+- **Environment.** Children don't inherit your whole shell. They get an
+  allowlist (`PATH`, `HOME`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+  `LC_*`, `TERM`, `NODE_*`, `npm_*`), and `VITE_*`, `PUBLIC_*`, `DJIBB_*`,
+  `HUSH_*`, `CLOUDFLARE_*`, `WRANGLER_*` and `CF_*` are always dropped.
+  Otherwise an exported `VITE_DJIBB_ORIGIN` would beat the generated
+  `.env`. The harness's own `DJIBB_ENV_DIR` is added back. If a tool
+  needs another variable, add it to `ENV_ALLOW` in `stack.mjs`.
+- **Preflight.** Before any suite runs, the stack asks the worker's
+  magic-link dev seam for a link. If `ENV=dev` or `API_ORIGIN` didn't take,
+  it fails there with a named cause.
 - **Secrets.** Only throwaway local ones, made fresh at every start:
   - a random `HUSH_ID_KEYRING`;
   - an `a/hush` token from
@@ -72,8 +85,16 @@ These rules hold by construction. Keep them when you change the harness.
   sign-in uses.
 - **Processes.** Each server runs in its own process group. Teardown kills
   the whole group (including wrangler's `workerd`) on pass, fail or Ctrl-C,
-  even during startup. If a run is killed hard (`kill -9`), the next start
-  reaps its leftovers from `.e2e/pids.json`.
+  even during startup.
+  - `.e2e/pids.json` records the harness pid and each group, with start
+    times (`ps -o lstart`).
+  - If a run is killed hard (`kill -9`), the next start reaps its
+    leftovers. It does so only when the recorded harness is dead.
+  - A group is reaped only if its leader, when still alive, has the
+    recorded start time (so a reused pid is never touched) and one of its
+    processes carries an e2e marker (`.e2e/` or an e2e port). A bare
+    `node`, `vite` or `wrangler` is never enough.
+  - An orphaned `workerd` that still holds a port is reaped too.
 
 ## Failures
 
@@ -108,6 +129,22 @@ test('…', async ({ browser }) => {
 });
 ```
 
+**The magic-link cap.** djibb allows 20 magic-link requests per client IP
+per hour (and 3 per email per 15 minutes, with a 60 s cooldown). Locally,
+every request comes from `::1`. `wrangler dev` takes `CF-Connecting-IP`
+from the request, so each `newAccount` sends its own made-up `10.x.y.z` on
+its magic-link requests. The per-IP cap then never trips, within a run or
+across reruns on one stack (32 sign-ins on one stack were checked).
+server-cf is unchanged, and in production Cloudflare's edge sets that
+header itself.
+
+The per-email limits still apply. Sign each account in at most once a
+minute, and make a new `newAccount` rather than signing one out and in
+again. If you call `/auth/magic/request` yourself, send a
+`CF-Connecting-IP` too. Without one, a run that makes more than about 20
+of those calls in an hour starts getting 429 (`reason: 'ip_hour'`), and
+the helper's error names it.
+
 - **Accounts.** `newAccount(browser, label)` makes a new email and its own
   browser context, so cookies, storage and Replicache state are never
   shared. djibb creates the Account on its first sign-in.
@@ -118,10 +155,23 @@ test('…', async ({ browser }) => {
   - Both use djibb's dev-only magic-link seam (`_dev: true`). Hush's form
     doesn't send that flag, so the helper adds it to the outgoing request
     and keeps the `landing_url` from the response.
-- **Check djibb's own state, not just the UI.** `djibbRole(token, entityId,
-  accountId)` pulls the entity from djibb with that account's token and
-  returns its role. For other state, use `@djibb/client` (`pullEntity`,
-  `createTransport`) the same way.
+- **Check djibb's own state, not just the UI** (`lib/accounts.mjs`):
+  - `djibbPull(token, id)` returns `{ root, items }` and throws on any HTTP
+    refusal. A reader below djibb's read floor gets an empty patch, not a
+    403 (ADR 0021), so `root` is `undefined` for them.
+  - `djibbMembers(token, id)` returns `{ accountId: role }` and throws if
+    the reader got no root.
+  - `djibbRole(token, id, accountId)` returns the role, or `null` only when
+    djibb answered and the account isn't a member.
+  - To assert that someone has *no* role, read through someone who can
+    read (the Organizer), not through the outsider.
+- **Hush's hidden state.** `rosterBindings(exchangeId, slotIds)` in
+  `lib/hushRoster.mjs` reads the Exchange's roster from djibb as `a/hush`,
+  using the run's throwaway token and keyring. It returns
+  `{ slotId: accountId | null }`.
+- **The service's answers.** Assert the response a UI action triggers, not
+  only the text it shows: use `page.waitForResponse(r => r.url() === …)`
+  around the click.
 - **Wait on real conditions.** Use `expect(...).toBeVisible()`,
   `waitForURL(predicate)`, or a `getByRole` locator. Don't sleep. After a
   click that navigates on the client, wait for the URL before you read
@@ -138,7 +188,8 @@ scripts/e2e/
   stack.mjs              start/stop the stack (npm run e2e:stack)
   run.mjs                stack + playwright + teardown (npm run e2e)
   playwright.config.mjs  reads .e2e/stack.json; artifacts → .e2e/artifacts
-  lib/accounts.mjs       newAccount, signInHush, signInDjibbCom, djibbRole
+  lib/accounts.mjs       newAccount, signInHush, signInDjibbCom, djibbPull/Members/Role
+  lib/hushRoster.mjs     rosterBindings: Hush's roster, read from djibb as a/hush
   lib/stack.mjs          the running stack's URLs
   lib/globalSetup.mjs    refuses to run with no live stack
   suites/*.spec.mjs      the suites

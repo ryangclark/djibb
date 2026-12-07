@@ -95,49 +95,98 @@ function portInUse(p) {
     });
 }
 
-function isAlive(pid) {
+/** `ps -o lstart=` for `pid` (its start time), or '' if it's gone. */
+function startOf(pid) {
     try {
-        process.kill(pid, 0);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-/** The command line of `pid`, or '' if it's gone. */
-function commandOf(pid) {
-    try {
-        return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
-            encoding: 'utf8',
-        }).trim();
+        return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim();
     } catch {
         return '';
     }
 }
 
+/** Every live process in process group `pgid`: `{ pid, command }`. */
+function groupMembers(pgid) {
+    let out = '';
+    try {
+        out = execFileSync('ps', ['-axo', 'pid=,pgid=,command='], { encoding: 'utf8' });
+    } catch {
+        return [];
+    }
+    return out
+        .split('\n')
+        .map(line => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+        .filter(m => m && Number(m[2]) === pgid)
+        .map(m => ({ pid: Number(m[1]), command: m[3] }));
+}
+
 /**
- * Kill process groups a crashed earlier run left behind. Only groups this
- * harness recorded, and only if the leader still looks like ours (a reused
- * pid belonging to something else is left alone).
+ * True if a command line is one this harness launched: it names the
+ * harness's state dir, or one of its ports. Never matches on a bare
+ * `node`/`vite`/`wrangler`, which could be the owner's.
  */
-function reapLeftovers() {
+function looksLikeOurs(command) {
+    if (command.includes(E2E_DIR)) return true;
+    return Object.values(PORTS).some(p =>
+        new RegExp(`(--port[= ]${p}\\b|--inspector-port[= ]${p}\\b|:${p}\\b)`).test(command)
+    );
+}
+
+/**
+ * What `.e2e/pids.json` holds: the harness process that owns the stack and
+ * each child group it started, each with its start time, so a reused pid is
+ * never mistaken for ours.
+ *
+ * @typedef {{ harness: { pid: number, start: string }, children: { name: string, pid: number, start: string }[] }} PidsFile
+ */
+
+/**
+ * Before starting: refuse if a live harness still owns a stack, else kill
+ * the process groups a dead one left behind. A group is reaped only if
+ * (a) its leader, if still alive, has the recorded start time, and
+ * (b) some member's command line carries an e2e marker. A group whose
+ * leader died but whose workerd still holds a port is reaped too.
+ */
+async function reapLeftovers() {
     if (!existsSync(PIDS_FILE)) return;
-    let recorded = [];
+    /** @type {PidsFile | null} */
+    let recorded = null;
     try {
         recorded = JSON.parse(readFileSync(PIDS_FILE, 'utf8'));
     } catch {
-        /* unreadable: nothing to reap */
+        /* unreadable: nothing we can trust to reap */
     }
-    for (const { name, pid } of recorded) {
-        if (!isAlive(pid)) continue;
-        const cmd = commandOf(pid);
-        if (!/wrangler|vite|workerd|node/.test(cmd)) continue;
-        log(c.dim(`reaping leftover ${name} (pgid ${pid}) from an earlier run`));
+    if (recorded?.harness && recorded.harness.pid !== process.pid) {
+        const { pid, start } = recorded.harness;
+        if (start && startOf(pid) === start) {
+            throw new Error(
+                `an e2e stack is already running (pid ${pid}). Stop it (Ctrl-C in its shell, or kill ${pid}) ` +
+                    'or run suites against it with `npm run e2e:test`.'
+            );
+        }
+    }
+    const reaped = [];
+    for (const { name, pid, start } of recorded?.children ?? []) {
+        const members = groupMembers(pid);
+        if (!members.length) continue;
+        const leader = members.find(m => m.pid === pid);
+        if (leader && startOf(pid) !== start) continue; // pid reused by something else
+        if (!members.some(m => looksLikeOurs(m.command))) continue;
+        log(c.dim(`reaping leftover ${name} (pgid ${pid}, ${members.length} process(es)) from an earlier run`));
         try {
             process.kill(-pid, 'SIGKILL');
+            reaped.push(pid);
         } catch {
             /* already gone */
         }
+    }
+    // SIGKILL is asynchronous: wait for the groups to be gone (and their
+    // ports released) before the port check runs.
+    const deadline = Date.now() + STOP_GRACE_MS;
+    const busy = async () =>
+        reaped.some(pid => groupMembers(pid).length) ||
+        (await Promise.all(Object.values(PORTS).map(portInUse))).some(Boolean);
+    while (reaped.length && Date.now() < deadline && (await busy())) {
+        await new Promise(r => setTimeout(r, 100));
     }
     rmSync(PIDS_FILE, { force: true });
 }
@@ -216,13 +265,41 @@ function writeAppConfigs(urls, serviceToken) {
     return { djibbComDir, hushDir };
 }
 
+// ─── Child environment (allowlisted) ───────────────────────────────────────
+
+/** Shell variables a child may inherit: enough to find tools and a home. */
+const ENV_ALLOW = [/^PATH$/, /^HOME$/, /^TMPDIR$/, /^USER$/, /^LOGNAME$/, /^SHELL$/, /^LANG$/, /^LC_/, /^TERM$/, /^NODE_/, /^npm_/];
+/**
+ * Never inherited, even when allowlisted: anything that would override the
+ * generated config (Vite and SvelteKit let process.env beat .env files;
+ * wrangler reads CLOUDFLARE_* / WRANGLER_* itself).
+ */
+const ENV_DENY = [/^VITE_/, /^PUBLIC_/, /^DJIBB_/, /^HUSH_/, /^CLOUDFLARE_/, /^WRANGLER_/, /^CF_/];
+
+/**
+ * The environment for every process the stack starts: the owner's shell,
+ * filtered through ENV_ALLOW minus ENV_DENY, plus `extra` (where the
+ * harness's own DJIBB_ENV_DIR goes).
+ *
+ * @param {Record<string, string>} [extra]
+ */
+export function childEnv(extra = {}) {
+    /** @type {Record<string, string>} */
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) {
+        if (v === undefined) continue;
+        if (ENV_ALLOW.some(r => r.test(k)) && !ENV_DENY.some(r => r.test(k))) env[k] = v;
+    }
+    return { ...env, NO_COLOR: '1', FORCE_COLOR: '0', BROWSER: 'none', ...extra };
+}
+
 // ─── One-shot setup steps ──────────────────────────────────────────────────
 
 function runStep(label, cmd, args, opts = {}) {
     const res = spawnSync(cmd, args, {
         cwd: SERVER_DIR,
         encoding: 'utf8',
-        env: { ...process.env, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0' },
+        env: childEnv({ CI: '1' }),
         ...opts,
     });
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
@@ -276,10 +353,11 @@ function launch(name, cmd, args, { cwd, env = {} }) {
         cwd,
         detached: true, // own process group: kill(-pid) reaches workerd/esbuild too
         stdio: ['ignore', fd, fd],
-        env: { ...process.env, BROWSER: 'none', FORCE_COLOR: '0', ...env },
+        env: childEnv(env),
     });
     closeSync(fd);
     child.name = name;
+    child.start = startOf(child.pid);
     return child;
 }
 
@@ -300,6 +378,31 @@ async function waitReady(child, url, check) {
         await new Promise(r => setTimeout(r, 250));
     }
     throw new Error(`${child.name} not ready at ${url} after ${READY_TIMEOUT_MS / 1000}s:\n${logTail(child.name)}`);
+}
+
+/**
+ * Every suite signs in through the magic-link dev seam, which answers only
+ * when the worker runs with ENV=dev and the caller's origin is allowlisted.
+ * Prove both before any suite runs, so a config problem fails here, named,
+ * rather than as a sign-in timeout three steps into a test.
+ */
+async function checkDevSeam(urls) {
+    const res = await fetch(`${urls.worker}/auth/magic/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: urls.djibbCom },
+        body: JSON.stringify({ email: `preflight-${Date.now()}@example.com`, _dev: true }),
+        signal: AbortSignal.timeout(10_000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || typeof body?.landing_url !== 'string') {
+        throw new Error(
+            `the worker's magic-link dev seam is not answering (HTTP ${res.status}, body ${JSON.stringify(body)}). ` +
+                `Is ENV=dev reaching it? See .e2e/config/server-cf.env and .e2e/logs/worker.log.`
+        );
+    }
+    if (!body.landing_url.startsWith(`${urls.worker}/`)) {
+        throw new Error(`dev seam landing_url ${body.landing_url} is not on ${urls.worker}: API_ORIGIN is wrong`);
+    }
 }
 
 function killGroup(pid, signal) {
@@ -328,8 +431,39 @@ function groupAlive(pid) {
  */
 export async function startStack() {
     mkdirSync(E2E_DIR, { recursive: true });
-    reapLeftovers();
-    await checkPorts();
+    await reapLeftovers();
+
+    // Claim the stack before touching state, so a second start refuses
+    // (reapLeftovers) instead of wiping state under this one.
+    const children = [];
+    const harness = { pid: process.pid, start: startOf(process.pid) };
+    const record = () =>
+        writeFileSync(
+            PIDS_FILE,
+            JSON.stringify({ harness, children: children.map(ch => ({ name: ch.name, pid: ch.pid, start: ch.start })) })
+        );
+    const release = () => {
+        try {
+            if (JSON.parse(readFileSync(PIDS_FILE, 'utf8')).harness?.pid === process.pid) rmSync(PIDS_FILE, { force: true });
+        } catch {
+            /* none, or not ours */
+        }
+    };
+    record();
+    // Last resort if the parent dies without awaiting stop(): synchronous kill.
+    // (Ctrl-C during startup lands here: stop() was never reachable.)
+    process.once('exit', () => {
+        for (const ch of children) killGroup(ch.pid, 'SIGKILL');
+        if (children.length) rmSync(STACK_FILE, { force: true });
+        release();
+    });
+
+    try {
+        await checkPorts();
+    } catch (err) {
+        release();
+        throw err;
+    }
 
     // Fresh every start: no state from an earlier run leaks into this one.
     for (const dir of [STATE_DIR, CONFIG_DIR, LOG_DIR]) rmSync(dir, { recursive: true, force: true });
@@ -338,13 +472,18 @@ export async function startStack() {
     const urls = stackUrls();
     const workerEnvFile = writeWorkerConfig(urls);
 
-    log('applying D1 migrations to .e2e/state');
-    applyMigrations();
-    log('minting the a/hush service token (local, isolated D1)');
-    const serviceToken = mintServiceToken();
+    let serviceToken;
+    try {
+        log('applying D1 migrations to .e2e/state');
+        applyMigrations();
+        log('minting the a/hush service token (local, isolated D1)');
+        serviceToken = mintServiceToken();
+    } catch (err) {
+        release();
+        throw err;
+    }
     const { djibbComDir, hushDir } = writeAppConfigs(urls, serviceToken);
 
-    const children = [];
     const stop = async () => {
         const live = children.filter(ch => groupAlive(ch.pid));
         for (const ch of live) killGroup(ch.pid, 'SIGTERM');
@@ -354,19 +493,9 @@ export async function startStack() {
         }
         for (const ch of live) if (groupAlive(ch.pid)) killGroup(ch.pid, 'SIGKILL');
         children.length = 0;
-        rmSync(PIDS_FILE, { force: true });
         rmSync(STACK_FILE, { force: true });
+        release();
     };
-    // Last resort if the parent dies without awaiting stop(): synchronous kill.
-    // (Ctrl-C during startup lands here: stop() was never reachable.)
-    process.once('exit', () => {
-        if (!children.length) return;
-        for (const ch of children) killGroup(ch.pid, 'SIGKILL');
-        rmSync(PIDS_FILE, { force: true });
-        rmSync(STACK_FILE, { force: true });
-    });
-    const record = () =>
-        writeFileSync(PIDS_FILE, JSON.stringify(children.map(ch => ({ name: ch.name, pid: ch.pid }))));
 
     try {
         log(`starting djibb worker on ${urls.worker}`);
@@ -406,6 +535,7 @@ export async function startStack() {
             waitReady(djibbCom, `${urls.djibbCom}/`, async () => true),
             waitReady(hush, `${urls.hush}/sign-in`, async res => (await res.text()).includes('Hush')),
         ]);
+        await checkDevSeam(urls);
     } catch (err) {
         await stop();
         throw err;
