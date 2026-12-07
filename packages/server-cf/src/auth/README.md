@@ -156,6 +156,13 @@ charges `RL_ANON_WRITE` too when the entity has no row, before it forwards to
 the stub. So "anonymous can't mint DOs in bulk" holds for sockets exactly as
 for `/push`, while sockets to live lists only spend the looser bucket.
 
+The buckets bound handshake *rate*, not how many hibernated sockets pile up on
+one entity. Every poke fans out to all of them, so each DO also refuses a
+handshake with `503` + `Retry-After` once it holds
+`MAX_OPEN_SOCKETS_PER_ENTITY` (1000) open sockets (`src/list/durable_object.ts`).
+It refuses the newcomer rather than evicting an existing socket, so a flood
+can't cycle live clients off the DO.
+
 The limits in `wrangler.toml` are **starting values to tune**: brutal to a loop,
 survivable for one real anonymous contributor. The over-limit response is a `429`
 with

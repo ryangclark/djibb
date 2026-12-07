@@ -136,8 +136,8 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
     // Gated by ROUTE, not HTTP method: Replicache inverts the usual mapping.
     // The two routes that instantiate/mutate the DO are `/push` (initList
     // reconciliation + every mutation/append) and `/websocket` (the upgrade
-    // handler forwards to the stub unconditionally, even pre-init — see
-    // ~L570). The read routes (`/pull`, `''`, `/audit`, `/connected`) all
+    // handler forwards to the stub even pre-init — see the `/websocket`
+    // route below). The read routes (`/pull`, `''`, `/audit`, `/connected`) all
     // `throw NotFoundError` on a missing entity *before* touching the stub,
     // so they neither mint DOs nor need throttling here — and `/pull` is a
     // POST, so a method-based gate would have wrongly throttled ordinary
@@ -643,8 +643,9 @@ export function makeEntityRouter(entityType: EntityType): Hono<HonoEnv> {
         // to an entity with no D1 row would instantiate a fresh DO when it
         // reaches the stub below, so it also pays the strict per-IP
         // `RL_ANON_WRITE` (shared with anonymous `/push`). It already paid
-        // `RL_ANON_SOCKET` in the gate above. Authenticated sockets were
-        // charged per account there and pass straight through.
+        // `RL_ANON_SOCKET` in the gate above, so a socket refused here still
+        // spent one socket unit. Authenticated sockets were charged per
+        // account there and pass straight through.
         if (!c.get('entity') && c.get('principal').kind === 'anonymous') {
             const over = await enforceLimit(
                 c,

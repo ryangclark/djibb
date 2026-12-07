@@ -155,8 +155,11 @@ async function authedWrite(
  * GET the websocket upgrade route. It forwards to the DO stub
  * unconditionally (instantiating the DO even pre-init), so it IS a
  * DO-creation vector and must be throttled despite being a GET. No Upgrade
- * header is needed here: the limiter runs before the handler.
+ * header is needed here: the limiter runs before the handler. So an
+ * ADMITTED request reaches the DO and gets its `426 Upgrade Required`; a
+ * throttled one gets 429 and never reaches it.
  */
+const ADMITTED_SOCKET = 426;
 async function websocketUpgrade(entityId: string, ip: string): Promise<Response> {
     const req = new Request(
         `${ORIGIN}/list/websocket?id=${encodeURIComponent(entityId)}`,
@@ -259,7 +262,7 @@ describe('websocket upgrades to NEW entities → RL_ANON_WRITE (DO-creation vect
 
         for (let i = 0; i < ANON_WRITE_LIMIT; i++) {
             const res = await websocketUpgrade(entityId, ip);
-            expect(res.status).not.toBe(429);
+            expect(res.status).toBe(ADMITTED_SOCKET);
         }
 
         const over = await websocketUpgrade(entityId, ip);
@@ -306,7 +309,7 @@ describe('anonymous websockets to EXISTING entities → RL_ANON_SOCKET (looser, 
         // strict DO-creation budget. Well past ANON_WRITE_LIMIT: no 429.
         for (let i = 0; i < ANON_SOCKET_LIMIT; i++) {
             const res = await websocketUpgrade(entityId, ip);
-            expect(res.status).not.toBe(429);
+            expect(res.status).toBe(ADMITTED_SOCKET);
         }
 
         // The looser cap still bounds a reconnect storm.
@@ -321,12 +324,12 @@ describe('anonymous websockets to EXISTING entities → RL_ANON_SOCKET (looser, 
 
         for (let i = 0; i < ANON_WRITE_LIMIT + 5; i++) {
             const res = await websocketUpgrade(existing, ip);
-            expect(res.status).not.toBe(429);
+            expect(res.status).toBe(ADMITTED_SOCKET);
         }
 
         // Strict bucket for this IP is untouched by the sockets above.
         const fresh = await websocketUpgrade(newId('list'), ip);
-        expect(fresh.status).not.toBe(429);
+        expect(fresh.status).toBe(ADMITTED_SOCKET);
     });
 
     it('an IP that exhausted the strict DO-creation cap still syncs existing lists', async () => {
@@ -335,14 +338,18 @@ describe('anonymous websockets to EXISTING entities → RL_ANON_SOCKET (looser, 
 
         // Exhaust RL_ANON_WRITE with sockets to never-created entities.
         for (let i = 0; i < ANON_WRITE_LIMIT; i++) {
-            await websocketUpgrade(newId('list'), ip);
+            const res = await websocketUpgrade(newId('list'), ip);
+            expect(res.status).toBe(ADMITTED_SOCKET);
         }
+        // Refused by the strict cap — but it had already passed the
+        // socket gate, so it still spent one RL_ANON_SOCKET unit (as did
+        // the 60 above): 61 of this IP's 600 are gone.
         const minting = await websocketUpgrade(newId('list'), ip);
         expect(minting.status).toBe(429);
 
         // DO-creation stays closed, but sockets to live lists still open.
         const syncing = await websocketUpgrade(existing, ip);
-        expect(syncing.status).not.toBe(429);
+        expect(syncing.status).toBe(ADMITTED_SOCKET);
     });
 });
 
