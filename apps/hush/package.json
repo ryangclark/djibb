@@ -6,7 +6,8 @@
 	"description": "Hush (hush.gifts): a gift-exchange client of djibb.",
 	"scripts": {
 		"dev": "vite dev",
-		"prototype:look": "VITE_DJIBB_ORIGIN=${VITE_DJIBB_ORIGIN:-http://localhost:8787} vite dev --port 5199",
+		"preprototype:look": "node -e \"require('fs').existsSync('../../node_modules/@fontsource-variable/bricolage-grotesque')||(console.error('Missing dependencies: run npm install at the repo root first.'),process.exit(1))\"",
+		"prototype:look": "VITE_DJIBB_ORIGIN=${VITE_DJIBB_ORIGIN:-http://localhost:8787} vite dev --port 5199 --strictPort",
 		"build": "vite build",
 		"preview": "npm run build && wrangler pages dev",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json",
