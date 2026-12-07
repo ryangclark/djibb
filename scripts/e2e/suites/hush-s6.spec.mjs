@@ -465,7 +465,13 @@ test('My List never adopts a djibb.com "Wishlist" filed in a Workspace: it makes
     await expect
         .poll(
             async () => {
-                const { root } = await djibbPull(dana.hush.token, mine);
+                // Before this device's first push the list doesn't exist on
+                // djibb yet and pull 404s; expect.poll doesn't retry a throw.
+                const pulled = await djibbPull(dana.hush.token, mine).catch(e => {
+                    if (e?.status === 404) return null;
+                    throw e;
+                });
+                const root = pulled?.root;
                 return root ? (root.workspace_id ?? null) : 'not there yet';
             },
             { timeout: 30_000 },

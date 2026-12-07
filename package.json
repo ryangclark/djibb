@@ -14,7 +14,7 @@
         "e2e:install": "playwright install chromium"
     },
     "devDependencies": {
-        "@playwright/test": "^1.43.1"
+        "@playwright/test": "^1.65.1"
     },
     "bin": {
         "djibb": "./djibb"
