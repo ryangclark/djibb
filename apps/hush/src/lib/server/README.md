@@ -12,7 +12,8 @@ server/
   ids.js              derived ids (ADR 0006): HMAC over kind + source, key version first;
                       also join-link secrets (never stored)
   joinCode.js         join codes: format, parse, constant-time check (S4)
-  exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me"
+  exchanges.js        the Exchange calls: reconcile, link, preview, join, "that's me",
+                      share (bring a shared list, S5)
   respond.js          JSON route shape: body parsing, Refusal → status, no request logging
   rateLimit.js        the per-caller rate-limit seam (not enforced yet)
   djibb/
@@ -51,7 +52,11 @@ enforcing place is named; the rest is on the reviewer.
 - [ ] **2. Be a member of any Wishlist or shared list**, except `admin` on
       a shared list linked to an active Exchange, used only to grant and
       revoke `viewer` (GH #125). It reads participants, never items: no step
-      reads or copies a Wishlist's items.
+      reads or copies a Wishlist's items, and `loadSnapshot` keeps only a
+      shared list's rules (`sharedLists`). Grants go out only where the
+      service is already `admin` (`canShare`); the participant's own client
+      makes it so. Revokes on a shared list are `ensureAbsent` with
+      `onlyIf: 'viewer'`, so a role a human granted above that is kept.
 - [ ] **3. Grant anyone `admin` on a hidden entity, or give a giftee any
       role on an entity hidden from them.** Enforced: `ensureRole` takes
       only `viewer | checker | editor` (`GRANTABLE_ROLES`, checked at run
@@ -73,7 +78,9 @@ enforcing place is named; the rest is on the reviewer.
 - [ ] **7. Store a user's token.** Enforced by shape: `requireCaller`
       returns only the account id; `whoIs` builds a one-call transport.
       Never log a request's headers. The one other use (ADR 0003): once, to
-      prove a caller can edit the Wishlist they link, then dropped.
+      prove a caller can edit the Wishlist they link, then dropped. Enforced
+      by shape: `requireCallerWithProof` returns the account id and a
+      `proveRole` closure (`gateway.callerRole`, one pull), never the token.
 - [ ] **8. Write a claim.** Givers write their own. Exceptions (ADR 0003,
       GH #93, #95, #114): restoring a claim changed by someone other than
       its author, writing or removing `Signed:` lines, rewriting `Sign:`

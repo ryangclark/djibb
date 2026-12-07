@@ -105,6 +105,12 @@ export { SERVICE_ACCOUNT_ID } from '../../serviceAccount.js';
  * @property {(token: string) => Promise<string | null>} whoIs The account a
  *   caller's token belongs to, or `null` when it is not a valid token. The
  *   token is used for this one call and not kept.
+ * @property {(token: string, accountId: string, id: string) => Promise<import('@djibb/protocol/auth/rules').AccountRole | null>} callerRole
+ *   The owner proof (Hush ADR 0003): the role `accountId` holds on `id`, as
+ *   djibb answers a read made with the caller's own `token`. `accountId` is
+ *   what `whoIs` said for the same token. `null` when the caller can't read
+ *   it at all (gone, or below the read floor). The token is used for this
+ *   one read and not kept.
  * @property {(id: string, init: CreateInit, opts?: { olderIds?: string[] }) => Promise<EntitySnapshot>} createOwned
  *   `initList`, then the owner check. With `olderIds` (the same derived id
  *   under older key versions) an existing entity the service owns there is
@@ -232,6 +238,18 @@ export function ownerOf(rules) {
 		if (role === 'owner') return accountId;
 	}
 	return null;
+}
+
+/**
+ * An account's own role in a rule set, or `null`. Only an explicit member
+ * row counts: a `default_role` grants nobody edit access to prove.
+ *
+ * @param {AuthorizationRules | null | undefined} rules
+ * @param {string} accountId
+ * @returns {import('@djibb/protocol/auth/rules').AccountRole | null}
+ */
+export function memberRole(rules, accountId) {
+	return /** @type {any} */ (rules?.authorized_accounts[accountId]?.role) ?? null;
 }
 
 /**

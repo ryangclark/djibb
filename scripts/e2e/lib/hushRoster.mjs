@@ -33,16 +33,29 @@ function serviceConfig() {
  * @returns {Promise<Record<string, string | null>>}
  */
 export async function rosterBindings(exchangeId, slotIds) {
+    const lines = await rosterLines(exchangeId, slotIds);
+    return Object.fromEntries(Object.entries(lines).map(([slotId, line]) => [slotId, line?.accountId ?? null]));
+}
+
+/**
+ * Each slot's whole roster line (`RosterSlot`: link, account, Wishlist,
+ * lens), or `null` for a slot with no line, read as the service.
+ *
+ * @param {string} exchangeId
+ * @param {string[]} slotIds
+ * @returns {Promise<Record<string, import('../../../apps/hush/src/lib/records/rosterSlot.js').RosterSlot | null>>}
+ */
+export async function rosterLines(exchangeId, slotIds) {
     const { token, keyring } = serviceConfig();
     const derive = ids(keyring);
     const rosterId = await derive.roster(exchangeId);
     const { items } = await djibbPull(token, rosterId);
-    /** @type {Record<string, string | null>} */
+    /** @type {Record<string, any>} */
     const out = {};
     for (const slotId of slotIds) {
         const lineIds = await derive.acrossVersions('rosterSlot', exchangeId, slotId);
         const line = items.find(i => i.name === slotId && lineIds.includes(i.id));
-        out[slotId] = line ? parseRosterSlot(line.description).accountId : null;
+        out[slotId] = line ? parseRosterSlot(line.description) : null;
     }
     return out;
 }

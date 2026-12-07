@@ -34,6 +34,8 @@ export const LIMITS = /** @type {const} */ ({
 	'bind-me': { by: 'account', limit: 10, periodSeconds: 60 },
 	join: { by: 'account', limit: 10, periodSeconds: 60 },
 	reissue: { by: 'account', limit: 5, periodSeconds: 60 },
+	// Linking a list writes the roster and one role per participant.
+	share: { by: 'account', limit: 10, periodSeconds: 60 },
 	preview: { by: 'address', limit: 30, periodSeconds: 60 }
 });
 

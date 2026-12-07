@@ -5,6 +5,8 @@ import {
 	joinUrl,
 	newSlotItem,
 	peopleCards,
+	personHref,
+	personOf,
 	refusalMessage,
 	rememberExchange,
 	shareText,
@@ -18,7 +20,13 @@ describe('peopleCards', () => {
 	const data = {
 		[EX]: { id: EX, child_element_refs: ['i/z', 'i/a', 'g/sec', 'i/gone'] },
 		'i/z': { id: 'i/z', type: 'item', name: 'zoe', value: {} },
-		'i/a': { id: 'i/a', type: 'item', name: 'Aunt May', value: {} },
+		'i/a': {
+			id: 'i/a',
+			type: 'item',
+			name: 'Aunt May',
+			value: {},
+			references_entity_id: 'l/MayWishlist'
+		},
 		'g/sec': { id: 'g/sec', type: 'group', child_element_refs: ['i/b'] },
 		'i/b': { id: 'i/b', type: 'item', name: 'Bob', value: {} },
 		'i/gone': {
@@ -32,9 +40,15 @@ describe('peopleCards', () => {
 
 	it('lists live slots alphabetically, all alike, yours marked', () => {
 		expect(peopleCards(data, EX, { mySlotId: 'i/b', slots: null })).toEqual([
-			{ id: 'i/a', name: 'Aunt May', you: false, joined: null },
-			{ id: 'i/b', name: 'Bob', you: true, joined: null },
-			{ id: 'i/z', name: 'zoe', you: false, joined: null }
+			{
+				id: 'i/a',
+				name: 'Aunt May',
+				you: false,
+				joined: null,
+				listId: 'l/MayWishlist'
+			},
+			{ id: 'i/b', name: 'Bob', you: true, joined: null, listId: null },
+			{ id: 'i/z', name: 'zoe', you: false, joined: null, listId: null }
 		]);
 	});
 
@@ -113,10 +127,62 @@ describe('refusalMessage', () => {
 			'gone',
 			'busy',
 			'slow-down',
+			'not-joined',
+			'cant-edit',
 			null
 		])) {
 			expect(refusalMessage(reason, {}, {})).toMatch(/\w/);
 		}
+	});
+
+	it('says plainly why a list can’t be shared', () => {
+		expect(refusalMessage('cant-edit', {}, {})).toBe(
+			'You can only share a list you can edit.'
+		);
+		expect(refusalMessage('not-joined', {}, {})).toBe(
+			'Take your place in this exchange first, then share your list.'
+		);
+	});
+});
+
+describe('personOf', () => {
+	const data = {
+		[EX]: { id: EX, child_element_refs: ['i/a', 'i/b'] },
+		'i/a': {
+			id: 'i/a',
+			type: 'item',
+			name: 'Aunt May',
+			references_entity_id: 'l/MayWishlist'
+		},
+		'i/b': { id: 'i/b', type: 'item', name: 'Bob' },
+		'i/gone': {
+			id: 'i/gone',
+			type: 'item',
+			name: 'Gone',
+			references_entity_id: 'l/X',
+			time_deleted: '2026-12-01'
+		}
+	};
+
+	it('gives a participant’s name and the list they share here', () => {
+		expect(personOf(data, 'i/a')).toEqual({
+			name: 'Aunt May',
+			listId: 'l/MayWishlist'
+		});
+		expect(personOf(data, 'i/b')).toEqual({ name: 'Bob', listId: null });
+	});
+
+	it('is null for a removed or unknown person', () => {
+		expect(personOf(data, 'i/gone')).toBeNull();
+		expect(personOf(data, 'i/nobody')).toBeNull();
+	});
+});
+
+describe('personHref', () => {
+	it('opens a person’s list under their Exchange, by their card’s id', () => {
+		expect(personHref('l/EXsuffix', 'i/SLOTsuffix')).toBe(
+			'/exchanges/EXsuffix/people/SLOTsuffix'
+		);
 	});
 });
 

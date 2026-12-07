@@ -1,6 +1,6 @@
 # ADR 0003: One Claims entity per Wishlist, with integrity from a narrowed checker and service repair
 
-- **Status:** Accepted; amended by GH #95, GH #112, GH #114 and GH #118 (provisional, revisit at build)
+- **Status:** Accepted; amended by GH #95, GH #112, GH #114 and GH #118 (provisional, revisit at build); owner proof settled at build (S5, GH #133)
 - **Date:** 2026-11-15
 - **Layer:** Hush client. Depends on three core changes: GH #98 (narrow checker, amending ADR 0021), GH #96 (`createListItem` keeps `description`) and GH #111 (the audit log records the authenticated author).
 - **Decided in:** GH #89 (map: GH #76). Builds on ADR 0027 (read secrecy via entity decomposition) and Hush ADR 0002 (the service owns hidden entities).
@@ -95,3 +95,11 @@ The giftee learns nothing from any of this. They edit, archive and delete freely
 - **Over-claimed.** When the want-count drops below the claimed count, nothing is retracted automatically. Claimers see "More claimed than wanted (2 of 1)", everyone else sees the item as taken, and the givers sort it out.
 - **Removed.** When an item is archived, deleted, or drops out of the lens a giver browses before the occasion, the claim stays and shows "Removed from the list" with its snapshot, plus "Still giving it" and "Retract". It ends as given or retracted, never deleted. On a standing list, archiving still means given, shown as "Marked received". Because the state is derived, an owner who unarchives clears the warning. A grace period before claimers see "Removed", so a giftee can have second thoughts quietly, is left open.
 - **Mistakes.** "Claim" shows Undo for about 10 seconds, and "Unclaim" stays in My claims. Both set the count to 0 (retracted). Retracted rows are hidden from other givers. Claiming again raises the giver's own row, found through the service's "which claims are mine", rather than adding a row.
+
+## Amendment: owner proof and shared-list reads, as built (S5, GH #133)
+
+- **The proof** is one pull of the list with the caller's own token (`gateway.callerRole`); the caller must hold `editor` or above as an explicit member. A `default_role` proves nothing. The token reaches the share call only as a closure (`requireCallerWithProof`) and is never stored or returned.
+- **The display pointer** is the participant item's `references_entity_id` on the Exchange List, set to the shared list (the lens if any, else the Wishlist). No description line, so exclusions (`Not:`) and other lines stay untouched. `reconcile` repairs it from the roster; Hush never trusts it for access.
+- **Making the service `admin`** on the Wishlist is a one-shot push from the owner's client just before the share call, so the service sees it straight away. Only an owner or admin can grant it, so an editor (a parent linking a child's list) can link but the list isn't shared until its owner does: the call answers `visible: false`.
+- **Grants** are `viewer` (`atLeast`) for every other live participant, only where the service is `admin`, never for the accounts who brought that list.
+- **Revocation in reach:** relinking or "Stop sharing" revokes on the old list from the share call (it knows the old id); a removed slot's roster line stays, so `reconcile` revokes what it reached. Revokes are `ensureAbsent` with `onlyIf: 'viewer'`, leaving any higher role a human granted. The service keeps no index of a list's Exchanges, so a list shared with the same person through another active Exchange can lose `viewer` until that Exchange's next reconcile grants it again; and the service's own `admin` on a list nobody links any more stays until closing is built.

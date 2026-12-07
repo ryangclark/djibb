@@ -5,10 +5,17 @@
  * description, all over the Bearer token.
  */
 
-import { pullEntity } from '@djibb/client/oneshot';
+import {
+	newOneShotClient,
+	pullEntity,
+	pushMutation
+} from '@djibb/client/oneshot';
 import { api, DjibbHttpError } from '$lib/api/client';
-import { localStore } from '$lib/auth/browser.js';
+import { localStore, tokenStore } from '$lib/auth/browser.js';
+import { hushService } from '$lib/service/browser.js';
+import { SERVICE_ACCOUNT_ID } from '$lib/serviceAccount.js';
 import { findExchanges } from './exchange.js';
+import { shareMyList } from './share.js';
 
 /** @typedef {{ id: string, type: string }} CatalogEntry */
 
@@ -65,4 +72,46 @@ export function findMyExchanges(accountId) {
 		shared: () => shared(accountId),
 		readList
 	});
+}
+
+/**
+ * Share the signed-in person's Wishlist with an Exchange (`share.js`): one
+ * one-shot read of the service's role on it, one one-shot grant if needed
+ * (answered straight away, unlike a queued Replicache mutation, so the
+ * service sees it when it links), then the service call.
+ *
+ * @param {string} exchangeId
+ * @param {string} wishlistId
+ */
+export function shareMyWishlist(exchangeId, wishlistId) {
+	return shareMyList(
+		{
+			async serviceRole(listId) {
+				const puts = await pullEntity(api, { entityId: listId, profileID: 'hush' });
+				const root = /** @type {{ authorization_rules?: { authorized_accounts?: Record<string, { role?: string }> } } | undefined} */ (
+					puts.find((p) => p.key === listId)?.value
+				);
+				return root?.authorization_rules?.authorized_accounts?.[SERVICE_ACCOUNT_ID]?.role ?? null;
+			},
+			async makeServiceAdmin(listId, expectedRole) {
+				await pushMutation(api, {
+					client: newOneShotClient(),
+					kind: 'list',
+					entityId: listId,
+					name: 'changeMemberRole',
+					args: {
+						listId,
+						targetAccountId: SERVICE_ACCOUNT_ID,
+						role: 'admin',
+						expectedRole
+					},
+					accountId: tokenStore.read()?.accountId ?? null,
+					profileID: 'hush'
+				});
+			},
+			link: (ex, listId) => hushService.share(ex, listId)
+		},
+		exchangeId,
+		wishlistId
+	);
 }

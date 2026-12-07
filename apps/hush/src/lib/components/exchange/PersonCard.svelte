@@ -5,16 +5,20 @@
 	 * One person on an Exchange's grid (Hush ADR 0005 GH #122): all cards
 	 * alike, your own muted. For the Organizer, a status line and a ⋮ with
 	 * the join-link actions (GH #123); everyone else sees the plain card.
+	 * A card whose person shares a list opens it (S5, GH #133); your own
+	 * opens "Your list".
 	 *
 	 * @type {{
 	 *   card: import('$lib/exchange/exchange.js').PersonCard,
 	 *   organizer: boolean,
 	 *   canTakeIt: boolean,
+	 *   href: string | null,
 	 *   onlink: () => void,
-	 *   onme: () => void
+	 *   onme: () => void,
+	 *   onmine: () => void
 	 * }}
 	 */
-	let { card, organizer, canTakeIt, onlink, onme } = $props();
+	let { card, organizer, canTakeIt, href, onlink, onme, onmine } = $props();
 
 	let menuOpen = $state(false);
 
@@ -46,6 +50,32 @@
 		aria-hidden="true">{card.you ? '★' : initial}</span
 	>
 	<span class="w-full truncate text-sm">{card.you ? 'You' : card.name}</span>
+	<!-- The whole card opens their list (or yours); ⋮ sits above it. -->
+	{#if card.you}
+		<button
+			type="button"
+			class="absolute inset-0 rounded-2xl"
+			aria-label="Your list in this exchange"
+			onclick={onmine}
+		></button>
+	{:else if href}
+		<a
+			{href}
+			class="absolute inset-0 rounded-2xl"
+			aria-label="See {card.name}’s list"
+		></a>
+	{/if}
+	{#if !organizer}
+		<span class="text-xs text-soft">
+			{card.you
+				? card.listId
+					? 'List shared'
+					: 'List not shared'
+				: card.listId
+					? 'See their list'
+					: 'No list yet'}
+		</span>
+	{/if}
 	{#if organizer}
 		<span
 			class={[

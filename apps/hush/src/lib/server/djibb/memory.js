@@ -44,7 +44,8 @@ import {
 	assertAllowedMutation,
 	canonicalQuantity,
 	createOwnedVia,
-	initListMutation
+	initListMutation,
+	memberRole
 } from './gateway.js';
 
 /** @param {import('./gateway.js').AuthorizationRules} rules */
@@ -509,6 +510,14 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 
 			async whoIs(token) {
 				return tokens[token] ?? null;
+			},
+
+			async callerRole(token, callerId, id) {
+				// The read is the token's own account's, whatever it claims.
+				if (tokens[token] !== callerId) return null;
+				const e = entities.get(id);
+				if (!e || !READ_ROLES.includes(roleOf(e, callerId))) return null;
+				return memberRole(e.rules, callerId);
 			},
 
 			createOwned: (id, init, opts) => createOwnedVia(gw, id, init, opts)

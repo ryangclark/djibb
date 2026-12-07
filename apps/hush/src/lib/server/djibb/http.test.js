@@ -268,4 +268,44 @@ describe('http gateway', () => {
 		expect(calls[0].headers.Authorization).toBe('Bearer caller-token');
 		expect(await gw.whoIs('stale-token')).toBeNull();
 	});
+
+	it("reads the caller's own role by pulling with the caller's token, not the service's", async () => {
+		const puts = [
+			{
+				op: 'put',
+				key: ID,
+				value: {
+					id: ID,
+					name: 'Wishlist',
+					description: '',
+					authorization_rules: {
+						authorized_accounts: {
+							'a/may': { role: 'owner' },
+							'a/joe': { role: 'viewer' }
+						},
+						default_role: 'restricted',
+						set_by: 'user'
+					},
+					child_element_refs: []
+				}
+			}
+		];
+		const { fetch, calls } = stubFetch((_url, init) => {
+			const auth = /** @type {Record<string, string>} */ (init.headers)
+				.Authorization;
+			if (auth === 'Bearer outsider-token') return json({ patch: [] });
+			if (auth === 'Bearer gone-token') return json({}, 404);
+			return json({ patch: puts });
+		});
+		const gw = gatewayWith(fetch);
+		expect(await gw.callerRole('may-token', 'a/may', ID)).toBe('owner');
+		expect(calls[0].url.pathname).toBe('/list/pull');
+		expect(calls[0].url.searchParams.get('id')).toBe(ID);
+		expect(calls[0].headers.Authorization).toBe('Bearer may-token');
+		expect(await gw.callerRole('joe-token', 'a/joe', ID)).toBe('viewer');
+		// Below the read floor the patch is empty: no role at all.
+		expect(await gw.callerRole('outsider-token', 'a/x', ID)).toBeNull();
+		expect(await gw.callerRole('gone-token', 'a/x', ID)).toBeNull();
+		expect(calls.every((c) => c.headers.Authorization !== 'Bearer service-token')).toBe(true);
+	});
 });

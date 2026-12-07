@@ -13,17 +13,27 @@
  * refusal: refusals carry a reason and, at most, a slot's display name.
  */
 
+import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { execute } from './reconcile/execute.js';
 import { loadSnapshot } from './reconcile/snapshot.js';
-import { plan, planBind, planRelease, planReissue } from './reconcile/plan.js';
 import {
+	plan,
+	planBind,
+	planRelease,
+	planReissue,
+	planShare,
+	planUnshared
+} from './reconcile/plan.js';
+import {
+	canShare,
 	exchangeView,
 	isExchange,
 	isOpen,
 	isOrganizer,
 	liveBindings,
 	liveSlots,
-	roleOn
+	roleOn,
+	sharedListOf
 } from './reconcile/view.js';
 import { GatewayError } from './djibb/gateway.js';
 import { visibleTo } from './reconcile/visibleTo.js';
@@ -55,8 +65,12 @@ import {
  * - `gone` (404): the slot isn't on the Exchange List.
  * - `busy` (503): the roster kept moving; try again.
  * - `slow-down` (429): too many calls from this caller (`rateLimit.js`).
+ * - `not-joined` (403): the caller can see the Exchange (an Organizer, say)
+ *   but holds no participant's place in it, so has no list to bring.
+ * - `cant-edit` (403): the owner proof failed: the caller can't edit the
+ *   list they tried to bring.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit'} RefusalReason
  */
 
 /** @type {Record<RefusalReason, number>} */
@@ -71,7 +85,9 @@ const STATUS = {
 	joined: 409,
 	gone: 404,
 	busy: 503,
-	'slow-down': 429
+	'slow-down': 429,
+	'not-joined': 403,
+	'cant-edit': 403
 };
 
 export class Refusal extends Error {
@@ -91,7 +107,7 @@ export class Refusal extends Error {
 /**
  * @param {ServiceContext} ctx
  * @param {string} exchangeId
- * @param {{ hidden?: boolean }} [opts]
+ * @param {{ hidden?: boolean, shared?: boolean, sharedIds?: (string | null)[] }} [opts]
  */
 async function load(ctx, exchangeId, opts = { hidden: false }) {
 	try {
@@ -325,7 +341,9 @@ async function bind(ctx, s, slotId, caller) {
 	}
 	await run(ctx, planned.steps);
 
-	let after = await load(ctx, s.exchangeId);
+	// With the shared lists' rules, so the reconcile below grants the joiner
+	// `viewer` on the lists already shared at once.
+	let after = await load(ctx, s.exchangeId, { hidden: false, shared: true });
 	const holder = after.bindings.find((b) => b.slotId === slotId)?.accountId;
 	if (holder !== caller) {
 		// Someone else's join landed first.
@@ -352,4 +370,78 @@ async function bind(ctx, s, slotId, caller) {
 	after = await load(ctx, s.exchangeId);
 	if (roleOn(after, caller) === null) throw new Refusal('busy');
 	return { exchangeId: s.exchangeId, slotId };
+}
+
+/**
+ * Bring a shared list to an Exchange (Hush ADR 0003 §Owner proof, GH #84,
+ * #125): the caller links their Wishlist to their own place, or stops
+ * sharing it (`wishlistId: null`).
+ *
+ * 1. The caller must hold a live slot, and the Exchange be open.
+ * 2. **Owner proof:** `proveRole` reads the list once with the caller's own
+ *    token (the route's closure; the token goes no further), and the caller
+ *    must be at least `editor` there. Linking a list you can't edit is
+ *    refused.
+ * 3. The binding is recorded on the caller's roster line and confirmed by
+ *    reading it back.
+ * 4. The list it replaced (if any) stops being shared with the Exchange.
+ * 5. A reconcile writes the display pointer onto the caller's participant
+ *    item and grants every other participant `viewer` on the list, as the
+ *    list's `admin` (the caller's client makes the service `admin` before
+ *    calling). Without that, the binding stands but nobody sees it yet:
+ *    `visible: false`.
+ *
+ * @param {ServiceContext} ctx
+ * @param {string} exchangeId
+ * @param {string} caller
+ * @param {{
+ *   wishlistId: string | null,
+ *   proveRole: (listId: string) => Promise<import('@djibb/protocol/auth/rules').AccountRole | null>
+ * }} input
+ * @returns {Promise<{ exchangeId: string, slotId: string, listId: string | null, visible: boolean }>}
+ */
+export async function shareList(ctx, exchangeId, caller, { wishlistId, proveRole }) {
+	const s = await load(ctx, exchangeId, { hidden: false, shared: true });
+	if (!isExchange(s)) throw new Refusal('not-found');
+	const mine = liveBindings(s).find((b) => b.accountId === caller);
+	if (!mine) {
+		throw new Refusal(roleOn(s, caller) === null ? 'not-member' : 'not-joined');
+	}
+	if (!isOpen(s)) throw new Refusal('closed');
+	if (wishlistId !== null) {
+		const role = await proveRole(wishlistId);
+		if (!roleAtLeast(role, 'editor')) throw new Refusal('cant-edit');
+	}
+
+	const before = sharedListOf(mine);
+	const planned = planShare(s, mine.slotId, wishlistId);
+	if (!planned.ok) {
+		throw new Refusal(planned.reason === 'elsewhere' ? 'busy' : planned.reason);
+	}
+	await run(ctx, planned.steps);
+
+	const after = await load(ctx, exchangeId, {
+		hidden: false,
+		shared: true,
+		sharedIds: [before]
+	});
+	const line = after.rosterSlots.find((r) => r.slotId === mine.slotId);
+	// Confirmed by reading back: the line says what this call wrote.
+	if (
+		!line ||
+		line.accountId !== caller ||
+		line.wishlistId !== wishlistId ||
+		line.lensId !== null
+	) {
+		throw new Refusal('busy');
+	}
+	const listId = sharedListOf(line);
+	if (before && before !== listId) await run(ctx, planUnshared(after, before));
+	await run(ctx, plan(after, (ctx.now ?? (() => new Date()))()));
+	return {
+		exchangeId,
+		slotId: mine.slotId,
+		listId,
+		visible: listId ? canShare(after, listId) : false
+	};
 }

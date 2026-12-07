@@ -268,8 +268,18 @@ async function applyStep(gateway, step, opts) {
 		}
 
 		case 'ensureAbsent':
+			if (step.onlyIf !== undefined && !GRANTABLE_ROLES.includes(step.onlyIf)) {
+				throw new StepError(
+					'guard',
+					step,
+					`ensureAbsent onlyIf must be a role the service grants, got ${step.onlyIf}`
+				);
+			}
+			// `onlyIf` is resolved against each read too: a promotion that
+			// lands between reads makes the step a quiet no-op.
 			return applyMemberDelta(gateway, step, opts.maxAttempts, (current) =>
-				current === null
+				current === null ||
+				(step.onlyIf !== undefined && current !== step.onlyIf)
 					? null
 					: {
 							target: null,
