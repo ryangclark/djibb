@@ -14,23 +14,23 @@
         "seed-service": "node bin/seed-service.ts"
     },
     "devDependencies": {
-        "@cloudflare/vitest-pool-workers": "^0.16.14",
+        "@cloudflare/vitest-pool-workers": "^0.16.20",
         "@cloudflare/workers-types": "^4.20250607.0",
-        "@types/node": "^25.9.2",
+        "@types/node": "^25.9.12",
         "typescript": "^6.0.3",
-        "vitest": "^4.1.5",
-        "wrangler": "^4.19.1"
+        "vitest": "^4.1.12",
+        "wrangler": "^4.169.1"
     },
     "dependencies": {
-        "@djibb/client": "*",
-        "@djibb/protocol": "*",
+        "@djibb/client": "^0.0.0",
+        "@djibb/protocol": "^0.0.0",
         "@effect/sql": "^0.51.1",
         "@effect/sql-d1": "^0.49.0",
-        "@simplewebauthn/server": "^13.3.0",
+        "@simplewebauthn/server": "^13.3.3",
         "cookie": "^1.1.1",
-        "effect": "^3.21.4",
-        "hono": "^4.3.11",
-        "replicache": "^15.0.1",
-        "zod": "^4.0.17"
+        "effect": "^3.22.5",
+        "hono": "^4.13.23",
+        "replicache": "^15.3.0",
+        "zod": "^4.6.7"
     }
 }
