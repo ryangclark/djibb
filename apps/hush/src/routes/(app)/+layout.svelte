@@ -50,7 +50,7 @@
 </script>
 
 {#if usable}
-	<div class="mx-auto min-h-svh max-w-md bg-paper pb-24">
+	<div class="mx-auto min-h-svh max-w-md bg-paper pb-28">
 		<RenewBanner />
 		{@render children()}
 	</div>

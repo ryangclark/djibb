@@ -7,6 +7,7 @@
 	import { safeReturnTo } from '$lib/auth/ceremony.js';
 	import { onSignedInElsewhere } from '$lib/auth/lifecycle.js';
 	import SignInOptions from '$lib/components/SignInOptions.svelte';
+	import Note from '$lib/components/ui/Note.svelte';
 
 	const returnTo = safeReturnTo(page.url.searchParams.get('returnTo') ?? '/');
 	const expired = page.url.searchParams.get('expired') === '1';
@@ -39,21 +40,27 @@
 	});
 </script>
 
-<main class="mx-auto flex min-h-svh max-w-md flex-col px-6 pt-16 pb-10">
-	<h1 class="text-4xl font-bold tracking-tight">Hush</h1>
-	<p class="mt-2 text-soft">Wishlists and gift exchanges, where the surprise stays a surprise.</p>
-
-	{#if expired}
-		<p class="mt-6 rounded-lg bg-warn-wash px-3 py-2 text-sm text-warn" role="status">
-			Your sign-in has ended. Sign in again to pick up where you left off.
+<main class="mx-auto flex min-h-svh max-w-md flex-col pb-10">
+	<header class="mx-3 mt-3 rounded-block edge-chunky bg-lilac px-5 pt-8 pb-6 shadow-pop-lg">
+		<h1 class="text-5xl font-extrabold tracking-tight">Hush</h1>
+		<p class="mt-2 text-[17px] font-semibold">
+			Wishlists and gift exchanges, where the surprise stays a surprise.
 		</p>
-	{:else if renewing}
-		<p class="mt-6 rounded-lg bg-accent-wash px-3 py-2 text-sm text-accent" role="status">
-			Sign in the same way as before to stay signed in.
-		</p>
-	{/if}
+	</header>
 
-	<div class="mt-8">
-		<SignInOptions {returnTo} bind:sharedDevice />
+	<div class="px-4">
+		{#if expired}
+			<Note tone="warn" role="status" class="mt-5">
+				Your sign-in has ended. Sign in again to pick up where you left off.
+			</Note>
+		{:else if renewing}
+			<Note role="status" class="mt-5">
+				Sign in the same way as before to stay signed in.
+			</Note>
+		{/if}
+
+		<div class="mt-6">
+			<SignInOptions {returnTo} bind:sharedDevice />
+		</div>
 	</div>
 </main>

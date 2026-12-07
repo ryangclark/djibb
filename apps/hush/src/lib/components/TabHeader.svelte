@@ -1,16 +1,23 @@
 <script>
 	import IconSettings from '@tabler/icons-svelte/icons/settings';
+	import ScreenHeader from '$lib/components/ui/ScreenHeader.svelte';
 
-	/** @type {{ title: string, subtitle?: string }} */
-	let { title, subtitle } = $props();
+	/**
+	 * A tab screen's header: its colour block, with Settings at the right.
+	 *
+	 * @type {{ title: string, subtitle?: string, colour?: string }}
+	 */
+	let { title, subtitle, colour } = $props();
 </script>
 
-<header class="flex items-start justify-between border-b border-line bg-white px-4 py-4">
-	<div>
-		<h1 class="text-2xl font-bold">{title}</h1>
-		{#if subtitle}<p class="text-sm text-soft">{subtitle}</p>{/if}
-	</div>
-	<a href="/settings" class="-m-2 p-2 text-soft" aria-label="Settings">
-		<IconSettings size={24} stroke={1.5} aria-hidden="true" />
-	</a>
-</header>
+<ScreenHeader {title} {subtitle} {colour}>
+	{#snippet trailing()}
+		<a
+			href="/settings"
+			class="grid size-10 flex-none place-items-center self-start rounded-full edge-bold bg-card"
+			aria-label="Settings"
+		>
+			<IconSettings size={22} stroke={2} aria-hidden="true" />
+		</a>
+	{/snippet}
+</ScreenHeader>

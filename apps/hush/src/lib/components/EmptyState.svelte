@@ -3,7 +3,9 @@
 	let { title, children } = $props();
 </script>
 
-<section class="flex flex-col items-center px-8 pt-16 text-center">
-	<h2 class="text-lg font-semibold">{title}</h2>
-	<p class="mt-2 max-w-xs text-sm text-soft">{@render children()}</p>
+<section
+	class="mx-3 mt-4 flex flex-col items-center rounded-card border-2 border-dashed border-line px-6 py-10 text-center"
+>
+	<h2 class="text-xl font-extrabold">{title}</h2>
+	<p class="mt-2 max-w-xs text-[15px] font-medium text-soft">{@render children()}</p>
 </section>

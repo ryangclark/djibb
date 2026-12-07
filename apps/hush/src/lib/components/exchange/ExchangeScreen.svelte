@@ -1,11 +1,15 @@
 <script>
 	import { onDestroy } from 'svelte';
-	import IconChevronLeft from '@tabler/icons-svelte/icons/chevron-left';
 	import IconSettings from '@tabler/icons-svelte/icons/settings';
 	import IconUserPlus from '@tabler/icons-svelte/icons/user-plus';
 	import IconGift from '@tabler/icons-svelte/icons/gift';
 	import { newId } from '@djibb/protocol/id';
 	import EmptyState from '$lib/components/EmptyState.svelte';
+	import Button from '$lib/components/ui/Button.svelte';
+	import DateSticker from '$lib/components/ui/DateSticker.svelte';
+	import Note from '$lib/components/ui/Note.svelte';
+	import ScreenHeader from '$lib/components/ui/ScreenHeader.svelte';
+	import SectionTitle from '$lib/components/ui/SectionTitle.svelte';
 	import PersonCard from '$lib/components/exchange/PersonCard.svelte';
 	import AddPersonSheet from '$lib/components/exchange/AddPersonSheet.svelte';
 	import LinkSheet from '$lib/components/exchange/LinkSheet.svelte';
@@ -144,18 +148,9 @@
 		reconcile();
 	});
 
-	const dateText = $derived.by(() => {
-		if (!settings.date) return '';
-		const [y, m, d] = settings.date.split('-').map(Number);
-		return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(undefined, {
-			month: 'long',
-			day: 'numeric',
-			timeZone: 'UTC'
-		});
-	});
+	// The day is on the date sticker beside it (look E, GH #200).
 	const subtitle = $derived(
 		[
-			dateText,
 			settings.mode === 'assigned' ? 'Names drawn' : 'Everyone gives to anyone',
 			organizer ? 'You organize this' : ''
 		]
@@ -299,39 +294,33 @@
 	}
 </script>
 
-<header
-	class="flex items-start justify-between gap-2 border-b border-line bg-white px-2 py-3"
+<ScreenHeader
+	title={title || 'Exchange'}
+	{subtitle}
+	colour="var(--color-teal)"
+	back={{ href: '/exchanges', label: 'All exchanges' }}
 >
-	<a href="/exchanges" class="p-2 text-soft" aria-label="All exchanges">
-		<IconChevronLeft size={24} aria-hidden="true" />
-	</a>
-	<div class="min-w-0 flex-1 py-1">
-		<h1 class="truncate text-xl font-bold">{title || 'Exchange'}</h1>
-		{#if subtitle}<p class="text-sm text-soft">{subtitle}</p>{/if}
-	</div>
-	{#if organizer}
-		<button
-			type="button"
-			class="p-2 text-soft"
-			aria-label="Exchange settings"
-			onclick={() =>
-				(editing = {
-					name: root?.name ?? '',
-					description: root?.description ?? ''
-				})}
-		>
-			<IconSettings size={24} stroke={1.5} aria-hidden="true" />
-		</button>
-	{/if}
-</header>
+	{#snippet trailing()}
+		{#if settings.date}<DateSticker date={settings.date} />{/if}
+		{#if organizer}
+			<button
+				type="button"
+				class="grid size-9 flex-none place-items-center self-start rounded-full edge-bold bg-card"
+				aria-label="Exchange settings"
+				onclick={() =>
+					(editing = {
+						name: root?.name ?? '',
+						description: root?.description ?? ''
+					})}
+			>
+				<IconSettings size={20} stroke={2} aria-hidden="true" />
+			</button>
+		{/if}
+	{/snippet}
+</ScreenHeader>
 
 {#if notice}
-	<p
-		class="mx-4 mt-3 rounded-lg bg-accent-wash px-3 py-2 text-sm text-accent"
-		role="status"
-	>
-		{notice}
-	</p>
+	<Note role="status" class="mx-3 mt-3">{notice}</Note>
 {/if}
 
 {#if !root}
@@ -349,10 +338,8 @@
 			: 'The organizer hasn’t added anyone yet.'}
 	</EmptyState>
 {:else}
-	<h2 class="px-4 pt-4 pb-2 text-xs tracking-wider text-soft uppercase">
-		People
-	</h2>
-	<ul class="grid grid-cols-3 gap-3 px-4" aria-label="People">
+	<SectionTitle title="People" />
+	<ul class="grid grid-cols-3 gap-2 px-3" aria-label="People">
 		{#each cards as card (card.id)}
 			<PersonCard
 				{card}
@@ -377,38 +364,33 @@
 	     haven't, comes first; the Organizer's "Add people" shrinks to an
 	     icon beside it. -->
 	<div
-		class="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mx-auto flex max-w-md items-center justify-between gap-3 border-t border-line bg-white px-4 py-2"
+		class="fixed inset-x-0 above-tabbar z-10 mx-auto flex max-w-md items-center justify-between gap-3 bg-paper/95 px-3.5 py-2.5"
 	>
-		<span class="text-sm text-soft">
+		<span class="text-[15px] font-semibold">
 			{#if organizer}{joinedCount} of {cards.length} joined{/if}
 		</span>
-		<div class="flex items-center gap-2">
+		<div class="flex items-center gap-2.5">
 			{#if organizer}
-				<button
-					type="button"
-					class={[
-						'flex items-center gap-1.5 rounded-full font-semibold',
-						canShareMine
-							? 'border border-line p-2.5 text-accent'
-							: 'bg-accent py-2.5 pr-4 pl-3 text-white'
-					]}
-					aria-label={canShareMine ? 'Add people' : undefined}
-					onclick={() => (adding = true)}
-				>
-					<IconUserPlus size={20} aria-hidden="true" />
-					{#if !canShareMine}Add people{/if}
-				</button>
+				{#if canShareMine}
+					<Button
+						variant="icon"
+						aria-label="Add people"
+						onclick={() => (adding = true)}
+					>
+						<IconUserPlus size={20} stroke={2.25} aria-hidden="true" />
+					</Button>
+				{:else}
+					<Button onclick={() => (adding = true)}>
+						<IconUserPlus size={20} stroke={2.25} aria-hidden="true" />
+						Add people
+					</Button>
+				{/if}
 			{/if}
 			{#if canShareMine}
-				<button
-					type="button"
-					disabled={sharing}
-					class="flex items-center gap-1.5 rounded-full bg-accent py-2.5 pr-4 pl-3 font-semibold text-white disabled:opacity-60"
-					onclick={shareMine}
-				>
+				<Button disabled={sharing} onclick={shareMine}>
 					<IconGift size={20} aria-hidden="true" />
 					{sharing ? 'Sharing…' : 'Share my list'}
-				</button>
+				</Button>
 			{/if}
 		</div>
 	</div>

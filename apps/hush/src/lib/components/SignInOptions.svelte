@@ -1,5 +1,7 @@
 <script>
 	import IconBrandGoogle from '@tabler/icons-svelte/icons/brand-google';
+	import Button from '$lib/components/ui/Button.svelte';
+	import Note from '$lib/components/ui/Note.svelte';
 	import { apiOrigin } from '$lib/config';
 	import { beginConnect, googleConnectUrl } from '$lib/auth/ceremony.js';
 	import { localStore } from '$lib/auth/browser.js';
@@ -58,63 +60,64 @@
 <svelte:window onpageshow={onPageShow} />
 
 <div class="flex flex-col gap-4">
-	<p class="rounded-lg bg-accent-wash px-3 py-2 text-sm text-accent">
+	<Note>
 		You’ll see “djibb” next. It keeps Hush’s lists; tap Connect there to finish signing in.
-	</p>
+	</Note>
 
-	<button
-		type="button"
-		class="flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3.5 text-base font-semibold text-white disabled:opacity-60"
-		onclick={continueWithGoogle}
-		disabled={googleStarting}
-	>
-		<IconBrandGoogle size={20} stroke={2} aria-hidden="true" />
+	<Button size="lg" wide onclick={continueWithGoogle} disabled={googleStarting}>
+		<IconBrandGoogle size={20} stroke={2.25} aria-hidden="true" />
 		Continue with Google
-	</button>
+	</Button>
 
-	<div class="flex items-center gap-3 text-xs text-soft">
-		<span class="h-px flex-1 bg-line"></span>or<span class="h-px flex-1 bg-line"></span>
+	<div class="flex items-center gap-3 text-sm font-semibold text-soft">
+		<span class="h-0.5 flex-1 rounded-full bg-line"></span>or<span
+			class="h-0.5 flex-1 rounded-full bg-line"
+		></span>
 	</div>
 
 	{#if emailState === 'sent'}
-		<div class="rounded-xl border border-line bg-white p-4 text-sm" role="status">
-			<p class="font-semibold">Check your email</p>
-			<p class="mt-1 text-soft">
+		<div class="rounded-card edge-bold bg-card p-4 text-[15px]" role="status">
+			<p class="text-lg font-extrabold">Check your email</p>
+			<p class="mt-1 font-medium text-soft">
 				We sent a sign-in link to {email}. Open it on this device, in this browser.
 			</p>
-			<button type="button" class="mt-2 text-accent" onclick={() => (emailState = 'idle')}>
+			<button
+				type="button"
+				class="mt-2 font-bold underline underline-offset-2"
+				onclick={() => (emailState = 'idle')}
+			>
 				Use a different email
 			</button>
 		</div>
 	{:else}
 		<form class="flex flex-col gap-2" onsubmit={emailMeALink}>
-			<label for="email" class="text-sm text-soft">Your email</label>
+			<label for="email" class="text-[13px] font-bold">Your email</label>
 			<input
 				id="email"
 				type="email"
 				autocomplete="email"
 				required
 				bind:value={email}
-				class="rounded-xl border border-line bg-white px-3 py-3 text-base"
+				class="field py-3"
 			/>
-			<button
-				type="submit"
-				class="rounded-xl border border-accent px-4 py-3 font-semibold text-accent disabled:opacity-60"
-				disabled={emailState === 'sending'}
-			>
+			<Button type="submit" variant="outline" wide disabled={emailState === 'sending'}>
 				{emailState === 'sending' ? 'Sending…' : 'Email me a link'}
-			</button>
+			</Button>
 			{#if emailState === 'error'}
-				<p class="text-sm text-warn" role="alert">{errorText}</p>
+				<p class="text-sm font-semibold text-warn" role="alert">{errorText}</p>
 			{/if}
 		</form>
 	{/if}
 
-	<label class="flex items-start gap-3 rounded-xl border border-line bg-white p-3 text-sm">
-		<input type="checkbox" bind:checked={sharedDevice} class="mt-0.5 size-4 accent-accent" />
+	<label
+		class="flex items-start gap-3 rounded-card border-[1.5px] border-line bg-card p-3.5 text-[15px]"
+	>
+		<input type="checkbox" bind:checked={sharedDevice} class="mt-0.5 size-5 accent-ink" />
 		<span>
-			<span class="font-medium">This is a shared device</span>
-			<span class="block text-soft">Sign out when the browser closes, and leave nothing behind.</span>
+			<span class="font-bold">This is a shared device</span>
+			<span class="block font-medium text-soft"
+				>Sign out when the browser closes, and leave nothing behind.</span
+			>
 		</span>
 	</label>
 </div>

@@ -1,7 +1,12 @@
 <script>
 	import { onDestroy } from 'svelte';
-	import IconChevronLeft from '@tabler/icons-svelte/icons/chevron-left';
 	import EmptyState from '$lib/components/EmptyState.svelte';
+	import Avatar from '$lib/components/ui/Avatar.svelte';
+	import FoldButton from '$lib/components/ui/FoldButton.svelte';
+	import ListCard from '$lib/components/ui/ListCard.svelte';
+	import ScreenHeader from '$lib/components/ui/ScreenHeader.svelte';
+	import SectionTitle from '$lib/components/ui/SectionTitle.svelte';
+	import { personColour } from '$lib/exchange/personColour.js';
 	import TheirItemRow from '$lib/components/exchange/TheirItemRow.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { hushService } from '$lib/service/browser.js';
@@ -94,17 +99,18 @@
 	let showTaken = $state(false);
 </script>
 
-<header
-	class="flex items-start gap-2 border-b border-line bg-white px-2 py-3"
+<!-- Their colour, as on their card (look E, GH #200). The Exchange's
+     name sits over theirs, as before it sat under. -->
+<ScreenHeader
+	title={person?.name || 'Their list'}
+	over={title || undefined}
+	colour={person ? personColour(slotId) : undefined}
+	back={{ href: `/exchanges/${suffix}`, label: 'Back to the exchange' }}
 >
-	<a href="/exchanges/{suffix}" class="p-2 text-soft" aria-label="Back to the exchange">
-		<IconChevronLeft size={24} aria-hidden="true" />
-	</a>
-	<div class="min-w-0 flex-1 py-1">
-		<h1 class="truncate text-xl font-bold">{person?.name || 'Their list'}</h1>
-		{#if title}<p class="truncate text-sm text-soft">{title}</p>{/if}
-	</div>
-</header>
+	{#snippet trailing()}
+		{#if person?.name}<Avatar name={person.name} shape="tilted" />{/if}
+	{/snippet}
+</ScreenHeader>
 
 {#if !root}
 	{#if exchangeSlow}
@@ -136,35 +142,31 @@
 		</p>
 	{/if}
 {:else}
-	<h2 class="px-4 pt-4 pb-2 text-xs tracking-wider text-soft uppercase">
-		Their list ({rows.length})
-	</h2>
+	<SectionTitle title="Their list" count={rows.length} />
 	{#if rows.length === 0}
 		<EmptyState title="Nothing on it yet">
 			{person.name} hasn’t added anything yet.
 		</EmptyState>
 	{:else}
-		<ul aria-label="Their list">
-			{#each wanted as row (row.id)}
-				<TheirItemRow {row} />
-			{/each}
-		</ul>
+		{#if wanted.length}
+			<ListCard label="Their list">
+				{#each wanted as row (row.id)}
+					<TheirItemRow {row} />
+				{/each}
+			</ListCard>
+		{/if}
 		{#if taken.length}
-			<button
-				type="button"
-				class="w-full px-4 pt-5 pb-2 text-left text-xs tracking-wider text-soft uppercase"
-				aria-expanded={showTaken}
-				onclick={() => (showTaken = !showTaken)}
-			>
-				Taken ({taken.length})
-				<span aria-hidden="true">{showTaken ? '▴' : '▾'}</span>
-			</button>
+			<FoldButton
+				label="Taken ({taken.length})"
+				open={showTaken}
+				ontoggle={() => (showTaken = !showTaken)}
+			/>
 			{#if showTaken}
-				<ul aria-label="Taken">
+				<ListCard label="Taken">
 					{#each taken as row (row.id)}
 						<TheirItemRow {row} />
 					{/each}
-				</ul>
+				</ListCard>
 			{/if}
 		{/if}
 	{/if}

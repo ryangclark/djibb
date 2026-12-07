@@ -67,20 +67,20 @@
 
 <main class="mx-auto flex min-h-svh max-w-md flex-col px-6 pt-16 pb-10">
 	{#if state === 'working'}
-		<p class="text-soft" role="status">Signing you in…</p>
+		<p class="font-medium text-soft" role="status">Signing you in…</p>
 	{:else if state === 'missing-verifier'}
-		<h1 class="text-2xl font-bold">Almost there</h1>
-		<p class="mt-3">
+		<h1 class="text-[28px] leading-tight font-extrabold">Almost there</h1>
+		<p class="mt-3 font-medium">
 			Open the link on the same device you asked from — or tap Continue with Google.
 		</p>
-		<p class="mt-2 text-sm text-soft">
+		<p class="mt-2 text-sm font-medium text-soft">
 			A sign-in link only works in the browser that asked for it, and some email apps open links
 			in a browser of their own. To sign in here, use Google, or ask for a new link below.
 		</p>
 		<div class="mt-8"><SignInOptions /></div>
 	{:else}
-		<h1 class="text-2xl font-bold">That didn’t work</h1>
-		<p class="mt-3">
+		<h1 class="text-[28px] leading-tight font-extrabold">That didn’t work</h1>
+		<p class="mt-3 font-medium">
 			This sign-in link has expired or was already used. Please start again.
 		</p>
 		<div class="mt-8"><SignInOptions /></div>

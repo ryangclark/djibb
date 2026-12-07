@@ -7,6 +7,8 @@
 	import TabHeader from '$lib/components/TabHeader.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import ExchangeSheet from '$lib/components/exchange/ExchangeSheet.svelte';
+	import Button from '$lib/components/ui/Button.svelte';
+	import ListCard from '$lib/components/ui/ListCard.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { getSessionState } from '$lib/session.svelte';
 	import { tokenStore, localStore } from '$lib/auth/browser.js';
@@ -106,12 +108,12 @@
 	}
 </script>
 
-<TabHeader title="Exchanges" />
+<TabHeader title="Exchanges" colour="var(--color-lilac)" />
 
 {#if failed}
 	<EmptyState title="Can’t load your exchanges">
 		Check your connection, then
-		<button type="button" class="text-accent underline" onclick={load}
+		<button type="button" class="font-bold text-ink underline" onclick={load}
 			>try again</button
 		>.
 	</EmptyState>
@@ -125,32 +127,37 @@
 		start one yourself.
 	</EmptyState>
 {:else}
-	<ul aria-label="Your exchanges">
-		{#each rows as row (row.id)}
-			<li class="border-b border-line bg-white">
-				<a
-					href={href(row.id)}
-					class="flex items-center justify-between px-4 py-4"
-				>
-					<span class="font-semibold">{row.title}</span>
-					<IconChevronRight size={20} class="text-soft" aria-hidden="true" />
-				</a>
-			</li>
-		{/each}
-	</ul>
+	<div class="mt-3.5">
+		<ListCard label="Your exchanges">
+			{#each rows as row (row.id)}
+				<li>
+					<a
+						href={href(row.id)}
+						class="flex items-center justify-between gap-3 py-3.5 pr-3 pl-4"
+					>
+						<span class="min-w-0 text-[17px] font-extrabold break-words"
+							>{row.title}</span
+						>
+						<IconChevronRight
+							size={20}
+							stroke={2.5}
+							class="flex-none"
+							aria-hidden="true"
+						/>
+					</a>
+				</li>
+			{/each}
+		</ListCard>
+	</div>
 {/if}
 
 <div
-	class="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mx-auto flex max-w-md justify-end px-4"
+	class="pointer-events-none fixed inset-x-0 above-tabbar z-10 mx-auto flex max-w-md px-3.5"
 >
-	<button
-		type="button"
-		class="pointer-events-auto flex items-center gap-1.5 rounded-full bg-accent py-3 pr-5 pl-4 font-semibold text-white shadow-lg"
-		onclick={() => (creating = true)}
-	>
+	<Button wide class="pointer-events-auto" onclick={() => (creating = true)}>
 		<IconPlus size={20} stroke={2.5} aria-hidden="true" />
 		Start an exchange
-	</button>
+	</Button>
 </div>
 
 {#if creating}

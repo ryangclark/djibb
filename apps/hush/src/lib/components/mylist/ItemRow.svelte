@@ -1,5 +1,8 @@
 <script>
 	import IconDotsVertical from '@tabler/icons-svelte/icons/dots-vertical';
+	import ListRowText from '$lib/components/ui/ListRowText.svelte';
+	import Menu from '$lib/components/ui/Menu.svelte';
+	import MenuItem from '$lib/components/ui/MenuItem.svelte';
 
 	/**
 	 * One My List row: name, then price · how many · links. Tapping it opens
@@ -31,35 +34,26 @@
 					: ''
 		].filter(Boolean)
 	);
+	const metaText = $derived(
+		[row.received ? 'Received' : '', meta.join(' · ')]
+			.filter(Boolean)
+			.join(' · ')
+	);
 
 	/** @param {() => void} action */
 	function choose(action) {
 		menuOpen = false;
 		action();
 	}
-
-	/** @param {KeyboardEvent} event */
-	function onKeydown(event) {
-		if (event.key === 'Escape') menuOpen = false;
-	}
 </script>
 
-<li class="relative flex items-stretch border-b border-line bg-white">
+<li class="relative flex items-stretch">
 	<button
 		type="button"
-		class="min-w-0 flex-1 px-4 py-3 text-left"
+		class="min-w-0 flex-1 py-2.5 pr-1 pl-4 text-left"
 		onclick={onopen}
 	>
-		<span class={['block truncate', row.received && 'text-soft line-through']}
-			>{row.name}</span
-		>
-		{#if meta.length || row.received}
-			<span class="block truncate text-sm text-soft">
-				{#if row.received}Received{#if meta.length}&ensp;·&ensp;{/if}{/if}{meta.join(
-					' · '
-				)}
-			</span>
-		{/if}
+		<ListRowText name={row.name} meta={metaText} struck={row.received} />
 	</button>
 	<button
 		type="button"
@@ -73,39 +67,12 @@
 	</button>
 
 	{#if menuOpen}
-		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-		<div class="fixed inset-0 z-20" onclick={() => (menuOpen = false)}></div>
-		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-		<div
-			role="menu"
-			tabindex="-1"
-			onkeydown={onKeydown}
-			class="absolute top-full right-3 z-30 -mt-2 min-w-52 overflow-hidden rounded-xl bg-white shadow-xl ring-1 ring-line"
-		>
-			<button
-				type="button"
-				role="menuitem"
-				class="block w-full border-b border-line px-4 py-3 text-left"
-				onclick={() => choose(() => onreceived(!row.received))}
-			>
+		<Menu onclose={() => (menuOpen = false)} class="top-full right-3 -mt-2 min-w-52">
+			<MenuItem onclick={() => choose(() => onreceived(!row.received))}>
 				{row.received ? 'Not received' : 'Mark received'}
-			</button>
-			<button
-				type="button"
-				role="menuitem"
-				class="block w-full border-b border-line px-4 py-3 text-left text-red-700"
-				onclick={() => choose(onremove)}
-			>
-				Remove
-			</button>
-			<button
-				type="button"
-				role="menuitem"
-				class="block w-full px-4 py-3 text-left text-soft"
-				onclick={() => (menuOpen = false)}
-			>
-				Cancel
-			</button>
-		</div>
+			</MenuItem>
+			<MenuItem tone="warn" onclick={() => choose(onremove)}>Remove</MenuItem>
+			<MenuItem tone="soft" onclick={() => (menuOpen = false)}>Cancel</MenuItem>
+		</Menu>
 	{/if}
 </li>

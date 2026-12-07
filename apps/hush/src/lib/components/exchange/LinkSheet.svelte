@@ -1,5 +1,8 @@
 <script>
-	import IconX from '@tabler/icons-svelte/icons/x';
+	import { onMount } from 'svelte';
+	import Button from '$lib/components/ui/Button.svelte';
+	import Note from '$lib/components/ui/Note.svelte';
+	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { shareText } from '$lib/exchange/exchange.js';
 
 	/**
@@ -17,8 +20,6 @@
 	 */
 	let { slot, exchange, getLink, onclose } = $props();
 
-	/** @type {HTMLDialogElement | undefined} */
-	let dialog = $state();
 	/** @type {string | null} */
 	let url = $state(null);
 	/** @type {string | null} */
@@ -50,11 +51,9 @@
 		}
 	}
 
-	/** @param {HTMLDialogElement} node */
-	const openModal = (node) => {
-		node.showModal();
+	onMount(() => {
 		load(false);
-	};
+	});
 
 	async function share() {
 		if (!url) return;
@@ -79,114 +78,72 @@
 			status = 'Couldn’t copy. Press and hold the link to copy it.';
 		}
 	}
-
-	/** @param {MouseEvent} event */
-	function onBackdrop(event) {
-		if (event.target === dialog) dialog?.close();
-	}
 </script>
 
-<dialog
-	bind:this={dialog}
-	{@attach openModal}
-	{onclose}
-	onclick={onBackdrop}
-	aria-labelledby="link-sheet-title"
-	class="mx-auto mt-auto mb-0 w-full max-w-md rounded-t-2xl bg-paper p-0 text-ink backdrop:bg-black/40"
->
-	<div
-		class="flex flex-col gap-3 px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
-	>
-		<div class="mx-auto h-1 w-10 rounded-full bg-line" aria-hidden="true"></div>
-		<header class="flex items-center justify-between">
-			<h2 id="link-sheet-title" class="text-lg font-bold">
-				Link for {slot}
-			</h2>
-			<button
-				type="button"
-				class="-m-2 p-2 text-soft"
-				aria-label="Close"
-				onclick={() => dialog?.close()}
-			>
-				<IconX size={22} aria-hidden="true" />
-			</button>
-		</header>
+<Sheet title="Link for {slot}" {onclose}>
+	<p class="text-[15px] font-medium text-soft">
+		Send it to {slot} only. Whoever opens it joins as {slot}.
+	</p>
 
-		<p class="text-sm text-soft">
-			Send it to {slot} only. Whoever opens it joins as {slot}.
+	{#if error}
+		<p class="text-sm font-semibold text-warn" role="alert">{error}</p>
+	{:else if !url}
+		<p class="text-sm font-medium text-soft" role="status">Making the link…</p>
+	{:else}
+		<p
+			class="rounded-2xl border-2 border-dashed border-ink bg-paper px-3.5 py-2.5 text-sm font-semibold break-all select-all"
+		>
+			{url}
 		</p>
+	{/if}
 
-		{#if error}
-			<p class="text-sm text-warn" role="alert">{error}</p>
-		{:else if !url}
-			<p class="text-sm text-soft" role="status">Making the link…</p>
-		{:else}
-			<p
-				class="rounded-lg border border-line bg-white px-3 py-2.5 text-sm break-all select-all"
-			>
-				{url}
-			</p>
-		{/if}
+	{#if status}
+		<p class="text-sm font-medium text-soft" role="status">{status}</p>
+	{/if}
 
-		{#if status}
-			<p class="text-sm text-soft" role="status">{status}</p>
-		{/if}
-
-		{#if url}
-			<div class="flex flex-col gap-2">
-				{#if canShare}
-					<button
-						type="button"
-						class="rounded-full bg-accent py-3 font-semibold text-white"
-						onclick={share}
-					>
-						Send to {slot}…
-					</button>
-				{/if}
+	{#if url}
+		<div class="flex flex-col gap-2.5">
+			{#if canShare}
+				<Button wide onclick={share}>Send to {slot}…</Button>
+			{/if}
+			<Button variant={canShare ? 'outline' : 'primary'} wide onclick={copy}>
+				{copied ? 'Copy again' : 'Copy link'}
+			</Button>
+			{#if confirmNew}
+				<Note tone="warn">
+					<p>The old link will stop working. Make a new one?</p>
+					<div class="mt-2 flex gap-2">
+						<Button
+							variant="outline"
+							size="sm"
+							class="flex-1 py-2"
+							onclick={() => (confirmNew = false)}
+						>
+							Keep the old one
+						</Button>
+						<Button
+							variant="danger"
+							size="sm"
+							class="flex-1 py-2"
+							disabled={busy}
+							onclick={async () => {
+								confirmNew = false;
+								await load(true);
+							}}
+						>
+							Make a new link
+						</Button>
+					</div>
+				</Note>
+			{:else}
 				<button
 					type="button"
-					class={[
-						'rounded-full py-3 font-semibold',
-						canShare ? 'border border-line bg-white' : 'bg-accent text-white'
-					]}
-					onclick={copy}
+					class="py-2 text-sm font-bold text-soft underline underline-offset-2"
+					onclick={() => (confirmNew = true)}
 				>
-					{copied ? 'Copy again' : 'Copy link'}
+					Make a new link instead
 				</button>
-				{#if confirmNew}
-					<div class="rounded-xl bg-warn-wash p-3 text-sm text-warn">
-						<p>The old link will stop working. Make a new one?</p>
-						<div class="mt-2 flex gap-2">
-							<button
-								type="button"
-								class="flex-1 rounded-full border border-line bg-white py-2 text-ink"
-								onclick={() => (confirmNew = false)}
-							>
-								Keep the old one
-							</button>
-							<button
-								type="button"
-								disabled={busy}
-								class="flex-1 rounded-full bg-warn py-2 font-semibold text-white disabled:opacity-60"
-								onclick={async () => {
-									confirmNew = false;
-									await load(true);
-								}}
-							>
-								Make a new link
-							</button>
-						</div>
-					</div>
-				{:else}
-					<button
-						type="button"
-						class="py-2 text-sm text-soft"
-						onclick={() => (confirmNew = true)}
-					>
-						Make a new link instead
-					</button>
-				{/if}
-			</div>
-		{/if}
-	</div>
-</dialog>
+			{/if}
+		</div>
+	{/if}
+</Sheet>

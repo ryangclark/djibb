@@ -1,4 +1,6 @@
 <script>
+	import ListRowText from '$lib/components/ui/ListRowText.svelte';
+
 	/**
 	 * One item on someone else's list, read-only (the giver's view, GH #94):
 	 * name, then price · how many. Tapping it shows the notes and links.
@@ -37,20 +39,23 @@
 	const safeHref = (url) => (/^https?:\/\//i.test(url) ? url : null);
 </script>
 
-<li class="border-b border-line bg-white">
+<li>
 	<button
 		type="button"
-		class="w-full px-4 py-3 text-left"
+		class="w-full py-2.5 pr-3 pl-4 text-left"
 		aria-expanded={hasMore ? open : undefined}
 		onclick={() => (open = !open)}
 	>
-		<span class={['block', row.received && 'text-soft']}>{row.name}</span>
-		{#if meta.length}
-			<span class="block truncate text-sm text-soft">{meta.join(' · ')}</span>
-		{/if}
+		<!-- Clamped at two lines; open, the whole name shows. -->
+		<ListRowText
+			name={row.name}
+			meta={meta.join(' · ')}
+			struck={row.received}
+			full={open}
+		/>
 	</button>
 	{#if open && hasMore}
-		<div class="flex flex-col gap-2 px-4 pb-3 text-sm">
+		<div class="flex flex-col gap-2 px-4 pb-3 text-[15px] font-medium">
 			{#if row.fields.notes}
 				<p class="whitespace-pre-line">{row.fields.notes}</p>
 			{/if}
@@ -61,7 +66,8 @@
 						{href}
 						target="_blank"
 						rel="noopener noreferrer"
-						class="truncate text-accent underline">{linkLabel(url)}</a
+						class="truncate font-bold underline decoration-2 underline-offset-3"
+						>{linkLabel(url)}</a
 					>
 				{:else}
 					<span class="truncate text-soft">{url}</span>
