@@ -106,8 +106,12 @@ Not djibb's "claim" (accepting an invitation, or claiming an entity).
 _Avoid_: reservation, purchase, bought (fine in UI copy)
 
 **Claimed / given / retracted**:
-The states of a claim, which follow from the Exchange, never set by the giver. A claim is claimed until the occasion has passed, then given. One taken back is retracted.
+The states of a claim, which follow from the Exchange, never set by the giver. A claim is claimed until the occasion date is over (in the Exchange's time zone), then given. One taken back is retracted, and hidden from everyone.
 _Avoid_: purchased, delivered, done
+
+**Unclaim**:
+A giver taking back their own claim, which makes it retracted. Claiming the same item again brings that claim back rather than adding another.
+_Avoid_: cancel, delete (a claim is never deleted)
 
 **Named / anonymous claim**:
 A named claim shows its giver to other givers; an anonymous one shows no one until its giver signs it.

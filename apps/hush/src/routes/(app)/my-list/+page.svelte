@@ -7,7 +7,7 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import ItemRow from '$lib/components/mylist/ItemRow.svelte';
 	import ItemSheet from '$lib/components/mylist/ItemSheet.svelte';
-	import UndoToast from '$lib/components/mylist/UndoToast.svelte';
+	import UndoToast from '$lib/components/ui/UndoToast.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import FoldButton from '$lib/components/ui/FoldButton.svelte';
 	import ListCard from '$lib/components/ui/ListCard.svelte';

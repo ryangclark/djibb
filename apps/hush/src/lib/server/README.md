@@ -109,7 +109,9 @@ enforcing place is named; the rest is on the reviewer.
       assignments to a giftee's inbox in a reveal, and "which claims are
       mine" to the author's own token, each after checking authorship in
       the audit log. As built (S7): `visible.mine` lists only the caller's
-      own rows (`minesOf`), only for Claims ids handed to them;
+      own rows (`minesOf`), only for Claims ids handed to them, and
+      `visible.myCounts` (S8) only the count the caller last wrote to each
+      of those rows (`myCountsOf`), never anyone else's write;
       `visible.signed` names only rows the service signs (`signerOf`: its
       own `Signed:`, or a `Sign: now` row's author), never an anonymous
       one; `/api/claims/sign` answers `not-found` alike for "not yours",

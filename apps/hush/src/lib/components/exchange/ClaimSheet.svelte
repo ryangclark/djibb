@@ -31,8 +31,13 @@
 	// svelte-ignore state_referenced_locally
 	const start = item;
 	const want = start.want;
-	const covered = start.claimed + start.given;
+	// Only claimed rows cover a want-count (GH #112): a given one is past.
+	const covered = start.claimed;
 	const remaining = want === null ? 99 : Math.max(1, want - covered);
+	/** How many you're getting already: claiming again adds to it (GH #208). */
+	const yours = start.mine
+		.filter((m) => m.status === 'claimed')
+		.reduce((n, m) => n + m.count, 0);
 	let count = $state(1);
 	let note = $state('');
 	/** @type {string | null} */
@@ -82,7 +87,12 @@
 		{/if}
 	</div>
 
-	{#if item.taken}
+	{#if yours > 0}
+		<Note role="status">
+			You’re already getting {yours > 1 ? yours : 'this'}. Claiming again
+			adds to yours.
+		</Note>
+	{:else if item.taken}
 		<Note tone="warn" role="status">
 			Already taken. Claim anyway if you’ve already got one.
 		</Note>
@@ -153,6 +163,6 @@
 	{/if}
 
 	<Button type="submit" size="lg" wide class="mt-1" disabled={saving}>
-		{item.taken ? 'Claim anyway' : 'Claim'}
+		{yours > 0 ? 'Claim another' : item.taken ? 'Claim anyway' : 'Claim'}
 	</Button>
 </Sheet>

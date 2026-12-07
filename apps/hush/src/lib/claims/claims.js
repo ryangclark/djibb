@@ -217,6 +217,51 @@ export function mineOf(answer, storage, accountId, session) {
 }
 
 /**
+ * The count the viewer last wrote to each of their own rows (S8), for
+ * `giverView`: this screen's own writes first (newer than any answer),
+ * then the service's (`visible.myCounts[claimsId]`, from the audit log),
+ * else `null`: not known, so the row reads as it is (the service down, or
+ * a row it hasn't seen yet).
+ *
+ * @param {ReadonlySet<string>} mine From `mineOf`.
+ * @param {Readonly<Record<string, number>> | undefined} answered
+ * @param {ReadonlyMap<string, number>} writes This screen's own writes:
+ *   row id → the count it set.
+ * @returns {Map<string, number | null>}
+ */
+export function writtenCounts(mine, answered, writes) {
+	return new Map(
+		[...mine].map((id) => [id, writes.get(id) ?? answered?.[id] ?? null])
+	);
+}
+
+/**
+ * This screen's writes still worth trusting over a fresh answer from the
+ * service: those the row still reads (applied here, maybe not yet in the
+ * audit log the answer came from). One the row no longer reads was
+ * refused by djibb and rolled back, or overwritten since; the answer
+ * speaks for it now.
+ *
+ * @param {ReadonlyMap<string, number>} writes
+ * @param {readonly ClaimRow[]} rows
+ * @returns {Map<string, number>}
+ */
+export function pendingWrites(writes, rows) {
+	const reads = new Map(rows.map((r) => [r.id, r.count]));
+	return new Map([...writes].filter(([id, count]) => reads.get(id) === count));
+}
+
+/**
+ * The Quantity a claim row's count is written as (the same shape
+ * `newClaimItem` creates it with).
+ *
+ * @param {number} count
+ */
+export function claimQuantity(count) {
+	return { target_value: 1, value: Math.max(0, Math.floor(count)), unit: '' };
+}
+
+/**
  * The claim ids this device has written for the account. A cache, never
  * the truth: the service's "which claims are mine" (S7, `mineOf`) is, and
  * this is read only when that answer isn't there. Only ids are kept,
@@ -246,4 +291,40 @@ export function rememberClaim(storage, accountId, claimId) {
 	const ids = myClaimIds(storage, accountId);
 	ids.add(claimId);
 	storage.setItem(mineKey(accountId), JSON.stringify([...ids]));
+}
+
+/** @param {string} accountId */
+const keptKey = (accountId) => `hush:kept:${accountId}`;
+
+/**
+ * The claims on removed items the viewer said they're "Still giving"
+ * (GH #118, S8), on this device. Only a display choice: it quiets the
+ * "Removed from the list" warning and changes nothing in Claims(W) (a
+ * giver can't edit a claim's text, and the claim already stands). Ids
+ * only.
+ *
+ * @param {Pick<Storage, 'getItem'>} storage
+ * @param {string} accountId
+ * @returns {Set<string>}
+ */
+export function keptClaimIds(storage, accountId) {
+	try {
+		const ids = JSON.parse(storage.getItem(keptKey(accountId)) ?? '[]');
+		return new Set(
+			Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []
+		);
+	} catch {
+		return new Set();
+	}
+}
+
+/**
+ * @param {Pick<Storage, 'getItem' | 'setItem'>} storage
+ * @param {string} accountId
+ * @param {string} claimId
+ */
+export function keepClaim(storage, accountId, claimId) {
+	const ids = keptClaimIds(storage, accountId);
+	ids.add(claimId);
+	storage.setItem(keptKey(accountId), JSON.stringify([...ids]));
 }

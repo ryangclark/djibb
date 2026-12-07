@@ -1915,6 +1915,29 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			expect(JSON.stringify(ryan)).not.toContain(ROW_B);
 		});
 
+		it('S8: “mine” carries each of my rows at the count I last wrote, so my own retraction reads as mine and a zeroing doesn’t', async () => {
+			const { world, ctx } = await tampered();
+			const claimsId = await ids(ring).claims(W.ryan);
+			// B wrote 2. C zeroes it: B's count is still 2.
+			await setCount(world, JOE, ROW_B, 0);
+			// C retracts their own row: C's count is 0, and it stays 0.
+			await setCount(world, JOE, ROW_C, 0);
+			const joe = await reconcileExchange(ctx, EX, JOE);
+			expect(joe.visible.myCounts[claimsId]).toEqual({ [ROW_C]: 0 });
+			expect((await row(world, ROW_C)).count).toBe(0);
+			const may = await reconcileExchange(ctx, EX, MAY);
+			expect(may.visible.myCounts[claimsId]).toEqual({ [ROW_B]: 2 });
+			// B retracts: theirs, never restored.
+			await setCount(world, MAY, ROW_B, 0);
+			const after = await reconcileExchange(ctx, EX, MAY);
+			expect(after.visible.myCounts[claimsId]).toEqual({ [ROW_B]: 0 });
+			expect((await row(world, ROW_B)).count).toBe(0);
+			// The giftee is handed nothing.
+			const ryan = await reconcileExchange(ctx, EX, ORG);
+			expect(ryan.visible.myCounts).not.toHaveProperty(claimsId);
+			expect(JSON.stringify(ryan)).not.toContain(ROW_B);
+		});
+
 		it('names only claims the service signed, in this Exchange, by the signer’s slot here', async () => {
 			const { world, ctx } = await tampered();
 			// An anonymous claim by B, and one B made "in another Exchange".

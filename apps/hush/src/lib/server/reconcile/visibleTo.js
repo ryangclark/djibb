@@ -19,7 +19,10 @@
  *   hands out no id.
  * - **Mine** (GH #114, S7): for each Claims id handed out, the rows the
  *   caller wrote, from its audit log (`minesOf`). Only the caller's own,
- *   and only when this run read the log.
+ *   and only when this run read the log. Beside it (S8, GH #136),
+ *   `myCounts`: each of those rows at the count the caller last wrote
+ *   (`myCountsOf`), so their client tells their own Unclaim (a 0 they
+ *   wrote: retracted) from someone else zeroing it (restored).
  * - **Signed** (S7): for each Claims id handed out, the rows the service
  *   vouches as signed (`signerOf`: its own `Signed:`, or a `Sign: now`
  *   row's author), made in this Exchange (`Exchange:`) by an account with
@@ -34,7 +37,7 @@
 
 import { claimsAudiences } from './plan.js';
 import { liveRows, sharedListOf } from './view.js';
-import { claimLedger, minesOf, signerOf } from './integrity.js';
+import { claimLedger, minesOf, myCountsOf, signerOf } from './integrity.js';
 import { parseClaimRecord } from '$lib/records/claimRecord.js';
 
 /**
@@ -48,6 +51,9 @@ import { parseClaimRecord } from '$lib/records/claimRecord.js';
  * @property {Record<string, VisibleClaims>} claims Keyed by the shared list.
  * @property {Record<string, string[]>} mine Claims id → the row ids the
  *   caller wrote there. Absent for a Claims whose log this run didn't read.
+ * @property {Record<string, Record<string, number>>} myCounts Claims id →
+ *   each row the caller wrote → the count they last wrote to it (0: they
+ *   retracted it). Present exactly where `mine` is.
  * @property {Record<string, string[]>} known Claims id → every row id the
  *   log has a create for, sorted: what `mine` could have said anything
  *   about. A row the client wrote that isn't here hasn't reached djibb yet,
@@ -94,7 +100,7 @@ export function visibleTo(snapshot, caller, results = []) {
 	const { claims, inboxes, serviceAccountId } = snapshot;
 	const live = liveRows(snapshot);
 	if (!live.some((r) => r.accountId === caller)) {
-		return { claims: {}, mine: {}, known: {}, signed: {}, inbox: null };
+		return { claims: {}, mine: {}, myCounts: {}, known: {}, signed: {}, inbox: null };
 	}
 
 	/** @param {import('./snapshot.js').DerivedEntity | undefined} d */
@@ -114,6 +120,8 @@ export function visibleTo(snapshot, caller, results = []) {
 	const out = {};
 	/** @type {Visible['mine']} */
 	const mine = {};
+	/** @type {Visible['myCounts']} */
+	const myCounts = {};
 	/** @type {Visible['known']} */
 	const known = {};
 	/** @type {Visible['signed']} */
@@ -129,6 +137,7 @@ export function visibleTo(snapshot, caller, results = []) {
 		if (!c?.audited || !c.entity || id in mine) continue;
 		const ledger = claimLedger(c.audit, serviceAccountId);
 		mine[id] = minesOf(ledger, caller);
+		myCounts[id] = myCountsOf(ledger, caller);
 		known[id] = [...ledger.keys()].sort();
 		/** @type {Record<string, string>} */
 		const names = {};
@@ -143,5 +152,12 @@ export function visibleTo(snapshot, caller, results = []) {
 		signed[id] = names;
 	}
 
-	return { claims: out, mine, known, signed, inbox: owned(inboxes[caller]) };
+	return {
+		claims: out,
+		mine,
+		myCounts,
+		known,
+		signed,
+		inbox: owned(inboxes[caller])
+	};
 }
