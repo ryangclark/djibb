@@ -363,6 +363,20 @@ describe('seed-service arguments', () => {
         });
     });
 
+    it('takes --persist-to as a value flag (isolated local state)', () => {
+        const parsed = parseSeedServiceArgs([
+            '--account', 'a/hush', '--execute', '--local',
+            '--persist-to', '/tmp/e2e-state',
+        ]);
+        expect(parsed).toEqual({
+            values: new Map([
+                ['--account', 'a/hush'],
+                ['--persist-to', '/tmp/e2e-state'],
+            ]),
+            switches: new Set(['--execute', '--local']),
+        });
+    });
+
     it('rejects a value flag whose value is missing', () => {
         expect(parseSeedServiceArgs(['--account', 'a/hush', '--name'])).toEqual({
             error: expect.stringMatching(/--name needs a value/),

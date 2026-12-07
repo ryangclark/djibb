@@ -28,3 +28,7 @@ Default vocabulary — `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 ### Domain docs
 
 Multi-context: shared glossary in `CONTEXT.md`, routed by `CONTEXT-MAP.md`, with per-context `CONTEXT.md` files created lazily. Skills that say `GLOSSARY.md` / `GLOSSARY-MAP.md` mean these `CONTEXT` files; never create a `GLOSSARY` file here. See `docs/agents/domain.md`.
+
+### Local end-to-end checks
+
+`npm run e2e` starts an isolated local djibb + djibb.com + Hush, runs the Playwright suites and tears down. See `docs/agents/local-e2e.md`.

@@ -1,5 +1,10 @@
 # /e2e — browser-driven end-to-end tests
 
+> For a one-command, self-starting, isolated stack with Playwright suites
+> (djibb + djibb.com + Hush), see `npm run e2e` and
+> [`docs/agents/local-e2e.md`](../docs/agents/local-e2e.md). The scripts here
+> expect you to start the dev servers yourself.
+
 End-to-end scripts that exercise the running app through a real browser via
 [`agent-browser`](https://github.com/anthropics/agent-browser). These tests
 complement the unit/service tests in `workers/test/` by covering the wiring

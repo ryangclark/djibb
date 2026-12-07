@@ -19,6 +19,7 @@
  *   node bin/seed-service.ts --account a/hush --execute --local     # local D1
  *   node bin/seed-service.ts --account a/hush --execute --remote    # prod D1 (mint or rotate)
  *   node bin/seed-service.ts --account a/hush --revoke --execute --remote
+ *   node bin/seed-service.ts --account a/hush --execute --local --persist-to <dir>  # isolated local state (e2e)
  *
  * Options: `--name <display name>` (default: the id's name part, used only
  * when the account is first created; warns if given for an existing one),
@@ -79,6 +80,12 @@ async function main(): Promise<number> {
         return 1;
     }
 
+    const persistTo = values.get('--persist-to');
+    if (persistTo !== undefined && !(target.execute && target.scope === '--local')) {
+        console.error(c.red('--persist-to needs --execute --local'));
+        return 1;
+    }
+
     const revokeOnly = switches.has('--revoke');
     const shortName = accountId.slice(2);
     const displayName = values.get('--name') ?? shortName;
@@ -101,7 +108,8 @@ async function main(): Promise<number> {
                 time_deleted: number | null;
             }>(
                 target.scope,
-                `SELECT email, provider_client_id, time_deleted FROM accounts WHERE id = ${sqlString(accountId)}`
+                `SELECT email, provider_client_id, time_deleted FROM accounts WHERE id = ${sqlString(accountId)}`,
+                persistTo
             );
             state = classifyExistingAccount(accountId, row ?? null);
         } catch (err) {
@@ -161,7 +169,7 @@ async function main(): Promise<number> {
 
     if (target.execute) {
         try {
-            executeD1File(target.scope, statements, 'seed-service');
+            executeD1File(target.scope, statements, 'seed-service', persistTo);
         } catch (err) {
             console.error(c.red(`\nwrangler execute failed: ${(err as Error).message}`));
             return 1;
