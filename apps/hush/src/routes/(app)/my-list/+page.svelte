@@ -8,6 +8,9 @@
 	import ItemRow from '$lib/components/mylist/ItemRow.svelte';
 	import ItemSheet from '$lib/components/mylist/ItemSheet.svelte';
 	import UndoToast from '$lib/components/mylist/UndoToast.svelte';
+	import Button from '$lib/components/ui/Button.svelte';
+	import FoldButton from '$lib/components/ui/FoldButton.svelte';
+	import ListCard from '$lib/components/ui/ListCard.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { tokenStore, localStore } from '$lib/auth/browser.js';
 	import { findMyWishlist } from '$lib/wishlist/browser.js';
@@ -205,7 +208,7 @@
 	}
 </script>
 
-<TabHeader title="My List" />
+<TabHeader title="My List" colour="var(--color-coral)" />
 
 {#snippet itemRow(/** @type {Row} */ row)}
 	<ItemRow
@@ -219,7 +222,7 @@
 {#if failed}
 	<EmptyState title="Can’t open your list">
 		Check your connection, then
-		<button type="button" class="text-accent underline" onclick={load}
+		<button type="button" class="font-bold text-ink underline" onclick={load}
 			>try again</button
 		>.
 	</EmptyState>
@@ -232,27 +235,27 @@
 		Add the things you’d like. You keep one list all year round.
 	</EmptyState>
 {:else}
-	<ul aria-label="My List">
-		{#each wanted as row (row.id)}
-			{@render itemRow(row)}
-		{/each}
-	</ul>
+	<div class="mt-3.5">
+		{#if wanted.length}
+			<ListCard label="My List">
+				{#each wanted as row (row.id)}
+					{@render itemRow(row)}
+				{/each}
+			</ListCard>
+		{/if}
+	</div>
 	{#if received.length}
-		<button
-			type="button"
-			class="w-full px-4 pt-5 pb-2 text-left text-xs tracking-wider text-soft uppercase"
-			aria-expanded={showReceived}
-			onclick={() => (showReceived = !showReceived)}
-		>
-			Received · {received.length}
-			<span aria-hidden="true">{showReceived ? '▴' : '▾'}</span>
-		</button>
+		<FoldButton
+			label="Received · {received.length}"
+			open={showReceived}
+			ontoggle={() => (showReceived = !showReceived)}
+		/>
 		{#if showReceived}
-			<ul aria-label="Received">
+			<ListCard label="Received">
 				{#each received as row (row.id)}
 					{@render itemRow(row)}
 				{/each}
-			</ul>
+			</ListCard>
 		{/if}
 	{/if}
 	<!-- Room to scroll the last row clear of the Add button. -->
@@ -261,11 +264,11 @@
 
 <!-- The thumb zone: above the tab bar, Undo over Add. -->
 <div
-	class="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mx-auto flex max-w-md flex-col items-end gap-3 px-4"
+	class="pointer-events-none fixed inset-x-0 above-tabbar z-10 mx-auto flex max-w-md flex-col items-center gap-3 px-3.5"
 >
 	{#if toast}
 		{#key toast.key}
-			<div class="w-full">
+			<div class="max-w-full">
 				<UndoToast
 					message={toast.message}
 					onundo={() => {
@@ -278,14 +281,14 @@
 		{/key}
 	{/if}
 	{#if loaded}
-		<button
-			type="button"
-			class="pointer-events-auto flex items-center gap-1.5 rounded-full bg-accent py-3 pr-5 pl-4 font-semibold text-white shadow-lg"
+		<Button
+			wide
+			class="pointer-events-auto"
 			onclick={() => (sheet = { mode: 'add' })}
 		>
 			<IconPlus size={20} stroke={2.5} aria-hidden="true" />
 			Add an item
-		</button>
+		</Button>
 	{/if}
 </div>
 

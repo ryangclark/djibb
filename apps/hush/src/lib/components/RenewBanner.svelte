@@ -21,8 +21,11 @@
 </script>
 
 {#if show}
-	<a {href} class="block bg-accent-wash px-4 py-2.5 text-sm text-accent">
-		<span class="font-semibold">Tap to stay signed in.</span>
+	<a
+		{href}
+		class="mx-3 mt-3 block rounded-2xl border-[1.5px] border-ink/15 bg-sun-wash px-4 py-2.5 text-sm font-medium text-ink"
+	>
+		<span class="font-extrabold underline underline-offset-2">Tap to stay signed in.</span>
 		Your sign-in ends in {daysLeft}
 		{daysLeft === 1 ? 'day' : 'days'}.
 	</a>

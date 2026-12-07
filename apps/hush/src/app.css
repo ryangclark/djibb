@@ -1,16 +1,95 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/bricolage-grotesque';
 
-/* Hush palette, from the participant-screens prototype (GH #122). */
-@theme {
-	--color-ink: #1d1b26;
-	--color-soft: #6b6878;
-	--color-line: #e6e3ee;
-	--color-paper: #faf8fc;
-	--color-accent: #5b3fd1;
-	--color-accent-wash: #efeaff;
-	--color-warn: #b4541a;
-	--color-warn-wash: #fdeee3;
-	--font-sans: -apple-system, system-ui, sans-serif;
+/*
+ * Hush's look: variant E from the look-and-feel prototype (GH #200).
+ * Playful at the edges (colour-block headers, a colour per person, the date
+ * sticker, the yellow toast, the pill tab bar), quiet in the middle (one
+ * white list card, hairline dividers, outlined buttons).
+ *
+ * Text contrast (WCAG AA, 4.5:1): ink and soft only ever sit on white,
+ * paper or a pale wash; on a colour block, text is always ink. The lowest
+ * pairs are warn on warn-wash (5.5:1) and warn on paper (6.1:1).
+ *
+ * `static`: every token is emitted, because person colours are set from
+ * script (style="--block: var(--color-teal)") where Tailwind can't see them.
+ */
+@theme static {
+	/* Ink and paper. */
+	--color-ink: #1a1423; /* 18:1 on white, 16.8:1 on paper */
+	--color-soft: #574f66; /* 7.7:1 on white, 7.2:1 on paper */
+	--color-paper: #fff6e5; /* the page */
+	--color-card: #ffffff; /* list cards, sheets, fields */
+	--color-line: #e3d6bf; /* the list card's own edge, quiet fields */
+	--color-hair: #efe5d3; /* dividers between rows */
+	--color-on-ink: #ece6f7; /* quiet text on ink, 14.8:1 */
+
+	/* The yellow: the toast, the date sticker, the current tab, ink buttons' text. */
+	--color-sun: #ffd23f;
+	--color-sun-wash: #fff1b8; /* calm notes and banners */
+
+	/*
+	 * Block colours, for headers and people (with sun). Ink text on every
+	 * one, 8.7:1 or more. The person palette is these in
+	 * $lib/exchange/personColour.js's order.
+	 */
+	--color-lilac: #c3a6ff;
+	--color-teal: #4fd1c5;
+	--color-coral: #ff9a7a;
+	--color-sky: #9ad0ff;
+	--color-mint: #a8e6b8;
+	--color-pink: #ffb3d1;
+
+	/* Warn and danger: never one of the block colours. */
+	--color-warn: #b3261e; /* 6.5:1 with white either way, 6.1:1 on paper */
+	--color-warn-wash: #fde7e4; /* warn text on it: 5.5:1 */
+
+	--font-sans: 'Bricolage Grotesque Variable', system-ui, -apple-system, sans-serif;
+
+	--radius-block: 26px; /* colour-block headers */
+	--radius-sheet: 30px; /* the bottom sheet */
+	--radius-card: 20px; /* list card, person card, menus */
+
+	/* Hard offset shadows: the "sticker" edge. */
+	--shadow-pop-sm: 2px 2px 0 var(--color-ink);
+	--shadow-pop: 3px 3px 0 var(--color-ink);
+	--shadow-pop-lg: 4px 4px 0 var(--color-ink);
+	--shadow-pop-xl: 5px 5px 0 var(--color-ink);
+}
+
+/* Outline widths: chunky at the edges, thin in the middle. */
+:root {
+	--outline-chunky: 2.5px; /* headers, sheets, primary buttons, the toast */
+	--outline-bold: 2px; /* person cards, round icon buttons, fields */
+	--outline-thin: 1.5px; /* the list card, outlined Claim-sized buttons */
+	/* What the floating tab bar takes at the bottom of the screen. */
+	--tabbar-space: 5rem;
+}
+
+@utility edge-chunky {
+	border: var(--outline-chunky) solid var(--color-ink);
+}
+@utility edge-bold {
+	border: var(--outline-bold) solid var(--color-ink);
+}
+@utility edge-thin {
+	border: var(--outline-thin) solid var(--color-ink);
+}
+
+/* Fixed to the thumb zone, just above the floating tab bar. */
+@utility above-tabbar {
+	bottom: calc(var(--tabbar-space) + env(safe-area-inset-bottom));
+}
+
+/* A text field: white, ink outline. */
+@utility field {
+	border: var(--outline-bold) solid var(--color-ink);
+	border-radius: 14px;
+	background: var(--color-card);
+	color: var(--color-ink);
+	padding: 0.625rem 0.75rem;
+	font-size: 1rem;
+	font-weight: 500;
 }
 
 html,
@@ -18,5 +97,11 @@ body {
 	background: var(--color-paper);
 	color: var(--color-ink);
 	font-family: var(--font-sans);
+	line-height: 1.3;
 	-webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+	outline: 3px solid var(--color-ink);
+	outline-offset: 2px;
 }

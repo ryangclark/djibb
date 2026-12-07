@@ -1,6 +1,7 @@
 <script>
 	import { TEXT_LIMITS } from '@djibb/protocol/list';
-	import IconX from '@tabler/icons-svelte/icons/x';
+	import Button from '$lib/components/ui/Button.svelte';
+	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import {
 		defaultSigning,
 		formatExchangeSettings,
@@ -22,8 +23,8 @@
 	 */
 	let { initial, title, submitLabel, onsave, onclose } = $props();
 
-	/** @type {HTMLDialogElement | undefined} */
-	let dialog = $state();
+	/** @type {Sheet | undefined} */
+	let sheet = $state();
 
 	// A fresh form per open: the parent remounts the sheet each time.
 	// svelte-ignore state_referenced_locally
@@ -79,9 +80,6 @@
 		formatExchangeSettings(settings).length > TEXT_LIMITS.list.description
 	);
 
-	/** Open as a modal as soon as it's in the page. @param {HTMLDialogElement} node */
-	const openModal = (node) => node.showModal();
-
 	/** @param {SubmitEvent} event */
 	async function save(event) {
 		event.preventDefault();
@@ -100,160 +98,117 @@
 		saving = true;
 		error = await onsave({ name: name.trim(), settings });
 		saving = false;
-		if (!error) dialog?.close();
+		if (!error) sheet?.close();
 	}
 
-	function dismiss() {
-		if (!saving) dialog?.close();
-	}
-
-	/** @param {Event} event */
-	function onCancel(event) {
-		if (saving) event.preventDefault();
-	}
-
-	/** @param {MouseEvent} event */
-	function onBackdrop(event) {
-		if (event.target === dialog) dismiss();
-	}
-
-	const field =
-		'rounded-lg border border-line bg-white px-3 py-2.5 text-base text-ink';
+	const label = 'flex flex-col gap-1 text-[13px] font-bold';
+	const radio = 'flex items-center gap-2 text-[15px] font-semibold';
 </script>
 
-<dialog
-	bind:this={dialog}
-	{@attach openModal}
-	{onclose}
-	oncancel={onCancel}
-	onclick={onBackdrop}
-	aria-labelledby="exchange-sheet-title"
-	class="mx-auto mt-auto mb-0 max-h-[90svh] w-full max-w-md rounded-t-2xl bg-paper p-0 text-ink backdrop:bg-black/40"
->
-	<form
-		onsubmit={save}
-		class="flex flex-col gap-3 px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
-	>
-		<div class="mx-auto h-1 w-10 rounded-full bg-line" aria-hidden="true"></div>
-		<header class="flex items-center justify-between">
-			<h2 id="exchange-sheet-title" class="text-lg font-bold">{title}</h2>
-			<button
-				type="button"
-				class="-m-2 p-2 text-soft"
-				aria-label="Close"
-				disabled={saving}
-				onclick={dismiss}
-			>
-				<IconX size={22} aria-hidden="true" />
-			</button>
-		</header>
+<Sheet bind:this={sheet} {title} {onclose} onsubmit={save} busy={saving}>
+	<label class={label}>
+		Name
+		<!-- svelte-ignore a11y_autofocus -->
+		<input
+			bind:value={name}
+			required
+			autofocus={!start.name}
+			maxlength={TEXT_LIMITS.list.name}
+			autocomplete="off"
+			placeholder="Clark Christmas"
+			class="field"
+		/>
+		<span class="font-medium text-soft"
+			>The year comes from the date, so you can reuse the name.</span
+		>
+	</label>
 
-		<label class="flex flex-col gap-1 text-xs text-soft">
-			Name
-			<!-- svelte-ignore a11y_autofocus -->
+	<div class="flex gap-3">
+		<label class="{label} min-w-0 flex-1">
+			Date
+			<input bind:value={date} type="date" required class="field min-w-0" />
+		</label>
+		<label class="{label} min-w-0 flex-1">
+			Your name
 			<input
-				bind:value={name}
-				required
-				autofocus={!start.name}
-				maxlength={TEXT_LIMITS.list.name}
-				autocomplete="off"
-				placeholder="Clark Christmas"
-				class={field}
+				bind:value={organizer}
+				maxlength={ORGANIZER_MAX}
+				autocomplete="given-name"
+				placeholder="Ryan"
+				class="field min-w-0"
 			/>
-			<span>The year comes from the date, so you can reuse the name.</span>
+		</label>
+	</div>
+
+	{#if !more}
+		<button
+			type="button"
+			class="self-start text-sm font-bold underline underline-offset-2"
+			onclick={() => (more = true)}
+		>
+			More options
+		</button>
+	{:else}
+		<label class={label}>
+			Time zone
+			<select bind:value={timeZone} class="field">
+				{#each zones as zone (zone)}
+					<option value={zone}>{zone.replaceAll('_', ' ')}</option>
+				{/each}
+			</select>
 		</label>
 
-		<div class="flex gap-3">
-			<label class="flex flex-1 flex-col gap-1 text-xs text-soft">
-				Date
-				<input bind:value={date} type="date" required class={field} />
-			</label>
-			<label class="flex flex-1 flex-col gap-1 text-xs text-soft">
-				Your name
+		<fieldset class="flex flex-col gap-2">
+			<legend class="mb-1 text-[13px] font-bold">How giving works</legend>
+			<label class={radio}>
 				<input
-					bind:value={organizer}
-					maxlength={ORGANIZER_MAX}
-					autocomplete="given-name"
-					placeholder="Ryan"
-					class={field}
+					type="radio"
+					name="mode"
+					checked={mode === 'open'}
+					onchange={() => chooseMode('open')}
+					class="size-5 accent-ink"
 				/>
+				Everyone gives to anyone
 			</label>
-		</div>
-
-		{#if !more}
-			<button
-				type="button"
-				class="self-start text-sm text-accent"
-				onclick={() => (more = true)}
-			>
-				More options
-			</button>
-		{:else}
-			<label class="flex flex-col gap-1 text-xs text-soft">
-				Time zone
-				<select bind:value={timeZone} class={field}>
-					{#each zones as zone (zone)}
-						<option value={zone}>{zone.replaceAll('_', ' ')}</option>
-					{/each}
-				</select>
+			<label class={radio}>
+				<input
+					type="radio"
+					name="mode"
+					checked={mode === 'assigned'}
+					onchange={() => chooseMode('assigned')}
+					class="size-5 accent-ink"
+				/>
+				Draw names (Secret Santa)
 			</label>
+		</fieldset>
 
-			<fieldset class="flex flex-col gap-2 text-sm">
-				<legend class="mb-1 text-xs text-soft">How giving works</legend>
-				<label class="flex items-center gap-2">
+		<fieldset class="flex flex-col gap-2">
+			<legend class="mb-1 text-[13px] font-bold">
+				When other givers see who’s getting what
+			</legend>
+			{#each [['now', 'Right away'], ['on the day', 'On the day'], ['never', 'Only if the giver says so']] as [value, text] (value)}
+				<label class={radio}>
 					<input
 						type="radio"
-						name="mode"
-						checked={mode === 'open'}
-						onchange={() => chooseMode('open')}
-						class="size-4 accent-accent"
+						name="signing"
+						checked={signing === value}
+						onchange={() => {
+							signing = /** @type {any} */ (value);
+							signingTouched = true;
+						}}
+						class="size-5 accent-ink"
 					/>
-					Everyone gives to anyone
+					{text}
 				</label>
-				<label class="flex items-center gap-2">
-					<input
-						type="radio"
-						name="mode"
-						checked={mode === 'assigned'}
-						onchange={() => chooseMode('assigned')}
-						class="size-4 accent-accent"
-					/>
-					Draw names (Secret Santa)
-				</label>
-			</fieldset>
+			{/each}
+		</fieldset>
+	{/if}
 
-			<fieldset class="flex flex-col gap-2 text-sm">
-				<legend class="mb-1 text-xs text-soft">
-					When other givers see who’s getting what
-				</legend>
-				{#each [['now', 'Right away'], ['on the day', 'On the day'], ['never', 'Only if the giver says so']] as [value, label] (value)}
-					<label class="flex items-center gap-2">
-						<input
-							type="radio"
-							name="signing"
-							checked={signing === value}
-							onchange={() => {
-								signing = /** @type {any} */ (value);
-								signingTouched = true;
-							}}
-							class="size-4 accent-accent"
-						/>
-						{label}
-					</label>
-				{/each}
-			</fieldset>
-		{/if}
+	{#if error}
+		<p class="text-sm font-semibold text-warn" role="alert">{error}</p>
+	{/if}
 
-		{#if error}
-			<p class="text-sm text-warn" role="alert">{error}</p>
-		{/if}
-
-		<button
-			type="submit"
-			disabled={saving}
-			class="mt-1 rounded-full bg-accent py-3 font-semibold text-white disabled:opacity-60"
-		>
-			{saving ? 'Saving…' : submitLabel}
-		</button>
-	</form>
-</dialog>
+	<Button type="submit" size="lg" wide class="mt-1" disabled={saving}>
+		{saving ? 'Saving…' : submitLabel}
+	</Button>
+</Sheet>

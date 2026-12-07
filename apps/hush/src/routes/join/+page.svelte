@@ -5,6 +5,9 @@
 	import { isExpired } from '$lib/auth/tokenStore.js';
 	import { hushService } from '$lib/service/browser.js';
 	import { HushServiceError } from '$lib/service/HushServiceClient.js';
+	import Button from '$lib/components/ui/Button.svelte';
+	import DateSticker from '$lib/components/ui/DateSticker.svelte';
+	import ScreenHeader from '$lib/components/ui/ScreenHeader.svelte';
 	import {
 		forgetJoinCode,
 		refusalMessage,
@@ -107,69 +110,61 @@
 	}
 </script>
 
-<main class="mx-auto flex min-h-svh max-w-md flex-col px-6 pt-16 pb-10">
-	<p class="text-sm font-bold tracking-tight text-accent">Hush</p>
+<main class="mx-auto flex min-h-svh max-w-md flex-col pb-10">
+	<p class="px-5 pt-5 text-lg font-extrabold tracking-tight">Hush</p>
 
 	{#if phase === 'loading'}
-		<p class="mt-8 text-soft" role="status">Opening your link…</p>
+		<p class="mt-8 px-5 font-medium text-soft" role="status">Opening your link…</p>
 	{:else if phase === 'refused'}
-		<h1 class="mt-4 text-2xl font-bold">This link can’t be used</h1>
-		<p class="mt-3 text-soft">{message}</p>
-		{#if needsSignIn}
-			<button
-				type="button"
-				class="mt-8 rounded-full bg-accent py-3 font-semibold text-white"
-				onclick={signIn}
-			>
-				Sign in
-			</button>
-		{:else}
-			<a href="/" class="mt-8 text-accent">Go to Hush</a>
-		{/if}
+		<div class="flex flex-col px-5">
+			<h1 class="mt-4 text-[28px] leading-tight font-extrabold">
+				This link can’t be used
+			</h1>
+			<p class="mt-3 font-medium text-soft">{message}</p>
+			{#if needsSignIn}
+				<Button size="lg" wide class="mt-8" onclick={signIn}>Sign in</Button>
+			{:else}
+				<a href="/" class="mt-8 font-bold underline underline-offset-2">Go to Hush</a>
+			{/if}
+		</div>
 	{:else if phase === 'declined'}
-		<h1 class="mt-4 text-2xl font-bold">No problem</h1>
-		<p class="mt-3 text-soft">
-			This link is for {preview?.slot}. If it reached you by mistake, let {preview?.organizer ||
-				'the person who sent it'} know.
-		</p>
-		<a href="/" class="mt-8 text-accent">Go to Hush</a>
+		<div class="flex flex-col px-5">
+			<h1 class="mt-4 text-[28px] leading-tight font-extrabold">No problem</h1>
+			<p class="mt-3 font-medium text-soft">
+				This link is for {preview?.slot}. If it reached you by mistake, let {preview?.organizer ||
+					'the person who sent it'} know.
+			</p>
+			<a href="/" class="mt-8 font-bold underline underline-offset-2">Go to Hush</a>
+		</div>
 	{:else if preview}
-		<h1 class="mt-4 text-3xl font-bold tracking-tight">{preview.exchange}</h1>
-		<p class="mt-2 text-soft">
-			{#if preview.organizer}Organized by {preview.organizer}{/if}{#if preview.organizer && dateText}&ensp;·&ensp;{/if}{dateText}
-		</p>
+		<!-- The full date is in the line under the name; the sticker is decoration. -->
+		<ScreenHeader
+			title={preview.exchange}
+			subtitle={[preview.organizer && `Organized by ${preview.organizer}`, dateText]
+				.filter(Boolean)
+				.join(' · ')}
+			colour="var(--color-teal)"
+		>
+			{#snippet trailing()}
+				{#if preview?.date}<DateSticker date={preview.date} decorative />{/if}
+			{/snippet}
+		</ScreenHeader>
 
-		<div class="mt-auto flex flex-col gap-3 pt-12">
-			<p class="text-lg">
-				You’re joining as <strong>{preview.slot}</strong>.
+		<div class="mt-auto flex flex-col gap-3 px-4 pt-12">
+			<p class="text-xl font-semibold">
+				You’re joining as <strong class="font-extrabold">{preview.slot}</strong>.
 			</p>
 			{#if !signedIn}
-				<p class="text-sm text-soft">Sign in first, then you can join.</p>
-				<button
-					type="button"
-					class="rounded-full bg-accent py-3 font-semibold text-white"
-					onclick={signIn}
-				>
-					Sign in to join
-				</button>
+				<p class="text-sm font-medium text-soft">Sign in first, then you can join.</p>
+				<Button size="lg" wide onclick={signIn}>Sign in to join</Button>
 			{:else}
-				<p class="text-sm text-soft">Is that you?</p>
-				<button
-					type="button"
-					disabled={phase === 'joining'}
-					class="rounded-full bg-accent py-3 font-semibold text-white disabled:opacity-60"
-					onclick={yes}
-				>
+				<p class="text-sm font-medium text-soft">Is that you?</p>
+				<Button size="lg" wide disabled={phase === 'joining'} onclick={yes}>
 					{phase === 'joining' ? 'Joining…' : `Yes, I’m ${preview.slot}`}
-				</button>
-				<button
-					type="button"
-					disabled={phase === 'joining'}
-					class="rounded-full border border-line bg-white py-3 font-semibold"
-					onclick={no}
-				>
+				</Button>
+				<Button variant="outline" wide disabled={phase === 'joining'} onclick={no}>
 					No, that’s not me
-				</button>
+				</Button>
 			{/if}
 		</div>
 	{/if}
