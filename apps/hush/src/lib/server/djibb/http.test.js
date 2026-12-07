@@ -301,7 +301,8 @@ describe('http gateway', () => {
 		expect(await gw.callerView('may-token', 'a/may', ID)).toEqual({
 			role: 'owner',
 			ownerId: 'a/may',
-			description: ''
+			description: '',
+			workspaceId: null
 		});
 		expect(calls[0].url.pathname).toBe('/list/pull');
 		expect(calls[0].url.searchParams.get('id')).toBe(ID);

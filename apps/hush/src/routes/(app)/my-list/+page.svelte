@@ -11,6 +11,8 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import FoldButton from '$lib/components/ui/FoldButton.svelte';
 	import ListCard from '$lib/components/ui/ListCard.svelte';
+	import Note from '$lib/components/ui/Note.svelte';
+	import { IN_WORKSPACE } from '$lib/exchange/exchange.js';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { tokenStore, localStore } from '$lib/auth/browser.js';
 	import { findMyWishlist } from '$lib/wishlist/browser.js';
@@ -48,6 +50,8 @@
 	let destroyed = false;
 	/** Found by name, not marker: re-mark it once it has loaded. */
 	let adopting = false;
+	/** Filed in a djibb.com Workspace: it can't be shared to an Exchange (GH #204). */
+	let filed = $state(false);
 
 	async function load() {
 		failed = false;
@@ -59,6 +63,7 @@
 			if (destroyed) return;
 			if (found) {
 				adopting = found.adopt;
+				filed = Boolean(found.filed);
 				handle = subscriptions.open(found.id);
 				return;
 			}
@@ -209,6 +214,12 @@
 </script>
 
 <TabHeader title="My List" colour="var(--color-coral)" />
+
+{#if filed}
+	<div class="mx-4 mt-3.5">
+		<Note role="status">{IN_WORKSPACE}</Note>
+	</div>
+{/if}
 
 {#snippet itemRow(/** @type {Row} */ row)}
 	<ItemRow

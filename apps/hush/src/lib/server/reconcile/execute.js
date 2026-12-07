@@ -25,6 +25,10 @@ import {
 } from '../djibb/gateway.js';
 import { roleAtLeast } from '@djibb/protocol/auth/rules';
 import { GRANT_KINDS, GRANTABLE_ROLES, ROLE_MODES } from './steps.js';
+import {
+	formatClaimsHeader,
+	parseClaimsHeader
+} from '$lib/records/claimsHeader.js';
 
 /** @typedef {import('./steps.js').Step} Step */
 /** @typedef {import('../djibb/gateway.js').DjibbGateway} DjibbGateway */
@@ -445,6 +449,9 @@ async function applyStep(gateway, step, opts) {
 			await opts.onNotice(step);
 			return 'sent';
 
+		case 'ensureGiftees':
+			return applyGiftees(gateway, step, opts.maxAttempts);
+
 		default:
 			return unreachable(step);
 	}
@@ -577,6 +584,57 @@ async function applyMemberDelta(gateway, step, maxAttempts, resolve) {
 			if (isStale(err)) continue;
 			// Every refusal is permanent (djibb #164): never retried.
 			throw err;
+		}
+	}
+}
+
+/**
+ * Merge giftees into Claims(W)'s `Giftee:` record (GH #204). Read, add what
+ * is missing to what was read, write with `expected` set to the
+ * description as read, and read again: a giftee another reconcile added
+ * meanwhile makes the write `stale` (or a silent no-op over HTTP), and the
+ * next read merges it in. Nothing is ever removed.
+ *
+ * @param {DjibbGateway} gateway
+ * @param {import('./steps.js').EnsureGifteesStep} step
+ * @param {number} maxAttempts
+ * @returns {Promise<'changed' | 'unchanged'>}
+ */
+async function applyGiftees(gateway, step, maxAttempts) {
+	for (let writes = 0; ; writes++) {
+		const entity = await gateway.readEntity(step.entityId);
+		if (!entity) {
+			throw new StepError('missing', step, `${step.entityId} is not readable`);
+		}
+		const header = parseClaimsHeader(entity.description);
+		if (header.wishlistId !== step.wishlistId) {
+			throw new StepError(
+				'guard',
+				step,
+				`${step.entityId} isn't the Claims of ${step.wishlistId}`
+			);
+		}
+		const missing = step.accounts.filter((a) => !header.giftees.includes(a));
+		if (missing.length === 0) return writes === 0 ? 'unchanged' : 'changed';
+		if (writes >= maxAttempts) {
+			throw new StepError('conflict', step, 'the giftee record kept moving');
+		}
+		try {
+			await gateway.apply(step.entityId, [
+				{
+					name: 'setDescription',
+					args: {
+						listId: step.entityId,
+						description: formatClaimsHeader({
+							wishlistId: step.wishlistId,
+							giftees: [...header.giftees, ...missing]
+						}),
+						expected: { description: entity.description }
+					}
+				}
+			]);
+		} catch (err) {
+			if (!isStale(err)) throw err;
 		}
 	}
 }

@@ -1145,7 +1145,11 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 				waitingFor: 'service'
 			});
 			const claimsMay = await claimsOf(W.may);
-			expect(world.entities.get(claimsMay)).toBeUndefined();
+			// Made at once, recording who it's for (GH #204), but nobody's on it.
+			expect(world.entities.get(claimsMay)?.description).toBe(
+				`Hush claims for: ${W.may}\nGiftee: ${MAY}`
+			);
+			expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
 			expect((await reconcileExchange(ctx, EX, ORG)).visible.claims[W.may]).toBeUndefined();
 
 			world.setRole(W.may, SERVICE_ACCOUNT_ID, 'admin');
@@ -1161,7 +1165,8 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 			world.setRole(W.joe2, MAY, 'editor');
 			await share(ctx, MAY, W.joe2);
 			const claimsJoe2 = await claimsOf(W.joe2);
-			expect(world.entities.get(claimsJoe2)).toBeUndefined();
+			expect(roleOnClaims(world, claimsJoe2, ORG)).toBeNull();
+			expect(roleOnClaims(world, claimsJoe2, JOE)).toBeNull();
 
 			// Promoted to admin: shared, so Claims(W.joe2) and its givers.
 			world.setRole(W.joe2, MAY, 'admin');
@@ -1367,11 +1372,136 @@ describe('Bring a shared list; read the others’ lists (S5)', () => {
 				expect(roleOnClaims(world, claimsMay, ORG)).toBeNull();
 			});
 
+			/**
+			 * A second Exchange where Joe organizes and brings May's list (he
+			 * co-admins it): there he is its giftee.
+			 *
+			 * @param {import('./djibb/memory.js').MemoryDjibb} world
+			 * @param {import('./exchanges.js').ServiceContext} ctx
+			 */
+			async function joeBringsItElsewhere(world, ctx) {
+				const EX2 = 'l/SecondExchangeAAAAAAA';
+				const slot = 'i/SlotJoeElsewhereAAAA';
+				const at = '2026-12-06T00:00:00.000Z';
+				await world.gateway(JOE).apply(EX2, [
+					initListMutation(EX2, {
+						name: 'Joe’s birthday',
+						description: formatExchangeSettings({
+							notes: '',
+							date: '2027-05-01',
+							timeZone: null,
+							mode: 'open',
+							signing: 'now',
+							organizer: 'Joe',
+							extra: []
+						})
+					}),
+					{
+						name: 'createListItem',
+						args: {
+							item: {
+								type: 'item',
+								id: slot,
+								name: 'Joe',
+								description: '',
+								parent_element_ref: EX2,
+								references_entity_id: null,
+								value: { value: 0, target_value: 1, max_value: 1, unit: '' },
+								time_created: at,
+								time_updated: at,
+								time_deleted: null,
+								version: 0
+							}
+						}
+					}
+				]);
+				world.setRole(EX2, SERVICE_ACCOUNT_ID, 'admin');
+				await bindSelf(ctx, EX2, slot, JOE);
+				world.setRole(W.may, JOE, 'admin');
+				await shareList(ctx, EX2, JOE, {
+					wishlistId: W.may,
+					proveList: (id) => ctx.gateway.callerView(TOKEN_OF[JOE], JOE, id)
+				});
+				return EX2;
+			}
+
+			it('a giftee in another Exchange is recorded on Claims(W), loses checker here, and can’t opt in here', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				await joeBringsItElsewhere(world, ctx);
+				expect(world.entities.get(claimsMay)?.description).toBe(
+					`Hush claims for: ${W.may}\nGiftee: ${MAY}\nGiftee: ${JOE}`
+				);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				// Here, Joe admins W.may and gives: he's still refused.
+				const call = see(ctx, JOE, W.may, true);
+				expect((await refused(call)).reason).toBe('giftee');
+				expect(call.proved).toEqual([]);
+				const view = await reconcileExchange(ctx, EX, JOE);
+				expect(view.visible.claims[W.may]).toBeUndefined();
+				expect(view.giftOf).toContain(W.may);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('a grant that lands just as another Exchange records its account as a giftee is taken straight back', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				world.setRole(claimsMay, JOE, null);
+				world.interleave(() => {
+					const e = /** @type {any} */ (world.entities.get(claimsMay));
+					e.description = `${e.description}\nGiftee: ${JOE}`;
+				});
+				await executePlan(ctx, EX, [
+					{
+						type: 'ensureRole',
+						entityId: claimsMay,
+						accountId: JOE,
+						role: 'checker',
+						mode: 'exact',
+						grant: 'claims',
+						wishlistId: W.may
+					}
+				]);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('a record that lands after another Exchange’s grant sweeps the role away', async () => {
+				const { world, ctx, claimsMay } = await parentOfMay();
+				expect(roleOnClaims(world, claimsMay, JOE)).toBe('checker');
+				const done = await executePlan(ctx, EX, [
+					{ type: 'ensureGiftees', entityId: claimsMay, wishlistId: W.may, accounts: [JOE] }
+				]);
+				expect(done.map((d) => [d.step.type, d.outcome])).toEqual([
+					['ensureGiftees', 'changed'],
+					['ensureAbsent', 'changed']
+				]);
+				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+			});
+
+			it('refuses to opt in where claims are off for the list, and says why', async () => {
+				const { world, ctx } = await parentOfMay();
+				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
+				const err = await refused(see(ctx, ORG, W.may, true));
+				expect(err.reason).toBe('claims-off');
+				expect(err.detail).toEqual({ why: 'workspace' });
+				expect((await lineOf(ctx, SLOT.ryan))?.seesClaims ?? []).toEqual([]);
+			});
+
 			it('a W filed under a Workspace fails closed', async () => {
 				const { world, ctx, claimsMay } = await parentOfMay();
 				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
 				await reconcileExchange(ctx, EX, ORG);
 				expect(roleOnClaims(world, claimsMay, JOE)).toBeNull();
+				// And everyone here is told claims are off for it, and why.
+				expect((await reconcileExchange(ctx, EX, JOE)).claimsOff).toEqual({
+					[W.may]: 'workspace'
+				});
+			});
+
+			it('refuses to link a list filed under a Workspace (in-workspace)', async () => {
+				const { world, ctx } = await joinedThree();
+				/** @type {any} */ (world.entities.get(W.may)).workspaceId = 'w/FamilyAAAAAAAAAAAAAA';
+				expect((await refused(share(ctx, MAY, W.may))).reason).toBe('in-workspace');
+				expect((await lineOf(ctx, SLOT.may))?.wishlistId ?? null).toBeNull();
 			});
 		});
 

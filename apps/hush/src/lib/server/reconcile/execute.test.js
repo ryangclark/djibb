@@ -32,9 +32,9 @@ function everyStep() {
 			entityId: ENTITY,
 			olderIds: [],
 			init: {
-				name: 'Inbox',
-				description: 'Hush inbox for: a/grandma',
-				sections: [{ id: SECTION, name: 'Inbox' }]
+				name: 'Hush claims',
+				description: 'Hush claims for: l/W',
+				sections: [{ id: SECTION, name: 'Claims' }]
 			}
 		},
 		{
@@ -80,6 +80,12 @@ function everyStep() {
 		},
 		{ type: 'ensureArchived', entityId: ENTITY, itemId: ITEM },
 		{
+			type: 'ensureGiftees',
+			entityId: ENTITY,
+			wishlistId: 'l/W',
+			accounts: ['a/grandma']
+		},
+		{
 			type: 'ensureNotice',
 			accountId: 'a/grandma',
 			kind: 'names-drawn',
@@ -115,10 +121,12 @@ describe('execute', () => {
 			'changed',
 			'changed',
 			'changed',
+			'changed',
 			'sent'
 		]);
 
 		const e = world.entities.get(ENTITY);
+		expect(e?.description).toBe('Hush claims for: l/W\nGiftee: a/grandma');
 		expect(e?.rules.authorized_accounts).toEqual({
 			[SERVICE_ACCOUNT_ID]: { role: 'owner' },
 			'a/grandma': { role: 'viewer' }
@@ -129,7 +137,7 @@ describe('execute', () => {
 			archived: true
 		});
 		expect(item?.value.value).toBe(1);
-		expect(notices).toEqual([steps[8]]);
+		expect(notices).toEqual([steps[9]]);
 	});
 
 	it('is idempotent: a second run changes nothing', async () => {
@@ -163,7 +171,9 @@ describe('execute', () => {
 
 	it('the notice handler is a no-op by default and the step carries no content', async () => {
 		const world = createMemoryDjibb();
-		const step = everyStep()[8];
+		const step = /** @type {import('./steps.js').Step} */ (
+			everyStep().find((s) => s.type === 'ensureNotice')
+		);
 		const done = await execute(world.gateway(SERVICE_ACCOUNT_ID), [step]);
 		expect(done).toEqual([{ step, outcome: 'sent' }]);
 		expect(Object.keys(step).sort()).toEqual([
@@ -547,6 +557,48 @@ describe('ensureRole modes', () => {
 		const done = await execute(hush, [claims]);
 		expect(done[0].outcome).toBe('changed');
 		expect(auntRole(world)).toBe('checker');
+	});
+});
+
+describe('ensureGiftees (GH #204)', () => {
+	const W = 'l/W';
+	/** @param {string} description */
+	async function claimsWith(description) {
+		const world = createMemoryDjibb();
+		const hush = world.gateway(SERVICE_ACCOUNT_ID);
+		await hush.createOwned(ENTITY, { name: 'Hush claims', description });
+		return { world, hush };
+	}
+	/** @param {string[]} accounts @returns {import('./steps.js').Step} */
+	const record = (accounts) => ({ type: 'ensureGiftees', entityId: ENTITY, wishlistId: W, accounts });
+	/** @param {import('../djibb/memory.js').MemoryDjibb} world */
+	const description = (world) => world.entities.get(ENTITY)?.description;
+
+	it('adds only the missing giftees, never removes one, and is a no-op when all are there', async () => {
+		const { world, hush } = await claimsWith(`Hush claims for: ${W}\nGiftee: a/joe`);
+		const done = await execute(hush, [record(['a/may', 'a/joe'])]);
+		expect(done[0].outcome).toBe('changed');
+		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/joe\nGiftee: a/may`);
+		const again = await execute(hush, [record(['a/may'])]);
+		expect(again[0].outcome).toBe('unchanged');
+		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/joe\nGiftee: a/may`);
+	});
+
+	it('merges with a giftee another reconcile recorded between its read and its write', async () => {
+		const { world, hush } = await claimsWith(`Hush claims for: ${W}`);
+		world.interleave(() => {
+			const e = /** @type {any} */ (world.entities.get(ENTITY));
+			e.description = `Hush claims for: ${W}\nGiftee: a/ann`;
+		});
+		await execute(hush, [record(['a/joe'])]);
+		expect(description(world)).toBe(`Hush claims for: ${W}\nGiftee: a/ann\nGiftee: a/joe`);
+	});
+
+	it('refuses an entity that isn’t that W’s Claims', async () => {
+		const { world, hush } = await claimsWith('Hush claims for: l/OTHER');
+		const err = await execute(hush, [record(['a/joe'])]).catch((e) => e);
+		expect(err.failure.code).toBe('guard');
+		expect(description(world)).toBe('Hush claims for: l/OTHER');
 	});
 });
 

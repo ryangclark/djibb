@@ -87,8 +87,13 @@ enforcing place is named; the rest is on the reviewer.
       W's rules) unless they opted in here (`Sees claims:`, through
       `/api/exchange/see-claims`, with a fresh owner proof by their own
       token); never for anyone who brought W. An unreadable W, or one
-      filed under a Workspace, grants nothing. Known gap: editor-only
-      giftees across Exchanges (GH #196).
+      filed under a Workspace, grants nothing; a filed W can't be linked
+      (`in-workspace`). Cross-Exchange giftees: Claims(W)'s description
+      is an add-only `Giftee:` record (`ensureGiftees`, the one
+      `setDescription` the service sends, guarded in
+      `assertAllowedMutation`), written before any grant; every planner,
+      `seeClaims` and `visibleTo` honour it, and a run that records a
+      giftee sweeps any role they hold.
 - [ ] **4. File a hidden entity under a Workspace.** Enforced:
       `initListMutation` always sends `workspaceId: null`, and
       `assertAllowedMutation` refuses anything else.

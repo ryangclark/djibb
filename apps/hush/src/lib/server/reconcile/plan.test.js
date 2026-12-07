@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { formatRosterSlot } from '$lib/records/rosterSlot.js';
+import { formatClaimsHeader } from '$lib/records/claimsHeader.js';
 import {
 	claimsGrantWanted,
 	grantWanted,
@@ -182,6 +183,8 @@ function snap({
  * @typedef {object} ClaimsSpec
  * @property {Record<string, string>} [members] Account → role, besides the
  *   service's `owner`.
+ * @property {string[]} [giftees] Its `Giftee:` record. Default: everyone
+ *   this roster brought W with (already recorded).
  */
 
 /** Claims(W)'s id in these snapshots. @param {string} w */
@@ -223,15 +226,18 @@ function claimsOf(rows, slots, specs, shared) {
 		if (spec === 'unread') continue;
 		/** @type {Record<string, string>} */
 		let members = {};
+		const ever = new Set(
+			rows.flatMap((r) =>
+				r.accountId &&
+				(r.wishlistId === w || r.unshared?.includes(w) || r.brought?.includes(w))
+					? [r.accountId]
+					: []
+			)
+		);
+		// The `Giftee:` record: everyone this roster brought W with, unless
+		// the spec says otherwise (GH #204).
+		const giftees = spec?.giftees ?? [...ever].sort();
 		if (spec === undefined) {
-			const ever = new Set(
-				rows.flatMap((r) =>
-					r.accountId &&
-					(r.wishlistId === w || r.unshared?.includes(w) || r.brought?.includes(w))
-						? [r.accountId]
-						: []
-				)
-			);
 			if (liveRows.some((r) => r.wishlistId === w) && isShared(w)) {
 				const spec = shared[w];
 				const o = typeof spec === 'string' || !spec ? {} : spec;
@@ -256,7 +262,7 @@ function claimsOf(rows, slots, specs, shared) {
 					: {
 							id,
 							name: 'Hush claims',
-							description: `Hush claims for: ${w}`,
+							description: formatClaimsHeader({ wishlistId: w, giftees }),
 							rules: {
 								authorized_accounts: {
 									[SVC]: { role: 'owner' },
@@ -864,7 +870,7 @@ describe('plan (Claims, S6)', () => {
 		}
 	};
 
-	it('creates Claims(W) with its two sections, and makes every giver but its giftees a checker (exact)', () => {
+	it('creates Claims(W) with its two sections and its giftee record, records them again (a racing create keeps its own), then makes every giver but its giftees a checker (exact)', () => {
 		const s = snap({ ...twoLists, claims: { 'l/WA': null, 'l/WB': null } });
 		expect(onClaims(plan(s, NOW))).toEqual([
 			{
@@ -873,7 +879,7 @@ describe('plan (Claims, S6)', () => {
 				olderIds: [`${claimsId('l/WA')}-old`],
 				init: {
 					name: 'Hush claims',
-					description: 'Hush claims for: l/WA',
+					description: 'Hush claims for: l/WA\nGiftee: a/a',
 					sections: [
 						{ id: 'g/claims-l/WA', name: 'Claims' },
 						{ id: 'g/suggestions-l/WA', name: 'Suggestions' }
@@ -886,13 +892,15 @@ describe('plan (Claims, S6)', () => {
 				olderIds: [`${claimsId('l/WB')}-old`],
 				init: {
 					name: 'Hush claims',
-					description: 'Hush claims for: l/WB',
+					description: 'Hush claims for: l/WB\nGiftee: a/b',
 					sections: [
 						{ id: 'g/claims-l/WB', name: 'Claims' },
 						{ id: 'g/suggestions-l/WB', name: 'Suggestions' }
 					]
 				}
 			},
+			{ type: 'ensureGiftees', entityId: claimsId('l/WA'), wishlistId: 'l/WA', accounts: ['a/a'] },
+			{ type: 'ensureGiftees', entityId: claimsId('l/WB'), wishlistId: 'l/WB', accounts: ['a/b'] },
 			checker('l/WA', 'a/b'),
 			checker('l/WA', 'a/c'),
 			checker('l/WB', 'a/a'),
@@ -909,14 +917,69 @@ describe('plan (Claims, S6)', () => {
 		expect(onClaims(plan(s, NOW))).toEqual([]);
 	});
 
-	it('neither makes nor grants on Claims(W) until W is shared here: linked is not enough', () => {
+	it('grants nobody on Claims(W) until W is shared here, but makes it at once with its giftee record (GH #204)', () => {
 		const s = snap({
 			...twoLists,
 			// WA: the service isn't admin; WB: unreadable.
 			shared: { 'l/WA': 'viewer', 'l/WB': null },
 			claims: { 'l/WA': { members: {} }, 'l/WB': null }
 		});
-		expect(onClaims(plan(s, NOW))).toEqual([]);
+		const steps = onClaims(plan(s, NOW));
+		expect(steps.map((st) => st.type)).toEqual(['createOwned', 'ensureGiftees']);
+		expect(steps[1]).toMatchObject({ entityId: claimsId('l/WB'), accounts: ['a/b'] });
+	});
+
+	it('records a giftee missing from an existing Claims(W), before any grant', () => {
+		const s = snap({
+			...twoLists,
+			claims: { 'l/WA': { members: {}, giftees: [] } }
+		});
+		const steps = onClaims(plan(s, NOW));
+		expect(steps[0]).toEqual({
+			type: 'ensureGiftees',
+			entityId: claimsId('l/WA'),
+			wishlistId: 'l/WA',
+			accounts: ['a/a']
+		});
+		expect(steps.slice(1)).toEqual([checker('l/WA', 'a/b'), checker('l/WA', 'a/c')]);
+	});
+
+	it('keeps anyone Claims(W) records as a giftee out, though this roster never saw them bring W (another Exchange did)', () => {
+		const s = snap({
+			...twoLists,
+			claims: {
+				'l/WA': { members: { 'a/c': 'checker' }, giftees: ['a/a', 'a/c'] }
+			}
+		});
+		expect(onClaims(plan(s, NOW))).toEqual([out('l/WA', 'a/c'), checker('l/WA', 'a/b')]);
+		expect(claimsGrantWanted(s, 'l/WA', 'a/c')).toBe(false);
+		// Even an owner or admin of W who opted in here.
+		const opted = snap({
+			...twoLists,
+			rows: twoLists.rows.map((r) =>
+				r.slotId === 'i/c' ? { ...r, seesClaims: ['l/WA'] } : r
+			),
+			shared: {
+				...twoLists.shared,
+				'l/WA': { service: 'admin', granted: ['a/b', 'a/c'], members: { 'a/c': 'admin' } }
+			},
+			claims: { 'l/WA': { members: {}, giftees: ['a/a', 'a/c'] } }
+		});
+		expect(claimsGrantWanted(opted, 'l/WA', 'a/c')).toBe(false);
+	});
+
+	it('records giftees even on a closed Exchange, and for a W only a removed line brought', () => {
+		const s = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a' },
+				{ slotId: 'i/gone', accountId: 'a/g', wishlistId: 'l/WG' }
+			],
+			serviceRole: 'viewer',
+			claims: { 'l/WG': { members: {}, giftees: [] } }
+		});
+		expect(onClaims(plan(s, NOW))).toEqual([
+			{ type: 'ensureGiftees', entityId: claimsId('l/WG'), wishlistId: 'l/WG', accounts: ['a/g'] }
+		]);
 	});
 
 	it('an editor’s link gives nobody Claims(W), and takes back what this Exchange’s givers hold', () => {
@@ -1000,7 +1063,7 @@ describe('plan (Claims, S6)', () => {
 		]);
 	});
 
-	it('a child’s list whose line has no account isn’t shared (S5’s rule), so it has no Claims yet', () => {
+	it('a child’s list whose line has no account isn’t shared (S5’s rule): its Claims are made, but nobody is granted', () => {
 		const s = snap({
 			rows: [
 				{ slotId: 'i/a', wishlistId: 'l/KID' },
@@ -1009,7 +1072,7 @@ describe('plan (Claims, S6)', () => {
 			shared: { 'l/KID': 'admin' },
 			claims: { 'l/KID': null }
 		});
-		expect(onClaims(plan(s, NOW))).toEqual([]);
+		expect(onClaims(plan(s, NOW)).map((st) => st.type)).toEqual(['createOwned']);
 	});
 
 	it('never makes a giver of someone this roster has brought W with, even after they stopped', () => {
@@ -1545,6 +1608,20 @@ describe('planRelease', () => {
 		]);
 		expect(planRelease(s, 'i/a', 'a/b')).toEqual([]);
 	});
+
+	it('clears the line’s opt-ins when its account changes, on release or on a new bind', () => {
+		const s = snap({
+			rows: [{ slotId: 'i/a', accountId: 'a/a', seesClaims: ['l/W'] }]
+		});
+		expect(planRelease(s, 'i/a', 'a/a')).toMatchObject([
+			{ fields: { description: 'Link: 1' } }
+		]);
+		const unbound = snap({ rows: [{ slotId: 'i/a', seesClaims: ['l/W'] }] });
+		expect(planBind(unbound, 'i/a', 'a/new')).toMatchObject({
+			ok: true,
+			steps: [{ fields: { description: 'Link: 1\nAccount: a/new' } }]
+		});
+	});
 });
 
 describe('exchangeView', () => {
@@ -1567,7 +1644,9 @@ describe('exchangeView', () => {
 				{ slotId: 'i/b', joined: false },
 				{ slotId: 'i/c', joined: false }
 			],
-			seesClaims: []
+			seesClaims: [],
+			giftOf: [],
+			claimsOff: {}
 		});
 		expect(exchangeView(s, 'a/a')).toEqual({
 			exchangeId: EX,
@@ -1576,8 +1655,24 @@ describe('exchangeView', () => {
 			mySlotId: 'i/a',
 			myList: null,
 			slots: null,
-			seesClaims: []
+			seesClaims: [],
+			giftOf: [],
+			claimsOff: {}
 		});
+	});
+
+	it('tells a caller which lists they are a giftee of (here, before, or recorded on Claims), and which lists have claims off', () => {
+		const s = snap({
+			rows: [
+				{ slotId: 'i/a', accountId: 'a/a', wishlistId: 'l/WA', brought: ['l/OLD'] },
+				{ slotId: 'i/b', accountId: 'a/b', wishlistId: 'l/WB' }
+			],
+			shared: { 'l/WB': { service: 'admin', workspace: 'w/Family' } },
+			claims: { 'l/WB': { members: {}, giftees: ['a/b', 'a/a'] } }
+		});
+		expect(exchangeView(s, 'a/a').giftOf).toEqual(['l/OLD', 'l/WA', 'l/WB']);
+		expect(exchangeView(s, 'a/b').giftOf).toEqual(['l/WB']);
+		expect(exchangeView(s, 'a/a').claimsOff).toEqual({ 'l/WB': 'workspace' });
 	});
 
 	it('tells a participant which lists’ claims they opted in to see, and nobody else', () => {

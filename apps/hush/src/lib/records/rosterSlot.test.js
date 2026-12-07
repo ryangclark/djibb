@@ -99,6 +99,12 @@ describe('RosterSlot', () => {
 		).toEqual([OLD]);
 	});
 
+	it('reads a key with any run of spaces inside or around it, in any case', () => {
+		for (const key of ['Sees claims', 'sees  claims', 'SEES CLAIMS', ' Sees   Claims ']) {
+			expect(parseRosterSlot(`${key}: ${LIST}`).seesClaims).toEqual([LIST]);
+		}
+	});
+
 	it('everBrought: what a line brings now, owes as a tombstone, or has ever brought', () => {
 		expect(
 			everBrought({

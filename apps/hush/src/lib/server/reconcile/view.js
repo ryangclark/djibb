@@ -6,6 +6,8 @@
  */
 
 import { isExchangeDescription } from '$lib/records/exchangeSettings.js';
+import { everBrought } from '$lib/records/rosterSlot.js';
+import { parseClaimsHeader } from '$lib/records/claimsHeader.js';
 
 /** @typedef {import('./snapshot.js').Snapshot} Snapshot */
 
@@ -216,6 +218,14 @@ export function grantedByService(s, listId, accountId) {
  *   *who* joined (an account id), only whether someone did.
  * @property {string[]} seesClaims The lists whose claims the caller opted
  *   in to see here (`Sees claims:` on their own line, GH #204).
+ * @property {string[]} giftOf The lists the caller is a giftee of: every
+ *   list any line of theirs here has brought, now or ever, and every W
+ *   whose Claims records them as a giftee (read in a full reconcile). The
+ *   client never offers "See what's claimed" on these.
+ * @property {Record<string, 'workspace'>} claimsOff Shared lists brought
+ *   here whose claims are off, and why: `workspace`, filed under a
+ *   djibb.com Workspace (GH #204). Everyone here is told, so a giver sees
+ *   "Claims are off" instead of missing Claim buttons.
  */
 
 /**
@@ -245,6 +255,26 @@ export function exchangeView(s, caller) {
 			: null,
 		seesClaims: mine
 			? [...(s.rosterSlots.find((r) => r.slotId === mine.slotId)?.seesClaims ?? [])]
-			: []
+			: [],
+		giftOf: [
+			...new Set([
+				...s.rosterSlots.flatMap((r) =>
+					r.accountId === caller ? everBrought(r) : []
+				),
+				...Object.entries(s.claims).flatMap(([w, c]) =>
+					parseClaimsHeader(c.entity?.description).giftees.includes(caller)
+						? [w]
+						: []
+				)
+			])
+		].sort(),
+		claimsOff: Object.fromEntries(
+			liveRows(s).flatMap((r) => {
+				const list = sharedListOf(r);
+				return list && s.sharedLists[list]?.workspaceId
+					? [[list, /** @type {const} */ ('workspace')]]
+					: [];
+			})
+		)
 	};
 }

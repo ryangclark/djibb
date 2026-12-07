@@ -393,6 +393,16 @@ export function createMemoryDjibb({ tokens = {} } = {}) {
 				item.value = canonicalQuantity(a.quantity);
 				return 'applied';
 			}
+			case 'setDescription': {
+				if (!EDIT_ROLES.includes(role)) return 'auth';
+				if (
+					a.expected?.description !== undefined &&
+					e.description !== a.expected.description
+				)
+					return 'stale';
+				e.description = a.description;
+				return 'applied';
+			}
 			case 'archiveListItem': {
 				if (!EDIT_ROLES.includes(role)) return 'auth';
 				const item = e.elements.get(a.id);

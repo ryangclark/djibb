@@ -2,6 +2,7 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
+	import { CLAIMS_OFF_WORKSPACE } from '$lib/exchange/exchange.js';
 
 	/**
 	 * Your own list in this Exchange (S5, issue #133): share it, see whether
@@ -13,13 +14,23 @@
 	 *   busy: boolean,
 	 *   error: string | null,
 	 *   needsList: boolean,
+	 *   claimsOff?: 'workspace' | null,
 	 *   onshare: () => void,
 	 *   onstop: () => void,
 	 *   onclose: () => void
 	 * }}
 	 */
-	let { exchange, myList, busy, error, needsList, onshare, onstop, onclose } =
-		$props();
+	let {
+		exchange,
+		myList,
+		busy,
+		error,
+		needsList,
+		claimsOff = null,
+		onshare,
+		onstop,
+		onclose
+	} = $props();
 
 	let confirmStop = $state(false);
 </script>
@@ -45,6 +56,13 @@
 			Your list is linked, but Hush couldn’t share it yet. Try sharing it
 			again in a moment.
 		</p>
+	{/if}
+
+	{#if claimsOff === 'workspace'}
+		<Note role="status">
+			<p class="font-bold">Claims are off for your list.</p>
+			<p>{CLAIMS_OFF_WORKSPACE}</p>
+		</Note>
 	{/if}
 
 	{#if error}

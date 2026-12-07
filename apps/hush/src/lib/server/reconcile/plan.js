@@ -51,7 +51,10 @@
  * - Only while W is shared here, by S5's live rule (`claimsShared`): claim
  *   rows copy W's content, so Claims(W) needs the owner's say as W does.
  * - `createOwned` Claims(W), with its Claims and Suggestions sections in
- *   the one `initList`, at derived ids, while the Exchange is open.
+ *   the one `initList`, at derived ids, while the Exchange is open, shared
+ *   or not; and `ensureGiftees`, its add-only `Giftee:` record of every
+ *   account this roster has had bring W, before any grant (GH #204). Every
+ *   planner keeps recorded giftees out, whichever Exchange recorded them.
  * - `ensureRole` `checker` (`exact`, `grant: 'claims'`) for every live
  *   giver who isn't one of W's giftees (the accounts bound to the lines
  *   that bring W), nor anyone a line of this roster ever brought W with
@@ -78,6 +81,10 @@
  */
 
 import { everBrought, formatRosterSlot } from '$lib/records/rosterSlot.js';
+import {
+	formatClaimsHeader,
+	parseClaimsHeader
+} from '$lib/records/claimsHeader.js';
 import {
 	canShare,
 	grantedByService,
@@ -335,7 +342,8 @@ export function keepersOf(s, wishlistId) {
 function claimsShared(s, p, wishlistId) {
 	// A W filed under a Workspace fails closed: Workspace members hold
 	// roles on it (djibb's resolver: explicit, then Workspace membership)
-	// that the service can't read, so it can't tell who keeps W (GH #204).
+	// that the service can't read, so it can't tell who keeps W (GH #204;
+	// a djibb signal for a personal Workspace is GH #210).
 	if (s.sharedLists[wishlistId]?.workspaceId) return false;
 	return [...(p.sharedAs.get(wishlistId) ?? [])].some((list) =>
 		mayShare(s, p.brought, list)
@@ -356,14 +364,43 @@ function claimsShared(s, p, wishlistId) {
 function claimers(s, p, wishlistId) {
 	const giftees = p.giftees.get(wishlistId);
 	if (!giftees || !claimsShared(s, p, wishlistId)) return [];
+	// Not read: who W is for elsewhere is unknown, so nobody (fail closed).
+	if (!s.claims[wishlistId]) return [];
 	const ever = p.broughtBy.get(wishlistId) ?? new Set();
+	const recorded = new Set(recordedGiftees(s, wishlistId));
 	const keepers = keepersOf(s, wishlistId);
 	return p.givers.filter(
 		(g) =>
 			!giftees.has(g) &&
 			!ever.has(g) &&
+			!recorded.has(g) &&
 			(!keepers.has(g) || optedIn(p, g, wishlistId))
 	);
+}
+
+/**
+ * Every account any Exchange has had bring W, as Claims(W)'s own
+ * `Giftee:` record says (GH #204). Claims(W) is the one entity all those
+ * Exchanges share, so this is the cross-Exchange answer to "who is W for".
+ * Empty when Claims(W) wasn't read or doesn't exist yet.
+ *
+ * @param {Snapshot} s
+ * @param {string} wishlistId
+ * @returns {string[]}
+ */
+export function recordedGiftees(s, wishlistId) {
+	return parseClaimsHeader(s.claims[wishlistId]?.entity?.description).giftees;
+}
+
+/**
+ * Every account this roster has had bring W, live line or removed, now or
+ * ever: what this Exchange adds to Claims(W)'s `Giftee:` record. Sorted.
+ *
+ * @param {Participants} p
+ * @param {string} wishlistId
+ */
+function broughtHere(p, wishlistId) {
+	return [...(p.broughtBy.get(wishlistId) ?? [])].sort(byId);
 }
 
 /**
@@ -398,6 +435,8 @@ function keptOut(s, p, wishlistId) {
 		...new Set([
 			...(p.giftees.get(wishlistId) ?? []),
 			...ever,
+			// Recorded anywhere: out everywhere, whoever they are here.
+			...recordedGiftees(s, wishlistId),
 			...[...keepersOf(s, wishlistId)].filter(
 				(k) => p.givers.includes(k) && !optedIn(p, k, wishlistId)
 			)
@@ -432,6 +471,35 @@ export function claimsGrantWanted(s, wishlistId, account) {
  */
 export function claimsAudience(s, wishlistId) {
 	return claimers(s, participants(s), wishlistId);
+}
+
+/**
+ * `claimsAudience` for every Wishlist a live line brings, computing the
+ * participants once.
+ *
+ * @param {Snapshot} s
+ * @returns {Map<string, string[]>} Wishlist → who this Exchange wants on its Claims.
+ */
+export function claimsAudiences(s) {
+	const p = participants(s);
+	return new Map(p.wishlists.map((w) => [w, claimers(s, p, w)]));
+}
+
+/**
+ * Why claims are off for W here, or `null` when they're on:
+ *
+ * - `workspace`: W is filed under a djibb.com Workspace, whose members hold
+ *   roles the service can't see (fail closed, GH #204).
+ * - `not-shared`: W isn't shared here (S5's rule: the service not `admin`,
+ *   or its linker not `admin` or `owner`), or its rules weren't read.
+ *
+ * @param {Snapshot} s
+ * @param {string} wishlistId
+ * @returns {'workspace' | 'not-shared' | null}
+ */
+export function claimsOffFor(s, wishlistId) {
+	if (s.sharedLists[wishlistId]?.workspaceId) return 'workspace';
+	return claimsShared(s, participants(s), wishlistId) ? null : 'not-shared';
 }
 
 /**
@@ -551,6 +619,8 @@ function sharing(s, open) {
 	/** @type {Step[]} */
 	const claimCreates = [];
 	/** @type {Step[]} */
+	const claimRecords = [];
+	/** @type {Step[]} */
 	const claimGrants = [];
 	/** @type {Map<string, EnsureAbsentStep>} */
 	const claimRevokes = new Map();
@@ -569,23 +639,48 @@ function sharing(s, open) {
 		});
 		return true;
 	};
+	// The `Giftee:` record on every Claims(W) this roster has ever brought,
+	// open or closed, live line or not: add-only, before any grant below. A
+	// Claims(W) about to be created gets it in its `initList` too, but an
+	// entity already at that id (a racing create) keeps its own description,
+	// so the record step follows the create.
+	for (const w of Object.keys(s.claims).sort(byId)) {
+		const c = s.claims[w];
+		const here = broughtHere(p, w);
+		if (here.length === 0) continue;
+		if (!c.entity && !(open && p.giftees.has(w))) continue;
+		const recorded = new Set(recordedGiftees(s, w));
+		if (c.entity && here.every((a) => recorded.has(a))) continue;
+		claimRecords.push({
+			type: 'ensureGiftees',
+			entityId: c.id,
+			wishlistId: w,
+			accounts: here
+		});
+	}
+
 	for (const w of p.wishlists) {
 		const c = s.claims[w];
 		// Not read (a call that loads no Claims): plan nothing on it.
 		if (!c) continue;
 		const shared = claimsShared(s, p, w);
 		if (!c.entity) {
-			// Made only once W is shared here: before that it would hold
-			// nothing anyone may read.
-			if (!open || !shared) continue;
+			// Made as soon as a live line brings W, shared or not, so its
+			// `Giftee:` record exists before any Exchange could grant on it
+			// (GH #204). Nobody is granted until W is shared here.
+			if (!open) continue;
 			claimCreates.push({
 				type: 'createOwned',
 				entityId: c.id,
 				olderIds: c.olderIds,
 				init: {
 					name: 'Hush claims',
-					// Names its source (ADR 0006 §Every entity names its source).
-					description: `Hush claims for: ${w}`,
+					// Names its source (ADR 0006 §Every entity names its
+					// source), and who it is for.
+					description: formatClaimsHeader({
+						wishlistId: w,
+						giftees: broughtHere(p, w)
+					}),
 					sections: [
 						{ id: c.sections.claims, name: 'Claims' },
 						{ id: c.sections.suggestions, name: 'Suggestions' }
@@ -759,6 +854,8 @@ function sharing(s, open) {
 		...[...revokes.values()].sort(byStep),
 		// Claims: create, then take out (giftees first of all), then grant.
 		...claimCreates,
+		// Who each Claims(W) is for, recorded before anyone is granted on it.
+		...claimRecords,
 		...[...claimRevokes.values()].sort(byStep),
 		...claimGrants,
 		...writes
@@ -850,7 +947,8 @@ export function planBind(s, slotId, accountId) {
 	if (other) return { ok: false, reason: 'elsewhere', slotId: other.slotId };
 	return {
 		ok: true,
-		steps: writeLine(s, slotId, (line) => ({ ...line, accountId }))
+		// A new account never inherits the line's opt-ins (GH #204).
+		steps: writeLine(s, slotId, (line) => ({ ...line, accountId, seesClaims: [] }))
 	};
 }
 
@@ -887,5 +985,9 @@ export function planReissue(s, slotId) {
 export function planRelease(s, slotId, accountId) {
 	const row = s.rosterSlots.find((r) => r.slotId === slotId);
 	if (!row || row.accountId !== accountId) return [];
-	return writeLine(s, slotId, (line) => ({ ...line, accountId: null }));
+	return writeLine(s, slotId, (line) => ({
+		...line,
+		accountId: null,
+		seesClaims: []
+	}));
 }

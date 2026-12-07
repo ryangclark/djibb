@@ -25,9 +25,24 @@
 //      owner, and a giver here) is kept out of its Claims and sees no claims
 //      on May's card, only a note. Ryan claims an item; Joe taps "See what's
 //      claimed", confirms, and sees it Taken; then stops. May, who brought
-//      it, is refused (`giftee`).
+//      it, is refused (`giftee`), and Claims(W) records her as its giftee.
+//   9. Joe brings his own list to a second Exchange; back in the first,
+//      where he admins it and gives, his opt-in is refused (`giftee`, from
+//      Claims(W)'s record) and the offer is gone.
+//  10. Linking a list filed in a djibb.com Workspace is refused
+//      (`in-workspace`); My List never adopts a filed "Wishlist", it makes
+//      a fresh unfiled one.
 import { test, expect } from '@playwright/test';
-import { newAccount, djibbPull, djibbPush, djibbSetRole, closeAccounts } from '../lib/accounts.mjs';
+import {
+    newAccount,
+    djibbCatalog,
+    djibbCreateList,
+    djibbPull,
+    djibbPush,
+    djibbSetRole,
+    djibbWorkspaceId,
+    closeAccounts,
+} from '../lib/accounts.mjs';
 import { hushClaims } from '../lib/hushRoster.mjs';
 import { stack } from '../lib/stack.mjs';
 
@@ -365,4 +380,93 @@ test('May, who brought the list, can never opt in, though she admins it', async 
     expect(await res.json()).toEqual({ error: 'giftee' });
     expect((await hushClaims(joesList)).members[b.hush.accountId]).toBeUndefined();
     expect(await djibbPull(b.hush.token, joesClaims)).toEqual({ root: undefined, items: [] });
+    // Claims(W) itself records who it's for, for every Exchange to see.
+    expect((await hushClaims(joesList)).description).toContain(`Giftee: ${b.hush.accountId}`);
+});
+
+test('Joe brings his own list to a second Exchange; back in the first, his opt-in is refused (giftee)', async () => {
+    const page = c.page;
+    await page.goto(`${stack().urls.hush}/exchanges`);
+    await page.getByRole('button', { name: 'Start an exchange' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Start an exchange' });
+    await sheet.getByRole('textbox', { name: /^Name/ }).fill('Joe’s birthday');
+    await sheet.getByLabel('Date', { exact: true }).fill('2027-05-01');
+    await sheet.getByLabel('Your name', { exact: true }).fill('Joe');
+    await sheet.getByRole('button', { name: 'Start it' }).click();
+    await page.waitForURL(/\/exchanges\/[^/]+$/);
+    const second = `l/${new URL(page.url()).pathname.split('/').pop()}`;
+    await page.getByRole('button', { name: 'Add people' }).click();
+    const add = page.getByRole('dialog', { name: 'Add people' });
+    await add.getByLabel('Their name, as everyone here calls them').fill('Joe');
+    await add.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(add.getByText('Added Joe. Add another?')).toBeVisible();
+    await add.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'More for Joe' }).click();
+    await page.getByRole('menuitem', { name: 'This is me' }).click();
+    await expect(page.getByText('You’re Joe in this exchange.')).toBeVisible();
+
+    const shared = await page.request.post(`${stack().urls.hush}/api/exchange/share`, {
+        headers: { Authorization: `Bearer ${c.hush.token}` },
+        data: { exchangeId: second, wishlistId: joesList },
+    });
+    expect(shared.status()).toBe(200);
+    // The second Exchange recorded Joe as a giftee on the one Claims(W).
+    expect((await hushClaims(joesList)).description).toContain(`Giftee: ${c.hush.accountId}`);
+
+    // Back in the first, Joe admins the list and gives there: still refused.
+    const res = await page.request.post(`${stack().urls.hush}/api/exchange/see-claims`, {
+        headers: { Authorization: `Bearer ${c.hush.token}` },
+        data: { exchangeId, wishlistId: joesList, on: true },
+    });
+    expect(res.status()).toBe(403);
+    expect(await res.json()).toEqual({ error: 'giftee' });
+    expect((await hushClaims(joesList)).members[c.hush.accountId]).toBeUndefined();
+    const view = await reconcileAs(c);
+    expect(view.visible.claims[joesList]).toBeUndefined();
+    expect(view.giftOf).toContain(joesList);
+    // And the offer isn't shown on May's card any more.
+    await openMaysCard(c);
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(KITE)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('button', { name: 'See what’s claimed' })).toHaveCount(0);
+});
+
+test('linking a list filed in a djibb.com Workspace is refused (in-workspace), and nothing changes', async () => {
+    const workspaceId = await djibbWorkspaceId(b.hush);
+    const filed = await djibbCreateList(b.hush, { name: 'Filed list', workspaceId });
+    const res = await b.page.request.post(`${stack().urls.hush}/api/exchange/share`, {
+        headers: { Authorization: `Bearer ${b.hush.token}` },
+        data: { exchangeId, wishlistId: filed },
+    });
+    expect(res.status()).toBe(422);
+    expect(await res.json()).toEqual({ error: 'in-workspace' });
+    expect((await reconcileAs(b)).myList?.id).toBe(joesList);
+});
+
+test('My List never adopts a djibb.com "Wishlist" filed in a Workspace: it makes a fresh, unfiled one', async ({ browser }) => {
+    const dana = await newAccount(browser, 'dana');
+    accounts.push(dana);
+    await dana.signInHush();
+    const workspaceId = await djibbWorkspaceId(dana.hush);
+    const filed = await djibbCreateList(dana.hush, { name: 'Wishlist', workspaceId });
+    // Wait for the catalog to list it, so the search really sees it.
+    await expect.poll(() => djibbCatalog(dana.hush), { timeout: 30_000 }).toContain(filed);
+
+    const page = dana.page;
+    await page.goto(`${stack().urls.hush}/my-list`);
+    await expect(page.getByText('Your list is empty')).toBeVisible({ timeout: 30_000 });
+    const mine = await page.evaluate(acct => localStorage.getItem(`hush:wishlist:${acct}`), dana.hush.accountId);
+    expect(mine).toMatch(/^l\//);
+    expect(mine).not.toBe(filed);
+    // djibb has it (pushed from this device), unfiled.
+    await expect
+        .poll(
+            async () => {
+                const { root } = await djibbPull(dana.hush.token, mine);
+                return root ? (root.workspace_id ?? null) : 'not there yet';
+            },
+            { timeout: 30_000 },
+        )
+        .toBeNull();
+    // The filed one was left alone: not marked as Hush's.
+    expect((await djibbPull(dana.hush.token, filed)).root?.description ?? '').not.toMatch(/Hush: wishlist/);
 });

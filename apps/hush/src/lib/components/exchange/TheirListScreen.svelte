@@ -15,7 +15,11 @@
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { localStore, tokenStore } from '$lib/auth/browser.js';
 	import { hushService } from '$lib/service/browser.js';
-	import { personOf, refusalMessage } from '$lib/exchange/exchange.js';
+	import {
+		CLAIMS_OFF_WORKSPACE,
+		personOf,
+		refusalMessage
+	} from '$lib/exchange/exchange.js';
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
@@ -188,8 +192,22 @@
 	const seesClaims = $derived(
 		Boolean(theirListId && view?.seesClaims?.includes(theirListId))
 	);
+	/** Claims are off for this list, and why (filed in a Workspace). */
+	const claimsOff = $derived(
+		theirListId ? (view?.claimsOff?.[theirListId] ?? null) : null
+	);
+	/** The caller is this list's giftee, here or in another Exchange. */
+	const giftee = $derived(
+		Boolean(theirListId && view?.giftOf?.includes(theirListId))
+	);
 	const offerClaims = $derived(
-		Boolean(view) && keeper && !ownCard && !seesClaims && !visibleClaims
+		Boolean(view) &&
+			keeper &&
+			!ownCard &&
+			!giftee &&
+			!claimsOff &&
+			!seesClaims &&
+			!visibleClaims
 	);
 
 	let confirmingSee = $state(false);
@@ -320,7 +338,14 @@
 		</p>
 	{/if}
 {:else}
-	{#if offerClaims}
+	{#if claimsOff === 'workspace'}
+		<div class="mx-4 mt-3.5">
+			<Note role="status">
+				<p class="font-bold">Claims are off for this list.</p>
+				<p>{CLAIMS_OFF_WORKSPACE}</p>
+			</Note>
+		</div>
+	{:else if offerClaims}
 		<div class="mx-4 mt-3.5">
 			<Note>
 				<p>

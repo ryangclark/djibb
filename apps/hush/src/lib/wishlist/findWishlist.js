@@ -16,6 +16,20 @@
  * device still has unflushed work for it: a Wishlist created offline (or
  * just before a reload) 404s until its `initList` lands, and dropping it
  * would strand that queue and make a duplicate.
+ *
+ * Lists filed under a djibb.com Workspace (GH #204): their Workspace's
+ * members hold roles Hush can't see, so claims on them can't be kept
+ * secret, and the service won't link one. So:
+ *
+ * - a List is never *adopted* by name while it is filed (a djibb.com
+ *   "Wishlist" usually is: djibb.com files new Lists in the person's
+ *   Workspace); with no unfiled one, Hush makes a fresh, unfiled Wishlist;
+ * - a *marked* Wishlist its owner later filed is still theirs (making a
+ *   second one would strand its items): it is returned with `filed: true`,
+ *   so My List can say why it can't be shared, and an unfiled marked one
+ *   wins over it;
+ * - a remembered List that is filed and unmarked is forgotten, and the
+ *   search runs again.
  */
 
 import { hasHushMarker } from '$lib/records/hushMarker.js';
@@ -44,14 +58,29 @@ export function rememberWishlist(storage, accountId, listId) {
  * @property {Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>} storage
  * @property {() => Promise<{ id: string, type: string, name: string | null }[]>} catalog
  *   The caller's owned entities.
- * @property {(id: string) => Promise<string | null>} readDescription
- *   A List's description, or `null` when it's gone or unreadable. Throws
- *   when djibb can't be reached.
+ * @property {(id: string) => Promise<{ description: string, workspaceId: string | null } | null>} readDescription
+ *   A List's description and the Workspace it's filed under, or `null`
+ *   when it's gone or unreadable. Throws when djibb can't be reached.
  * @property {(id: string) => boolean} hasLocalWork Whether this device holds
  *   unflushed mutations for the List (its queue hasn't reached djibb).
  */
 
-/** @typedef {{ id: string, adopt: boolean }} Found */
+/**
+ * `filed: true` (present only then): a marked Wishlist filed under a
+ * djibb.com Workspace, which can't be shared to an Exchange until it's
+ * moved out.
+ *
+ * @typedef {{ id: string, adopt: boolean, filed?: true }} Found
+ */
+
+/**
+ * @param {string} id
+ * @param {boolean} adopt
+ * @param {{ workspaceId: string | null } | null} read
+ * @returns {Found}
+ */
+const found = (id, adopt, read) =>
+	read?.workspaceId ? { id, adopt, filed: true } : { id, adopt };
 
 /**
  * @param {FindInput} input
@@ -67,17 +96,24 @@ export async function findWishlist({
 }) {
 	const remembered = storage.getItem(storageKey(accountId));
 	if (remembered) {
-		/** @type {string | null} */
-		let description;
+		/** @type {{ description: string, workspaceId: string | null } | null} */
+		let read;
 		try {
-			description = await readDescription(remembered);
+			read = await readDescription(remembered);
 		} catch {
 			// Offline: the remembered List is still the best answer, and its
 			// Replicache store already holds a local copy.
 			return { id: remembered, adopt: false };
 		}
-		if (description !== null || hasLocalWork(remembered)) {
+		if (read === null && hasLocalWork(remembered)) {
 			return { id: remembered, adopt: false };
+		}
+		// Filed and unmarked (an earlier adoption of a djibb.com List): not
+		// one Hush can use; search again.
+		const filedUnmarked =
+			read?.workspaceId && !hasHushMarker(read.description, WISHLIST_KIND);
+		if (read !== null && !filedUnmarked) {
+			return found(remembered, false, read);
 		}
 		storage.removeItem(storageKey(accountId));
 	}
@@ -85,22 +121,36 @@ export async function findWishlist({
 	const lists = (await catalog()).filter((e) => e.type === 'list');
 	const named = lists.filter((e) => e.name === WISHLIST_NAME);
 	const ordered = [...named, ...lists.filter((e) => e.name !== WISHLIST_NAME)];
+	/** A marked Wishlist its owner filed: used only if no unfiled one is marked. */
+	/** @type {Found | null} */
+	let filedMarked = null;
+	/** Unfiled Lists named "Wishlist", in catalog order: adoption candidates. */
+	/** @type {string[]} */
+	const adoptable = [];
 	for (let i = 0; i < ordered.length; i += BATCH) {
 		const batch = ordered.slice(i, i + BATCH);
-		const descriptions = await Promise.all(
-			batch.map((e) => readDescription(e.id))
-		);
-		const hit = batch.find((_, j) =>
-			hasHushMarker(descriptions[j], WISHLIST_KIND)
-		);
-		if (hit) {
-			rememberWishlist(storage, accountId, hit.id);
-			return { id: hit.id, adopt: false };
+		const reads = await Promise.all(batch.map((e) => readDescription(e.id)));
+		for (let j = 0; j < batch.length; j++) {
+			const read = reads[j];
+			if (!read) continue;
+			if (hasHushMarker(read.description, WISHLIST_KIND)) {
+				if (!read.workspaceId) {
+					rememberWishlist(storage, accountId, batch[j].id);
+					return { id: batch[j].id, adopt: false };
+				}
+				filedMarked ??= found(batch[j].id, false, read);
+			} else if (batch[j].name === WISHLIST_NAME && !read.workspaceId) {
+				adoptable.push(batch[j].id);
+			}
 		}
 	}
-	if (named.length) {
-		rememberWishlist(storage, accountId, named[0].id);
-		return { id: named[0].id, adopt: true };
+	if (filedMarked) {
+		rememberWishlist(storage, accountId, filedMarked.id);
+		return filedMarked;
+	}
+	if (adoptable.length) {
+		rememberWishlist(storage, accountId, adoptable[0]);
+		return { id: adoptable[0], adopt: true };
 	}
 	return null;
 }

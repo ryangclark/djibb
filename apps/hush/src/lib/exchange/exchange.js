@@ -173,6 +173,16 @@ export function forgetJoinCode(session) {
  */
 
 /**
+ * Why Hush won't share a List filed in a djibb.com Workspace (GH #204).
+ */
+export const IN_WORKSPACE =
+	'This list is filed in a djibb.com workspace, so Hush can’t keep claims on it secret. Share your Hush Wishlist instead, or move this list out of the workspace on djibb.com.';
+
+/** Why claims are off for a List filed in a Workspace after it was shared. */
+export const CLAIMS_OFF_WORKSPACE =
+	'It’s filed in a djibb.com workspace, so Hush can’t keep claims on it secret. Moving it out of the workspace on djibb.com turns them back on.';
+
+/**
  * Plain words for a service refusal, or for a failure that isn't one
  * (`null`).
  *
@@ -219,6 +229,12 @@ export function refusalMessage(reason, detail, { organizer } = {}) {
 			return 'Only someone who looks after this list can ask to see what’s claimed.';
 		case 'not-linked':
 			return 'This list isn’t part of this exchange any more.';
+		case 'in-workspace':
+			return IN_WORKSPACE;
+		case 'claims-off':
+			return detail.why === 'workspace'
+				? `Claims are off for this list. ${CLAIMS_OFF_WORKSPACE}`
+				: 'Claims are off for this list until it’s shared here.';
 		default:
 			return 'Something went wrong. Check your connection and try again.';
 	}

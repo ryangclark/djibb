@@ -22,6 +22,7 @@
  * | `ensureItemQuantity` | restoring a tampered claim count (ADR 0003)                   |
  * | `ensureArchived`     | undo draw, suggestion removal (ADR 0003, 0005)                |
  * | `ensureNotice`       | the notify seam (ADR 0002 GH #119, ADR 0006 amendment)        |
+ * | `ensureGiftees`      | Claims(W)'s `Giftee:` record, add-only (GH #204)              |
  */
 
 /**
@@ -128,6 +129,11 @@ export const GRANT_KINDS = ['exchange', 'shared-list', 'claims'];
  * @typedef {{ type: 'ensureItemQuantity', entityId: string, itemId: string, value: import('../djibb/gateway.js').Quantity, plannedFrom: import('../djibb/gateway.js').Quantity }} EnsureItemQuantityStep
  * @typedef {{ type: 'ensureArchived', entityId: string, itemId: string }} EnsureArchivedStep
  * @typedef {{ type: 'ensureNotice', accountId: string, kind: NoticeKind, dedupeKey: string }} EnsureNoticeStep
+ * @typedef {{ type: 'ensureGiftees', entityId: string, wishlistId: string, accounts: string[] }} EnsureGifteesStep
+ *   Claims(W)'s description lists every account any Exchange has had bring
+ *   W (`records/claimsHeader.js`). Add-only: the executor merges the
+ *   missing accounts into what it reads, by compare-and-set, and never
+ *   drops one. Refused unless the entity names this W as its source.
  */
 
 /**
@@ -138,7 +144,8 @@ export const GRANT_KINDS = ['exchange', 'shared-list', 'claims'];
  *   | EnsureItemFieldsStep
  *   | EnsureItemQuantityStep
  *   | EnsureArchivedStep
- *   | EnsureNoticeStep} Step
+ *   | EnsureNoticeStep
+ *   | EnsureGifteesStep} Step
  */
 
 /** @typedef {Step['type']} StepType */
@@ -152,5 +159,6 @@ export const STEP_TYPES = [
 	'ensureItemFields',
 	'ensureItemQuantity',
 	'ensureArchived',
-	'ensureNotice'
+	'ensureNotice',
+	'ensureGiftees'
 ];

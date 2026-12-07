@@ -21,7 +21,7 @@
  * The service's refusal reasons (`src/lib/server/exchanges.js`), which the
  * screens turn into plain words.
  *
- * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable' | 'giftee' | 'not-keeper' | 'not-linked'} RefusalReason
+ * @typedef {'not-found' | 'not-member' | 'not-organizer' | 'invalid-link' | 'closed' | 'used' | 'elsewhere' | 'joined' | 'gone' | 'busy' | 'slow-down' | 'not-joined' | 'cant-edit' | 'not-shareable' | 'giftee' | 'not-keeper' | 'not-linked' | 'claims-off' | 'in-workspace'} RefusalReason
  */
 
 /**
@@ -39,6 +39,10 @@
  *   (reconcile only).
  * @property {string[]} [seesClaims] Lists whose claims the caller opted in
  *   to see here (GH #204).
+ * @property {string[]} [giftOf] Lists the caller is a giftee of (here, or
+ *   recorded on their Claims from any Exchange): never offered the opt-in.
+ * @property {Record<string, 'workspace'>} [claimsOff] Lists brought here
+ *   whose claims are off, and why.
  */
 
 /**

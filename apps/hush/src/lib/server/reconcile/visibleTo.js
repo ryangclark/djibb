@@ -3,9 +3,10 @@
  * `visibleTo`: which derived ids a caller may hold, pure over a snapshot.
  *
  * - **Claims ids** exactly where the planner wants the caller on Claims(W)
- *   (`claimsAudience`, the one rule for both): a live giver here, W brought
+ *   (`claimsAudiences`, the one rule for both): a live giver here, W brought
  *   by a live line and shared (S5's live rule), the caller not one of W's
- *   giftees nor anyone this roster ever brought W with (`Brought:`), and
+ *   giftees nor anyone this roster ever brought W with (`Brought:`), nor
+ *   anyone Claims(W)'s `Giftee:` record names from any Exchange, and
  *   not an owner or admin of W unless they opted in here (`Sees claims:`,
  *   GH #204); never a W filed under a Workspace, or whose rules weren't
  *   read. Keyed by the shared list a giver browses (the lens, when there
@@ -17,7 +18,7 @@
  * someone else owns.
  */
 
-import { claimsAudience } from './plan.js';
+import { claimsAudiences } from './plan.js';
 import { liveRows, sharedListOf } from './view.js';
 
 /**
@@ -50,12 +51,14 @@ export function visibleTo(snapshot, caller) {
 			? d.id
 			: null;
 
+	// One pass over the roster for every W (not one per line).
+	const audiences = claimsAudiences(snapshot);
 	/** @type {Record<string, VisibleClaims>} */
 	const out = {};
 	for (const r of live) {
 		const list = sharedListOf(r);
 		if (!r.wishlistId || !list) continue;
-		if (!claimsAudience(snapshot, r.wishlistId).includes(caller)) continue;
+		if (!audiences.get(r.wishlistId)?.includes(caller)) continue;
 		const id = owned(claims[r.wishlistId]);
 		if (id) out[list] = { claimsId: id, wishlistId: r.wishlistId };
 	}

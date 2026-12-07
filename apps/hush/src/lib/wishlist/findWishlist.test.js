@@ -13,16 +13,20 @@ const KEY = 'hush:wishlist:a/me';
  * @param {Record<string, string | null>} lists id → description (null = 404/403)
  * @param {{ id: string, type: string, name: string | null }[]} [catalogRows]
  * @param {string[]} [localWork] ids with unflushed local work
+ * @param {string[]} [filed] ids filed under a djibb.com Workspace
  */
-function world(lists, catalogRows, localWork = []) {
+function world(lists, catalogRows, localWork = [], filed = []) {
 	const catalog = vi.fn(
 		async () =>
 			catalogRows ??
 			Object.keys(lists).map((id) => ({ id, type: 'list', name: 'Something' }))
 	);
-	const readDescription = vi.fn(
-		async (/** @type {string} */ id) => lists[id] ?? null
-	);
+	const readDescription = vi.fn(async (/** @type {string} */ id) => {
+		const description = lists[id] ?? null;
+		return description === null
+			? null
+			: { description, workspaceId: filed.includes(id) ? 'w/Personal' : null };
+	});
 	const hasLocalWork = vi.fn((/** @type {string} */ id) =>
 		localWork.includes(id)
 	);
@@ -114,6 +118,56 @@ describe('findWishlist', () => {
 		rememberWishlist(w.storage, 'a/me', 'l/b');
 		w.readDescription.mockRejectedValue(new TypeError('Failed to fetch'));
 		expect(await findWishlist(w)).toEqual({ id: 'l/b', adopt: false });
+	});
+
+	describe('Lists filed under a djibb.com Workspace (GH #204)', () => {
+		it('never adopts a filed List named "Wishlist": makes a fresh one instead', async () => {
+			const w = world({ 'l/w': 'my djibb.com list' }, [{ id: 'l/w', type: 'list', name: WISHLIST_NAME }], [], ['l/w']);
+			expect(await findWishlist(w)).toBe(null);
+			expect(w.storage.getItem(KEY)).toBe(null);
+		});
+
+		it('adopts an unfiled "Wishlist" over a filed one', async () => {
+			const w = world(
+				{ 'l/f': 'filed', 'l/u': 'unfiled' },
+				[
+					{ id: 'l/f', type: 'list', name: WISHLIST_NAME },
+					{ id: 'l/u', type: 'list', name: WISHLIST_NAME }
+				],
+				[],
+				['l/f']
+			);
+			expect(await findWishlist(w)).toEqual({ id: 'l/u', adopt: true });
+		});
+
+		it('keeps a marked Wishlist its owner filed, and says it is filed (no second Wishlist)', async () => {
+			const w = world({ 'l/m': MARKED }, undefined, [], ['l/m']);
+			expect(await findWishlist(w)).toEqual({ id: 'l/m', adopt: false, filed: true });
+		});
+
+		it('prefers an unfiled marked Wishlist over a filed one', async () => {
+			const w = world({ 'l/f': MARKED, 'l/u': MARKED }, undefined, [], ['l/f']);
+			expect(await findWishlist(w)).toEqual({ id: 'l/u', adopt: false });
+		});
+
+		it('keeps a remembered marked Wishlist that is filed, and says so', async () => {
+			const w = world({ 'l/m': MARKED }, undefined, [], ['l/m']);
+			rememberWishlist(w.storage, 'a/me', 'l/m');
+			expect(await findWishlist(w)).toEqual({ id: 'l/m', adopt: false, filed: true });
+			expect(w.catalog).not.toHaveBeenCalled();
+		});
+
+		it('forgets a remembered unmarked List that is filed (an earlier adoption) and searches again', async () => {
+			const w = world(
+				{ 'l/old': 'adopted djibb.com list', 'l/new': MARKED },
+				undefined,
+				[],
+				['l/old']
+			);
+			rememberWishlist(w.storage, 'a/me', 'l/old');
+			expect(await findWishlist(w)).toEqual({ id: 'l/new', adopt: false });
+			expect(w.storage.getItem(KEY)).toBe('l/new');
+		});
 	});
 
 	it('keeps remembered ids per account', async () => {

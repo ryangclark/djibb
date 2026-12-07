@@ -29,7 +29,7 @@ function serviceConfig() {
  * all of this; the giftee can read none of it.
  *
  * @param {string} wishlistId
- * @returns {Promise<{ id: string, members: Record<string, string>, defaultRole: string | undefined, items: Record<string, any>[] }>}
+ * @returns {Promise<{ id: string, members: Record<string, string>, defaultRole: string | undefined, description: string, items: Record<string, any>[] }>}
  */
 export async function hushClaims(wishlistId) {
     const { token, keyring } = serviceConfig();
@@ -40,6 +40,7 @@ export async function hushClaims(wishlistId) {
         id,
         members: Object.fromEntries(Object.entries(accounts).map(([a, v]) => [a, v?.role])),
         defaultRole: root?.authorization_rules?.default_role,
+        description: root?.description ?? '',
         items,
     };
 }
