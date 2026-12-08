@@ -1,4 +1,5 @@
 <script>
+	import IconCheck from '@tabler/icons-svelte/icons/check';
 	import Button from '$lib/components/ui/Button.svelte';
 	import ListRowText from '$lib/components/ui/ListRowText.svelte';
 	import { claimLine, namedLine } from '$lib/claims/giverView.js';
@@ -14,7 +15,9 @@
 	 *
 	 * Your own claim, when the item changed since you claimed it, says what
 	 * it was (GH #118). Tapping the row shows the notes and links, and your
-	 * claim with Unclaim (S8).
+	 * claim with Unclaim (S8). Your live claim also shows a ✓. With the ✓
+	 * lock off (S9) the screen hands in the item as others read it, so none
+	 * of this says it's yours.
 	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState & { row: import('$lib/wishlist/items.js').Row },
@@ -95,6 +98,16 @@
 				</span>
 			{/if}
 		</button>
+		{#if live.length}
+			<!-- Your ✓ (ADR 0005): only while the ✓ lock shows your claims. -->
+			<span
+				class="grid size-7 flex-none place-items-center rounded-full edge-thin bg-mint"
+				data-my-check
+				aria-hidden="true"
+			>
+				<IconCheck size={16} stroke={3} />
+			</span>
+		{/if}
 		{#if onclaim}
 			<Button
 				variant="outline"

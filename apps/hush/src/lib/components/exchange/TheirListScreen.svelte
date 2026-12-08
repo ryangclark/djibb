@@ -25,8 +25,14 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
+	import { page } from '$app/state';
+	import ClaimsLock from '$lib/components/claims/ClaimsLock.svelte';
+	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
-	import { giverView, raiseTarget } from '$lib/claims/giverView.js';
+	import { giverView, lockedView, raiseTarget } from '$lib/claims/giverView.js';
+	import { givingRows, maybeFor, newGivingItem } from '$lib/giving/givingList.js';
+	import { openGivingList } from '$lib/giving/browser.js';
+	import { emptyGivingRow } from '$lib/records/givingRow.js';
 	import {
 		claimQuantity,
 		claimRows,
@@ -74,6 +80,14 @@
 	 * refused your write) asks for a reconcile, which restores or corrects
 	 * it. Claims on items gone from the list are listed after it.
 	 *
+	 * S9 (GH #137): the ✓ lock (Hush ADR 0005, `lock.js`). While it's off the
+	 * list reads as any other giver sees it (`lockedView`): nothing says
+	 * which claims are yours. Off to start in an assigned Exchange, on in an
+	 * open one. The claim sheet still says "You’re already getting this",
+	 * and offers "Save as a Maybe": a row on your own Giving List, never in
+	 * Claims(W). `?claim=<item>` (from a Maybe on the Giving tab) opens the
+	 * claim sheet for that item.
+	 *
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 * @typedef {import('$lib/claims/giverView.js').ItemState} ItemState
 	 */
@@ -89,6 +103,10 @@
 	const slotId = `i/${slot}`;
 	const exchange = subscriptions.open(exchangeId);
 	onDestroy(() => exchange.release());
+	// svelte-ignore state_referenced_locally
+	claimsLock.send({ type: 'enter', scope: `exchange:${suffix}` });
+	/** The item a Maybe's "Claim" (Giving tab) asked for, once. */
+	let claimAsked = $state(page.url.searchParams.get('claim'));
 
 	/** How long to wait on djibb before saying it isn't coming. */
 	const PATIENCE_MS = 10_000;
@@ -158,6 +176,11 @@
 	const title = $derived(
 		root && settings ? exchangeTitle(root.name ?? '', settings) : ''
 	);
+	// ✓s start off in an assigned Exchange, on in an open one (ADR 0005);
+	// off until the mode is known.
+	$effect(() => {
+		if (settings) claimsLock.send({ type: 'default', on: settings.mode !== 'assigned' });
+	});
 	const person = $derived(root ? personOf(exchange.data, slotId) : null);
 	const theirListId = $derived(person?.listId ?? null);
 
@@ -252,13 +275,17 @@
 			counts
 		)
 	);
+	// What's on screen: with the ✓ lock off, the list as any other giver
+	// reads it (S9). Everything else here (the claim sheet, Unclaim's
+	// targets, the tamper check) works from `all`.
+	const shown = $derived(claimsLock.showing ? all : lockedView(all));
 	const states = $derived(
 		/** @type {(ItemState & { row: import('$lib/wishlist/items.js').Row })[]} */ (
-			all.filter((s) => s.row)
+			shown.filter((s) => s.row)
 		)
 	);
 	/** My claims on items no longer on the list (GH #118). */
-	const removed = $derived(all.filter((s) => s.removed));
+	const removed = $derived(shown.filter((s) => s.removed));
 
 	// A row of mine that reads other than I wrote: someone else changed it,
 	// or djibb refused my write and rolled it back. If it still does after
@@ -367,7 +394,93 @@
 		}
 	}
 
-	let claiming = $state.raw(/** @type {ItemState | null} */ (null));
+	/** The item whose claim sheet is open; read whole from `all`, lock or not. */
+	let claimingId = $state(/** @type {string | null} */ (null));
+	const claiming = $derived(
+		claimingId ? (all.find((s) => s.id === claimingId && s.row) ?? null) : null
+	);
+	// A Maybe's "Claim" on the Giving tab lands here with `?claim=<item>`:
+	// the normal claim sheet, once the list and its Claims are ready.
+	$effect(() => {
+		if (!claimAsked || !canClaim || !loaded) return;
+		if (all.some((s) => s.id === claimAsked && s.row)) claimingId = claimAsked;
+		claimAsked = null;
+	});
+
+	// The giver's own Giving List, for Maybes (S9): found, never made, until
+	// they save one. Only they can read it; nothing here goes to Claims(W).
+	let giving = $state.raw(/** @type {EntityHandle | null} */ (null));
+	let gone = false;
+	onDestroy(() => {
+		gone = true;
+		giving?.release();
+	});
+	if (accountId) {
+		openGivingList(subscriptions, accountId)
+			.then((h) => {
+				if (gone) h?.release();
+				else giving = h;
+			})
+			.catch(() => {});
+	}
+	const maybes = $derived(giving ? givingRows(giving.data, giving.entityId) : []);
+
+	/**
+	 * Save an item as a Maybe: one row on my own Giving List (made the first
+	 * time), with Undo. Nothing changes in Claims(W): it marks nothing as
+	 * taken, and no other giver or giftee can see it.
+	 *
+	 * @param {ItemState} item
+	 * @returns {Promise<string | null>}
+	 */
+	async function saveMaybe(item) {
+		if (!accountId || !item.row || !visibleClaims) {
+			return 'This list isn’t ready yet. Try again in a moment.';
+		}
+		const wishlistId = visibleClaims.wishlistId;
+		try {
+			let h = giving;
+			if (!h) {
+				h = await openGivingList(subscriptions, accountId, { create: true });
+				if (!h) throw new Error('No Giving List');
+				if (gone) {
+					h.release();
+					return null;
+				}
+				giving = h;
+			}
+			if (maybeFor(givingRows(h.data, h.entityId), wishlistId, item.id)) return null;
+			const id = newId('item');
+			await h.mutate.createListItem({
+				item: newGivingItem({
+					id,
+					listId: h.entityId,
+					name: item.row.name,
+					record: {
+						...emptyGivingRow(),
+						forName: person?.name ?? '',
+						wishlistId,
+						itemId: item.id,
+						exchangeId,
+						link: item.row.fields.links[0] ?? '',
+						price: item.row.fields.price
+					},
+					now: new Date()
+				})
+			});
+			const { mutate } = h;
+			toast = null;
+			undo = {
+				key: ++toastKey,
+				message: `Saved “${item.name}” as a Maybe.`,
+				run: () => mutate.archiveListItem({ id })
+			};
+			return null;
+		} catch (err) {
+			console.error('Could not save the Maybe', err);
+			return 'Couldn’t save that. Please try again.';
+		}
+	}
 
 	let toast = $state(/** @type {{ key: number, message: string } | null} */ (null));
 	let toastKey = 0;
@@ -380,9 +493,10 @@
 	/**
 	 * "Claimed “Scarf”. Undo" (GH #118): for about 10 s, Undo puts each row
 	 * back to the count it had. A new claim goes back to 0 (retracted): a
-	 * giver can't delete a row, only set its count.
+	 * giver can't delete a row, only set its count. A Maybe's Undo archives
+	 * it (S9).
 	 *
-	 * @type {{ key: number, message: string, restore: { id: string, count: number }[] } | null}
+	 * @type {{ key: number, message: string, run: () => Promise<unknown> } | null}
 	 */
 	let undo = $state.raw(null);
 
@@ -421,10 +535,11 @@
 			return;
 		}
 		toast = null;
+		const restore = mine.map((m) => ({ id: m.id, count: m.count }));
 		undo = {
 			key: ++toastKey,
 			message: `Unclaimed “${name}”.`,
-			restore: mine.map((m) => ({ id: m.id, count: m.count }))
+			run: () => setCounts(restore)
 		};
 	}
 
@@ -433,7 +548,7 @@
 		undo = null;
 		if (!last) return;
 		try {
-			await setCounts(last.restore);
+			await last.run();
 		} catch (err) {
 			console.error('Could not undo', err);
 			toast = { key: ++toastKey, message: 'Couldn’t undo that. Please try again.' };
@@ -465,7 +580,7 @@
 				return 'Couldn’t claim that. Please try again.';
 			}
 			toast = null;
-			undo = { key: ++toastKey, message, restore: [target] };
+			undo = { key: ++toastKey, message, run: () => setCounts([target]) };
 			return null;
 		}
 		const id = newId('item');
@@ -500,7 +615,7 @@
 			void signWhenLanded(() => hushService.signClaim(wishlistId, id));
 		}
 		toast = null;
-		undo = { key: ++toastKey, message, restore: [{ id, count: 0 }] };
+		undo = { key: ++toastKey, message, run: () => setCounts([{ id, count: 0 }]) };
 		return null;
 	}
 </script>
@@ -521,7 +636,7 @@
 {#snippet itemRow(/** @type {ItemState & { row: import('$lib/wishlist/items.js').Row }} */ s)}
 	<TheirItemRow
 		item={s}
-		onclaim={canClaim ? () => (claiming = s) : undefined}
+		onclaim={canClaim ? () => (claimingId = s.id) : undefined}
 		onunclaim={canClaim ? (m) => unclaim([m], s.name) : undefined}
 	/>
 {/snippet}
@@ -596,6 +711,10 @@
 		{#if seeError}
 			<p class="mx-4 mt-2 text-sm font-semibold text-warn" role="alert">{seeError}</p>
 		{/if}
+	{/if}
+	{#if visibleClaims}
+		<!-- The ✓ lock, in the list's header (ADR 0005 GH #115). -->
+		<ClaimsLock />
 	{/if}
 	<SectionTitle title="Their list" count={rows.length} />
 	{#if rows.length === 0}
@@ -698,7 +817,11 @@
 			giftee={person?.name || 'them'}
 			onclaim={(input) => claim(item, input)}
 			raises={(note) => raiseTarget(item, note, exchangeId) !== null}
-			onclose={() => (claiming = null)}
+			maybe={Boolean(
+				visibleClaims && maybeFor(maybes, visibleClaims.wishlistId, item.id)
+			)}
+			onmaybe={() => saveMaybe(item)}
+			onclose={() => (claimingId = null)}
 		/>
 	{/key}
 {/if}

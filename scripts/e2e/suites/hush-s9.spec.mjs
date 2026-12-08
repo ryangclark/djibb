@@ -1,0 +1,319 @@
+// Hush S9 done-check (issue #137), end to end on the real stack: real djibb,
+// the real Hush service, two real accounts in separate browsers.
+// The pure twins are apps/hush/src/lib/claims/lock.test.js (the ✓ lock),
+// giverView.test.js (`lockedView`, `givingView`) and
+// apps/hush/src/lib/giving/givingList.test.js (the Giving List).
+//
+//   A = Ryan (the Organizer), whose list it is; B = Aunt May, a giver.
+//
+//   1. Ryan starts an *assigned* Exchange ("Draw names"), May joins, Ryan
+//      shares a scarf, a mug and a lamp.
+//   2. May claims the scarf: no ✓ and no "You're getting this" until she
+//      holds and slides the lock. Holding alone only peeks; M peeks while
+//      held; Shift+M keeps it on. Leaving the Exchange locks it again.
+//   3. May saves the mug as a Maybe from the claim sheet: it goes to her
+//      own Giving List (marked `Hush: giving`, unfiled, only her), and never
+//      into Claims(W). Ryan can't read her Giving List.
+//   4. Giving tab: hidden until hold-and-slide; then her scarf for Ryan
+//      with an approximate total, and the mug under Maybe. Leaving the tab
+//      locks it again.
+//   5. Claiming the Maybe goes through the normal claim sheet on Ryan's
+//      list; then the mug is a claim on the Giving tab and no longer a Maybe.
+import { test, expect } from '@playwright/test';
+import { newAccount, djibbPull, djibbCatalog, closeAccounts } from '../lib/accounts.mjs';
+import { hushClaims } from '../lib/hushRoster.mjs';
+import { stack } from '../lib/stack.mjs';
+
+test.describe.configure({ mode: 'serial' });
+
+const EXCHANGE = 'S9 Secret Santa';
+const SLOTS = ['Ryan', 'Aunt May'];
+const SCARF = 'Ryan’s scarf';
+const MUG = 'Ryan’s mug';
+const LAMP = 'Ryan’s lamp';
+
+/** @type {import('../lib/accounts.mjs').TestAccount[]} */
+const accounts = [];
+let org, b;
+let exchangeId = '';
+let wishlistId = '';
+let givingId = '';
+
+test.beforeAll(async ({ browser }) => {
+    org = await newAccount(browser, 'organizer');
+    b = await newAccount(browser, 'may');
+    accounts.push(org, b);
+});
+
+test.afterAll(async () => {
+    await closeAccounts(accounts);
+});
+
+const exchangePath = () => `/exchanges/${exchangeId.slice(2)}`;
+
+async function linkFor(slot) {
+    const page = org.page;
+    await page.getByRole('button', { name: `More for ${slot}` }).click();
+    await page.getByRole('menuitem', { name: `Send ${slot} their link` }).click();
+    const sheet = page.getByRole('dialog', { name: `Link for ${slot}` });
+    const url = sheet.getByText(/\/join#/);
+    await expect(url).toBeVisible();
+    const text = (await url.textContent()).trim();
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toBeHidden();
+    return text;
+}
+
+async function addItem(page, name, price) {
+    await page.getByRole('button', { name: 'Add an item' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Add an item' });
+    await sheet.getByLabel('Name', { exact: true }).fill(name);
+    if (price) await sheet.getByLabel('Price', { exact: true }).fill(price);
+    await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'My List' }).getByText(name)).toBeVisible();
+}
+
+async function openRyansList(page) {
+    await page.goto(`${stack().urls.hush}${exchangePath()}`);
+    await page.getByRole('link', { name: 'See Ryan’s list' }).click();
+    await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+    await expect(page.getByRole('heading', { name: 'Ryan' })).toBeVisible();
+}
+
+const lockSwitch = page => page.getByRole('switch', { name: 'Show my claims' });
+const itemRow = (page, name) => page.getByRole('listitem').filter({ hasText: name });
+
+/** Hold the lock's knob and slide it to the end of its track. */
+async function holdAndSlide(page) {
+    const track = page.locator('[data-claims-lock]');
+    await expect(track).toBeVisible();
+    const box = await track.boundingBox();
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 25, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 5, y, { steps: 12 });
+    await page.mouse.up();
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'true');
+}
+
+async function openTaken(page) {
+    const fold = page.getByRole('button', { name: /^Taken \(\d+\)$/ });
+    if ((await fold.count()) && (await fold.getAttribute('aria-expanded')) === 'false') await fold.click();
+}
+
+/** Claims(W)'s rows claiming the item named `name` (by snapshot). */
+async function rowsFor(name) {
+    return (await hushClaims(wishlistId)).items.filter(i => (i.description ?? '').includes(`Item: ${name}`));
+}
+
+test('Ryan starts an assigned Exchange, May joins, and Ryan shares three things', async () => {
+    const page = org.page;
+    await org.signInHush({ returnTo: '/exchanges' });
+    await page.goto(`${stack().urls.hush}/exchanges`);
+    await page.getByRole('button', { name: 'Start an exchange' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Start an exchange' });
+    await sheet.getByRole('textbox', { name: /^Name/ }).fill(EXCHANGE);
+    await sheet.getByLabel('Date', { exact: true }).fill('2027-12-25');
+    await sheet.getByLabel('Your name', { exact: true }).fill('Ryan');
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByLabel('Draw names (Secret Santa)').check();
+    await sheet.getByRole('button', { name: 'Start it' }).click();
+    await page.waitForURL(/\/exchanges\/[^/]+$/);
+    exchangeId = `l/${new URL(page.url()).pathname.split('/').pop()}`;
+
+    await page.getByRole('button', { name: 'Add people' }).click();
+    const add = page.getByRole('dialog', { name: 'Add people' });
+    for (const name of SLOTS) {
+        await add.getByLabel('Their name, as everyone here calls them').fill(name);
+        await add.getByRole('button', { name: 'Add', exact: true }).click();
+        await expect(add.getByText(`Added ${name}. Add another?`)).toBeVisible();
+    }
+    await add.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'More for Ryan' }).click();
+    await page.getByRole('menuitem', { name: 'This is me' }).click();
+    await expect(page.getByText('You’re Ryan in this exchange.')).toBeVisible();
+
+    const link = await linkFor('Aunt May');
+    await b.page.goto(link);
+    await expect(b.page.getByText('You’re joining as Aunt May.')).toBeVisible();
+    await b.page.getByRole('button', { name: 'Sign in to join' }).click();
+    await b.page.waitForURL(u => u.pathname === '/sign-in');
+    await b.signInHush();
+    await b.page.getByRole('button', { name: 'Yes, I’m Aunt May' }).click();
+    await b.page.waitForURL(u => u.pathname === exchangePath());
+
+    await page.goto(`${stack().urls.hush}/my-list`);
+    await addItem(page, SCARF, '$20');
+    await addItem(page, MUG, '$15');
+    await addItem(page, LAMP, '');
+    wishlistId = await page.evaluate(acct => localStorage.getItem(`hush:wishlist:${acct}`), org.hush.accountId);
+    await expect
+        .poll(async () => (await djibbPull(org.hush.token, wishlistId)).items.length, { timeout: 30_000 })
+        .toBe(3);
+    await page.goto(`${stack().urls.hush}${exchangePath()}`);
+    await page.getByRole('button', { name: 'Share my list' }).click();
+    await expect(page.getByText('Your list is shared. Everyone here can see it.')).toBeVisible();
+});
+
+test('assigned: no ✓ shows until hold-and-slide; a hold only peeks; M and Shift+M', async () => {
+    const page = b.page;
+    await openRyansList(page);
+    const list = page.getByRole('list', { name: 'Their list' });
+    await expect(list.getByText(SCARF)).toBeVisible({ timeout: 30_000 });
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
+
+    await page.getByRole('button', { name: `Claim ${SCARF}` }).click();
+    const sheet = page.getByRole('dialog', { name: 'Claim it' });
+    await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect.poll(async () => (await rowsFor(SCARF)).length, { timeout: 30_000 }).toBe(1);
+
+    // Locked: the scarf reads as anyone else sees it. Taken, nothing more.
+    await openTaken(page);
+    const scarf = itemRow(page, SCARF);
+    await expect(scarf.getByText('Taken')).toBeVisible();
+    await expect(page.getByText('You’re getting this')).toHaveCount(0);
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+
+    // A tap only shows the hint.
+    await page.locator('[data-claims-lock]').click();
+    await expect(page.getByText('Hold to peek · slide to keep on')).toBeVisible();
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+
+    // Hold: a peek, gone on letting go.
+    const box = await page.locator('[data-claims-lock]').boundingBox();
+    await page.mouse.move(box.x + 25, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(scarf.getByText('You’re getting this')).toBeVisible();
+    await page.mouse.up();
+    await expect(page.getByText('You’re getting this')).toHaveCount(0);
+
+    // M held peeks; letting go hides.
+    await page.keyboard.down('m');
+    await expect(page.locator('[data-my-check]')).toHaveCount(1);
+    await page.keyboard.up('m');
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+
+    // Hold and slide: kept on, with the ✓. One tap turns it off.
+    await holdAndSlide(page);
+    await expect(scarf.getByText('You’re getting this')).toBeVisible();
+    await expect(page.locator('[data-my-check]')).toHaveCount(1);
+    await page.locator('[data-claims-lock]').click();
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+
+    // Shift+M keeps it on, the plain switch turns it off.
+    await page.keyboard.press('Shift+M');
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await lockSwitch(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
+});
+
+test('leaving the Exchange locks it again', async () => {
+    const page = b.page;
+    await holdAndSlide(page);
+    await expect(page.locator('[data-my-check]')).toHaveCount(1);
+    // Within the Exchange, it stays on.
+    await page.getByRole('link', { name: 'Back to the exchange' }).click();
+    await page.waitForURL(u => u.pathname === exchangePath());
+    await page.getByRole('link', { name: 'See Ryan’s list' }).click();
+    await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+    await openTaken(page);
+    await expect(page.locator('[data-my-check]')).toHaveCount(1, { timeout: 30_000 });
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    // Out of it (another tab), and back: locked.
+    await page.getByRole('link', { name: 'My List' }).click();
+    await page.waitForURL(u => u.pathname === '/my-list');
+    await page.goBack();
+    await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+    await openTaken(page);
+    await expect(itemRow(page, SCARF).getByText('Taken')).toBeVisible({ timeout: 30_000 });
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+});
+
+test('a Maybe goes to May’s own Giving List and never into Claims(W)', async () => {
+    const page = b.page;
+    const before = (await hushClaims(wishlistId)).items.map(i => i.id).sort();
+    await page.getByRole('button', { name: `Claim ${MUG}` }).click();
+    const sheet = page.getByRole('dialog', { name: 'Claim it' });
+    await sheet.getByRole('button', { name: 'Not sure yet? Save as a Maybe' }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByRole('status').filter({ hasText: `Saved “${MUG}” as a Maybe.` })).toBeVisible();
+
+    givingId = await page.evaluate(acct => localStorage.getItem(`hush:giving:${acct}`), b.hush.accountId);
+    expect(givingId).toMatch(/^l\//);
+    await expect
+        .poll(async () => (await djibbPull(b.hush.token, givingId)).items.map(i => i.name), { timeout: 30_000 })
+        .toEqual([MUG]);
+    const { root } = await djibbPull(b.hush.token, givingId);
+    expect(root.description).toMatch(/^Hush: giving$/m);
+    expect(root.workspace_id ?? null).toBe(null);
+    expect(Object.keys(root.authorization_rules?.authorized_accounts ?? {})).toEqual([b.hush.accountId]);
+    await expect.poll(async () => djibbCatalog(b.hush), { timeout: 30_000 }).toContain(givingId);
+
+    // Claims(W) is untouched: the mug is still wanted, for everyone.
+    expect((await hushClaims(wishlistId)).items.map(i => i.id).sort()).toEqual(before);
+    expect(await rowsFor(MUG)).toEqual([]);
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(MUG)).toBeVisible();
+
+    // The giftee can't read it at all.
+    const ryanReads = await djibbPull(org.hush.token, givingId).catch(() => ({ root: undefined, items: [] }));
+    expect(ryanReads.root).toBeUndefined();
+    expect(ryanReads.items).toEqual([]);
+
+    // The claim sheet now says so.
+    await page.getByRole('button', { name: `Claim ${MUG}` }).click();
+    await expect(sheet.getByText('It’s one of your Maybes.')).toBeVisible();
+    await sheet.getByRole('button', { name: 'Close' }).click();
+});
+
+test('Giving: hidden until hold-and-slide, grouped by person with a total, and locks again on leaving', async () => {
+    const page = b.page;
+    await page.getByRole('link', { name: 'Giving' }).click();
+    await page.waitForURL(u => u.pathname === '/giving');
+    await expect(page.getByText('Only you can see this')).toBeVisible();
+    await expect(page.getByText(SCARF)).toHaveCount(0);
+    await expect(page.getByText(MUG)).toHaveCount(0);
+
+    await holdAndSlide(page);
+    const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
+    await expect(ryan.getByText(SCARF)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('About $20')).toBeVisible();
+    const maybes = page.getByRole('list', { name: 'Maybe' });
+    await expect(maybes.getByText(MUG)).toBeVisible();
+    await expect(maybes.getByText('for Ryan · $15')).toBeVisible();
+
+    await page.getByRole('link', { name: 'My List' }).click();
+    await page.waitForURL(u => u.pathname === '/my-list');
+    await page.getByRole('link', { name: 'Giving' }).click();
+    await page.waitForURL(u => u.pathname === '/giving');
+    await expect(page.getByText('Only you can see this')).toBeVisible();
+    await expect(page.getByText(SCARF)).toHaveCount(0);
+});
+
+test('claiming a Maybe goes through the normal claim sheet; then it’s a claim, not a Maybe', async () => {
+    const page = b.page;
+    await holdAndSlide(page);
+    await page.getByRole('list', { name: 'Maybe' }).getByRole('link', { name: `Claim ${MUG}` }).click();
+    await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+    const sheet = page.getByRole('dialog', { name: 'Claim it' });
+    await expect(sheet.getByText('It’s one of your Maybes.')).toBeVisible({ timeout: 30_000 });
+    await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect.poll(async () => (await rowsFor(MUG)).map(r => r.value.value), { timeout: 30_000 }).toEqual([1]);
+
+    await page.getByRole('link', { name: 'Giving' }).click();
+    await page.waitForURL(u => u.pathname === '/giving');
+    await holdAndSlide(page);
+    const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
+    await expect(ryan.getByText(MUG)).toBeVisible({ timeout: 30_000 });
+    await expect(ryan.getByText(SCARF)).toBeVisible();
+    await expect(page.getByText('About $35')).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Maybe' })).toHaveCount(0);
+    // The Maybe's row stays on her own list (for the gift tracker, GH #226).
+    expect((await djibbPull(b.hush.token, givingId)).items.map(i => i.name)).toEqual([MUG]);
+});

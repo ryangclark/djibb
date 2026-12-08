@@ -4,8 +4,9 @@
  * from the list's items and the rows of its Claims entity (Hush ADR 0003,
  * GH #90, #112, #118). Pure: no djibb, no storage; the clock and the time
  * zone are handed in. S6 rendered claim, Taken and "1 of 2"; S8 renders
- * the rest (Unclaim, given, changed, over-claimed, removed); S9 and S13
- * reuse it.
+ * the rest (Unclaim, given, changed, over-claimed, removed); S9 adds the
+ * ✓ lock's view (`lockedView`) and the Giving tab (`givingView`, with a
+ * rough `approxTotal`); S13 reuses it.
  *
  * Every state is derived, never set by a giver, and the giftee learns
  * nothing from any of it: they never hold Claims(W), so none of this runs
@@ -458,4 +459,265 @@ export function claimLine(s) {
 /** @param {number} n */
 function youGave(n) {
 	return n > 1 ? `You gave ${n}` : 'You gave this';
+}
+
+/**
+ * The list as any other giver reads it: what the ✓ lock shows while it's
+ * off (Hush ADR 0005, GH #115, S9). My live claims count among the others
+ * (so "Taken", "1 of 2 claimed" and "Still open · 2 so far" read the same
+ * either way), nothing says any of them is mine, and the items only my
+ * claims bring here (removed from the list) aren't listed at all.
+ *
+ * @param {ItemState[]} states From `giverView`.
+ * @returns {ItemState[]}
+ */
+export function lockedView(states) {
+	return states
+		.filter((s) => !s.removed)
+		.map((s) => ({
+			...s,
+			others: s.others + s.mine.filter((m) => m.status === 'claimed').length,
+			mine: [],
+			myRetracted: []
+		}));
+}
+
+/**
+ * @typedef {object} ApproxPrice
+ * @property {number} amount
+ * @property {string} symbol The currency symbol it was typed with, or `''`.
+ */
+
+/** @param {string} text */
+function readAmount(text) {
+	// "1,299" and "1,299.99": thousands; "12,50": a decimal comma.
+	const n = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text)
+		? text.replaceAll(',', '')
+		: text.replace(',', '.');
+	return Number(n);
+}
+
+/**
+ * A rough amount from an item's `Price:` line, which is free text as typed
+ * (Hush ADR 0001): "$40", "about £25", "$20-30" (the middle), or `null`
+ * when it holds no number.
+ *
+ * @param {string} price
+ * @returns {ApproxPrice | null}
+ */
+export function approxPrice(price) {
+	const nums = [...price.matchAll(/\d[\d,]*(?:\.\d+)?/g)];
+	if (nums.length === 0) return null;
+	const symbol = /[$€£¥₹]/.exec(price)?.[0] ?? '';
+	const first = readAmount(nums[0][0]);
+	if (!Number.isFinite(first)) return null;
+	if (nums.length > 1) {
+		const between = price.slice(
+			/** @type {number} */ (nums[0].index) + nums[0][0].length,
+			nums[1].index
+		);
+		if (/^\s*[$€£¥₹]?\s*(?:-|–|—|to)\s*[$€£¥₹]?\s*$/i.test(between)) {
+			const second = readAmount(nums[1][0]);
+			if (Number.isFinite(second)) return { amount: (first + second) / 2, symbol };
+		}
+	}
+	return { amount: first, symbol };
+}
+
+/**
+ * @typedef {object} ApproxTotal
+ * @property {number} amount
+ * @property {string | null} symbol `null`: prices in more than one currency.
+ * @property {number} priced How many entries had a readable price.
+ * @property {number} unpriced How many didn't.
+ */
+
+/**
+ * A rough total of price × count, marked approximate wherever it's shown
+ * (GH #123): prices are free text.
+ *
+ * @param {{ price: string, count: number }[]} entries
+ * @returns {ApproxTotal}
+ */
+export function approxTotal(entries) {
+	let amount = 0;
+	let priced = 0;
+	let unpriced = 0;
+	/** @type {Set<string>} */
+	const symbols = new Set();
+	for (const e of entries) {
+		const p = approxPrice(e.price);
+		if (!p) {
+			unpriced += 1;
+			continue;
+		}
+		priced += 1;
+		amount += p.amount * Math.max(1, e.count);
+		if (p.symbol) symbols.add(p.symbol);
+	}
+	const symbol = symbols.size > 1 ? null : ([...symbols][0] ?? '');
+	return { amount, symbol, priced, unpriced };
+}
+
+/**
+ * "About $55 · 1 without a price", or `''` with nothing priced.
+ *
+ * @param {ApproxTotal} t
+ */
+export function totalLine(t) {
+	if (t.priced === 0) return '';
+	const n = Math.round(t.amount).toLocaleString('en-US');
+	const about = t.symbol === null ? `About ${n}, mixed currencies` : `About ${t.symbol}${n}`;
+	return t.unpriced ? `${about} · ${t.unpriced} without a price` : about;
+}
+
+/**
+ * One Claims(W) the giver can read, with what they know of it, for the
+ * Giving tab.
+ *
+ * @typedef {object} GivingSource
+ * @property {string} wishlistId W.
+ * @property {string} person Their name, in the latest Exchange that brings W.
+ * @property {string | null} href Their list's page there.
+ * @property {Row[]} items The list as the giver browses it.
+ * @property {ClaimRow[]} claimRows
+ * @property {ReadonlyMap<string, number | null>} mine As for `giverView`.
+ * @property {ReadonlySet<string>} given Rows the service says are given.
+ */
+
+/**
+ * One of my claims, as the Giving tab lists it.
+ *
+ * @typedef {object} GivingClaim
+ * @property {string} id The claim row.
+ * @property {string} itemId
+ * @property {string} name The item's name now, or its snapshot's.
+ * @property {string} price Likewise.
+ * @property {number} count
+ * @property {string} note
+ * @property {ClaimStatus} status `claimed` or `given`.
+ * @property {boolean} removed The item is gone from their list.
+ * @property {string | null} exchangeId
+ * @property {string} person
+ * @property {string | null} href
+ */
+
+/**
+ * @typedef {object} GivingPerson
+ * @property {string} wishlistId
+ * @property {string} person
+ * @property {string | null} href
+ * @property {GivingClaim[]} claims My live claims for them.
+ * @property {ApproxTotal} total
+ */
+
+/**
+ * @typedef {object} GivingMaybe
+ * @property {string} id The Giving List row.
+ * @property {string} wishlistId
+ * @property {string} itemId
+ * @property {string} name The item's name now, or as saved.
+ * @property {string} price Likewise.
+ * @property {string} person
+ * @property {string | null} href Their list's page, or `null` when I can't
+ *   read it now (no way to claim it from here).
+ * @property {boolean | null} onList Still on their list; `null`: can't tell.
+ */
+
+/**
+ * The Giving tab (Hush ADR 0005 GH #123, S9): everything I've claimed, for
+ * everyone, in every Exchange, grouped by person with a rough total; then
+ * my Maybes. Every claim's state comes from `giverView`, read with every
+ * Exchange's date I know, so last year's claims read given.
+ *
+ * - **People**: my claimed (live) claims, one group per W, alphabetical.
+ *   Claims(W) is shared by every Exchange that brings W, so each claim is
+ *   listed once however many Exchanges I share with them.
+ * - **Given**: my given claims, apart and out of the totals.
+ * - **Maybes**: rows of my own Giving List whose item I have no claimed or
+ *   given claim on. Someone else's claim doesn't hide one, and a Maybe
+ *   changes nothing for anyone else: it never touches Claims(W). Unclaiming
+ *   brings it back.
+ *
+ * @param {{
+ *   sources: GivingSource[],
+ *   maybes: import('$lib/giving/givingList.js').GivingEntry[],
+ *   dates: Record<string, string | null>,
+ *   timeZones: Record<string, string | null>,
+ *   timeZone?: string,
+ *   now: Date
+ * }} input
+ * @returns {{ people: GivingPerson[], given: GivingClaim[], maybes: GivingMaybe[] }}
+ */
+export function givingView({ sources, maybes, dates, timeZones, timeZone, now }) {
+	/** @type {GivingPerson[]} */
+	const people = [];
+	/** @type {GivingClaim[]} */
+	const given = [];
+	/** Items I have a claimed or given claim on: `<W> <item>`. */
+	const claimedItems = new Set();
+	const seen = new Set();
+	for (const src of sources) {
+		if (seen.has(src.wishlistId)) continue;
+		seen.add(src.wishlistId);
+		const states = giverView(
+			src.items,
+			src.claimRows,
+			{ id: '', dates, timeZones, timeZone, given: src.given },
+			now,
+			src.mine
+		);
+		/** @type {GivingClaim[]} */
+		const live = [];
+		for (const s of states) {
+			for (const m of s.mine) {
+				claimedItems.add(`${src.wishlistId} ${s.id}`);
+				const claim = {
+					id: m.id,
+					itemId: s.id,
+					name: s.row ? s.row.name : (m.snapshot?.name ?? s.name),
+					price: s.row ? s.row.fields.price : (m.snapshot?.price ?? ''),
+					count: m.count,
+					note: m.note,
+					status: m.status,
+					removed: s.removed,
+					exchangeId: m.exchangeId,
+					person: src.person,
+					href: src.href
+				};
+				(m.status === 'claimed' ? live : given).push(claim);
+			}
+		}
+		if (live.length) {
+			people.push({
+				wishlistId: src.wishlistId,
+				person: src.person,
+				href: src.href,
+				claims: live,
+				total: approxTotal(live)
+			});
+		}
+	}
+	people.sort((a, b) => a.person.localeCompare(b.person, undefined, { sensitivity: 'base' }));
+
+	/** @type {GivingMaybe[]} */
+	const outMaybes = [];
+	for (const m of maybes) {
+		const { wishlistId, itemId } = m.record;
+		if (!wishlistId || !itemId) continue;
+		if (claimedItems.has(`${wishlistId} ${itemId}`)) continue;
+		const src = sources.find((s) => s.wishlistId === wishlistId) ?? null;
+		const row = src?.items.find((r) => r.id === itemId) ?? null;
+		outMaybes.push({
+			id: m.id,
+			wishlistId,
+			itemId,
+			name: row ? row.name : m.name,
+			price: row ? row.fields.price : m.record.price,
+			person: src?.person || m.record.forName,
+			href: src?.href ?? null,
+			onList: src ? Boolean(row) : null
+		});
+	}
+	return { people, given, maybes: outMaybes };
 }

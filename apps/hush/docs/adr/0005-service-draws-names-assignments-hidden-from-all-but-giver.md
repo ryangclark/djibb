@@ -1,6 +1,6 @@
 # ADR 0005: The service draws names; each assignment is visible only to its giver
 
-- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build)
+- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build); the ✓ lock and Giving as built in S9 (GH #137)
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change)
 - **Decided in:** GH #92 (map: GH #76). Builds on Hush ADR 0002 (the service owns hidden entities).
@@ -102,3 +102,11 @@ The djibb client keeps a local copy of every List it has opened (claims, Maybes,
 
 - **Pending assignments.** When names are drawn before a slot's person has joined, that slot's assignment waits in the roster, which has no members, so only the service can read it. When the person joins, the service moves it into their inbox, and their next open shows the name opening.
 - **The seen mark is the service's.** "Got it" on the name-opening splash calls the service, which marks that assignment item in the inbox. The unbind dialog (GH #117) and the one-time splash (GH #122) read that mark. The client keeps no seen-state of its own.
+
+## Amendment: the ✓ lock, Giving and Maybes as built (S9, GH #137)
+
+- **The lock's scope.** One per Exchange (its people's lists included) and one for the Giving tab. Moving between people in one Exchange keeps "kept on"; any navigation outside the scope forgets it. While off, a list reads exactly as another giver sees it: your claims count among the others, and items only your claims bring ("Gone from their list") aren't listed.
+- **The control.** An unlock-style track under the list's header. A press peeks only after 200 ms, so a tap never flashes the ✓s. Auto-off turns them off where they start off (assigned Exchanges, Giving) after 3 minutes idle or when Hush goes to the background; it ends a peek anywhere and never turns them on. The screen-reader toggle is a visually hidden "Show my claims" switch beside the track, shown when it has keyboard focus. Not yet also in an Exchange menu, since the Exchange has no ⋮ menu yet.
+- **The Giving List.** Maybes live in a List the giver owns, unfiled, with no other members, found in their own catalog by a `Hush: giving` line (not `maybe`: the same List will hold the gift tracker, GH #226). It is never adopted by name, and one filed under a Workspace is never used. It has no sections (GH #97); each row is one item (`GivingRow`: the giver's note, then `For:`, `Wishlist:`, `Item id:`, `Exchange:`, `Link:`, `Price:`). A row whose item the giver hasn't claimed reads as a Maybe; once claimed, the same row stays, as that claim's private companion. A Maybe is saved from the claim sheet ("Not sure yet? Save as a Maybe"); claiming one opens the normal claim sheet on that person's list.
+- **Room for the gift tracker (GH #226).** A stage goes on that same row as a `Stage:` line, which every reader from S9 on keeps in place, and the row's notes are already the private per-gift note. Rows match claims by Wishlist and item, not by claim row, so a raised or re-made claim keeps its stage. No migration.
+- **The total** is per person, over live claims only (given ones are listed apart), from each item's `Price:` text: the first number, the middle of a range, marked "About" and counting what had no price.

@@ -20,15 +20,29 @@
 	 * yours (`raises`: same note, same Exchange, item unchanged) or makes a
 	 * separate one (a different note needs its own row).
 	 *
+	 * Not sure yet? "Save as a Maybe" (S9, with `onmaybe`) keeps it on your
+	 * own Giving List instead: nobody else sees it and it marks nothing as
+	 * taken. One that's already a Maybe says so.
+	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState,
 	 *   giftee: string,
 	 *   onclaim: (claim: { count: number, note: string }) => Promise<string | null>,
 	 *   raises?: (note: string) => boolean,
+	 *   maybe?: boolean,
+	 *   onmaybe?: () => Promise<string | null>,
 	 *   onclose: () => void
 	 * }}
 	 */
-	let { item, giftee, onclaim, raises = () => false, onclose } = $props();
+	let {
+		item,
+		giftee,
+		onclaim,
+		raises = () => false,
+		maybe = false,
+		onmaybe,
+		onclose
+	} = $props();
 
 	/** @type {Sheet | undefined} */
 	let sheet = $state();
@@ -79,6 +93,14 @@
 		if (!error) sheet?.close();
 	}
 
+	async function saveMaybe() {
+		if (!onmaybe) return;
+		saving = true;
+		error = await onmaybe();
+		saving = false;
+		if (!error) sheet?.close();
+	}
+
 	const stepper =
 		'grid size-11 place-items-center rounded-full edge-bold bg-card text-ink disabled:opacity-40';
 </script>
@@ -105,6 +127,9 @@
 		<Note tone="warn" role="status">
 			Already taken. Claim anyway if you’ve already got one.
 		</Note>
+	{/if}
+	{#if maybe && yours === 0}
+		<Note role="status">It’s one of your Maybes.</Note>
 	{/if}
 
 	{#if want !== null && want > 1}
@@ -174,4 +199,12 @@
 	<Button type="submit" size="lg" wide class="mt-1" disabled={saving}>
 		{yours > 0 ? 'Claim another' : item.taken ? 'Claim anyway' : 'Claim'}
 	</Button>
+	{#if onmaybe && !maybe && yours === 0}
+		<Button variant="outline" wide disabled={saving} onclick={saveMaybe}>
+			Not sure yet? Save as a Maybe
+		</Button>
+		<p class="-mt-1 text-center text-xs font-medium text-soft">
+			Only you can see your Maybes. It isn’t claimed until you claim it.
+		</p>
+	{/if}
 </Sheet>

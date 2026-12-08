@@ -1,5 +1,7 @@
 <script>
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { claimsLock } from '$lib/claims/lock.svelte.js';
+	import { scopeOf } from '$lib/claims/lock.js';
 	import { page } from '$app/state';
 	import { onDestroy } from 'svelte';
 	import { getSessionState } from '$lib/session.svelte';
@@ -36,6 +38,15 @@
 
 	$effect(() => {
 		if (session.expired) toSignIn(true);
+	});
+
+	// The ✓ lock (Hush ADR 0005): leaving the Exchange or the Giving tab it
+	// was unlocked in locks it again. A screen enters its own scope as it
+	// opens, so this only ever forgets.
+	afterNavigate(({ to }) => {
+		if (to && scopeOf(to.url.pathname) !== claimsLock.state.scope) {
+			claimsLock.send({ type: 'leave' });
+		}
 	});
 
 	if (credential && usable) {

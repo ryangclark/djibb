@@ -1,12 +1,17 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
 import {
+	approxPrice,
+	approxTotal,
 	claimLine,
 	claimStatus,
+	givingView,
 	giverView,
 	localDate,
+	lockedView,
 	namedLine,
-	raiseTarget
+	raiseTarget,
+	totalLine
 } from './giverView.js';
 import {
 	emptyClaimRecord,
@@ -622,3 +627,245 @@ describe('raiseTarget: claiming again raises your own row (GH #118)', () => {
 		expect(raiseTarget(view([claim('c1', 'i/a')], new Map()), '', EX)).toBeNull();
 	});
 });
+
+describe('lockedView (the ✓ lock, ADR 0005 GH #115)', () => {
+	const mine = new Map([['c1', 1]]);
+
+	it('reads my claim as anyone else’s: taken shows, “You’re getting this” doesn’t', () => {
+		const [s] = lockedView(giverView([item('i/a')], [claim('c1', 'i/a')], exchange, NOW, mine));
+		expect(s.mine).toEqual([]);
+		expect(s.taken).toBe(true);
+		expect(claimLine(s)).toBe('Taken');
+	});
+
+	it('counts my claim among the others, so the numbers don’t change', () => {
+		const states = giverView(
+			[item('i/a', { count: 3 }), item('i/open', { count: null })],
+			[claim('c1', 'i/a'), claim('c2', 'i/open'), claim('c3', 'i/open')],
+			exchange,
+			NOW,
+			new Map([
+				['c1', 1],
+				['c2', 1]
+			])
+		);
+		const [a, open] = lockedView(states);
+		expect(claimLine(a)).toBe('1 of 3 claimed');
+		expect(claimLine(open)).toBe('Still open · 2 so far');
+		expect(open.others).toBe(2);
+	});
+
+	it('hides what only my claims bring: removed items, my given ones', () => {
+		const states = giverView(
+			[item('i/a')],
+			[claim('c1', 'i/gone', { snapshot: { name: 'Gone' } }), claim('c2', 'i/a', { exchangeId: OTHER })],
+			exchange,
+			NOW,
+			new Map([
+				['c1', 1],
+				['c2', 1]
+			])
+		);
+		const locked = lockedView(states);
+		expect(locked.map((s) => s.id)).toEqual(['i/a']);
+		expect(claimLine(locked[0])).toBe('');
+	});
+});
+
+describe('approxPrice and approxTotal', () => {
+	it('reads a rough amount from a price as typed', () => {
+		expect(approxPrice('$40')).toEqual({ amount: 40, symbol: '$' });
+		expect(approxPrice('about £25.50')).toEqual({ amount: 25.5, symbol: '£' });
+		expect(approxPrice('$1,299')).toEqual({ amount: 1299, symbol: '$' });
+		expect(approxPrice('€12,50')).toEqual({ amount: 12.5, symbol: '€' });
+		expect(approxPrice('$20-30')).toEqual({ amount: 25, symbol: '$' });
+		expect(approxPrice('20 to 40')).toEqual({ amount: 30, symbol: '' });
+		expect(approxPrice('cheap')).toBe(null);
+		expect(approxPrice('')).toBe(null);
+	});
+
+	it('sums price × count, and says what it couldn’t price', () => {
+		const t = approxTotal([
+			{ price: '$20', count: 2 },
+			{ price: 'about $15', count: 1 },
+			{ price: '', count: 1 }
+		]);
+		expect(t).toEqual({ amount: 55, symbol: '$', priced: 2, unpriced: 1 });
+		expect(totalLine(t)).toBe('About $55 · 1 without a price');
+	});
+
+	it('says nothing with no prices, and no symbol for mixed currencies', () => {
+		expect(totalLine(approxTotal([{ price: '', count: 1 }]))).toBe('');
+		const mixed = approxTotal([
+			{ price: '$20', count: 1 },
+			{ price: '£10', count: 1 }
+		]);
+		expect(mixed.symbol).toBe(null);
+		expect(totalLine(mixed)).toBe('About 30, mixed currencies');
+	});
+});
+
+describe('givingView (the Giving tab, GH #123)', () => {
+	const W1 = 'l/MayWishlistAAAAAAAAAA';
+	const W2 = 'l/JoeWishlistAAAAAAAAAA';
+	const context = { dates: exchange.dates, timeZones: {}, timeZone: 'UTC' };
+
+	/** @param {Partial<import('./giverView.js').GivingSource>} o */
+	const source = (o) => ({
+		wishlistId: W1,
+		person: 'Aunt May',
+		href: '/exchanges/x/people/may',
+		items: [],
+		claimRows: [],
+		mine: new Map(),
+		given: new Set(),
+		...o
+	});
+
+	/**
+	 * @param {string} id
+	 * @param {string} wishlistId
+	 * @param {string} itemId
+	 * @param {{ name?: string, price?: string, forName?: string }} [o]
+	 */
+	const maybe = (id, wishlistId, itemId, { name = itemId, price = '', forName = 'Someone' } = {}) => ({
+		id,
+		name,
+		record: {
+			...emptyGivingRowLike(),
+			forName,
+			wishlistId,
+			itemId,
+			price
+		}
+	});
+
+	it('groups my live claims by person, alphabetical, each with an approximate total', () => {
+		const out = givingView({
+			sources: [
+				source({
+					wishlistId: W2,
+					person: 'Cousin Joe',
+					items: [item('i/kite', { name: 'Kite', price: '$30' })],
+					claimRows: [claim('j1', 'i/kite'), claim('other', 'i/kite')],
+					mine: new Map([['j1', 1]])
+				}),
+				source({
+					items: [
+						item('i/scarf', { name: 'Scarf', price: '$20', count: 3 }),
+						item('i/mug', { name: 'Mug', price: '' })
+					],
+					claimRows: [claim('m1', 'i/scarf', { count: 2, note: 'blue' }), claim('m2', 'i/mug')],
+					mine: new Map([
+						['m1', 2],
+						['m2', 1]
+					])
+				})
+			],
+			maybes: [],
+			...context,
+			now: NOW
+		});
+		expect(out.people.map((p) => p.person)).toEqual(['Aunt May', 'Cousin Joe']);
+		const [may, joe] = out.people;
+		expect(may.claims.map((c) => [c.name, c.count, c.note, c.status])).toEqual([
+			['Scarf', 2, 'blue', 'claimed'],
+			['Mug', 1, '', 'claimed']
+		]);
+		expect(totalLine(may.total)).toBe('About $40 · 1 without a price');
+		expect(joe.claims.map((c) => c.id)).toEqual(['j1']);
+		expect(may.href).toBe('/exchanges/x/people/may');
+	});
+
+	it('keeps given claims apart, out of the totals; retracted ones are nowhere', () => {
+		const out = givingView({
+			sources: [
+				source({
+					items: [item('i/scarf', { name: 'Scarf', price: '$20' }), item('i/mug', { name: 'Mug' })],
+					claimRows: [
+						claim('old', 'i/scarf', { exchangeId: OTHER }),
+						claim('gone', 'i/mug', { count: 0 })
+					],
+					mine: new Map([
+						['old', 1],
+						['gone', 0]
+					])
+				})
+			],
+			maybes: [],
+			...context,
+			now: NOW
+		});
+		expect(out.people).toEqual([]);
+		expect(out.given.map((g) => [g.person, g.name, g.status])).toEqual([['Aunt May', 'Scarf', 'given']]);
+	});
+
+	it('names a claim on a removed item from its snapshot', () => {
+		const out = givingView({
+			sources: [
+				source({
+					claimRows: [claim('m1', 'i/gone', { snapshot: { name: 'Old lamp', price: '$50' } })],
+					mine: new Map([['m1', 1]])
+				})
+			],
+			maybes: [],
+			...context,
+			now: NOW
+		});
+		expect(out.people[0].claims[0]).toMatchObject({ name: 'Old lamp', price: '$50', removed: true });
+	});
+
+	it('Maybes: shown until I claim the item; named from their list when it’s readable', () => {
+		const sources = [
+			source({
+				items: [item('i/scarf', { name: 'Wool scarf', price: '$25' }), item('i/mug', { name: 'Mug' })],
+				claimRows: [claim('m1', 'i/mug'), claim('theirs', 'i/scarf')],
+				mine: new Map([['m1', 1]])
+			})
+		];
+		const out = givingView({
+			sources,
+			maybes: [
+				maybe('g1', W1, 'i/scarf', { name: 'Scarf', price: '$20' }),
+				maybe('g2', W1, 'i/mug', { name: 'Mug' }),
+				maybe('g3', W2, 'i/kite', { name: 'Kite', forName: 'Cousin Joe' })
+			],
+			...context,
+			now: NOW
+		});
+		expect(out.maybes.map((m) => [m.id, m.name, m.price, m.person, m.href, m.onList])).toEqual([
+			['g1', 'Wool scarf', '$25', 'Aunt May', '/exchanges/x/people/may', true],
+			// No readable source: what was saved, and no way to claim from here.
+			['g3', 'Kite', '', 'Cousin Joe', null, null]
+		]);
+		// Someone else's claim on the scarf doesn't hide my Maybe, and the
+		// Maybe changes nothing about it.
+		expect(out.people[0].claims.map((c) => c.id)).toEqual(['m1']);
+	});
+
+	it('a Maybe comes back when I unclaim; a given claim keeps it away', () => {
+		const run = (/** @type {import('./giverView.js').ClaimRow} */ row, /** @type {number} */ count) =>
+			givingView({
+				sources: [source({ items: [item('i/scarf')], claimRows: [row], mine: new Map([[row.id, count]]) })],
+				maybes: [maybe('g1', W1, 'i/scarf')],
+				...context,
+				now: NOW
+			}).maybes.length;
+		expect(run(claim('m1', 'i/scarf', { count: 0 }), 0)).toBe(1);
+		expect(run(claim('m1', 'i/scarf', { exchangeId: OTHER }), 1)).toBe(0);
+	});
+});
+
+/** @returns {import('$lib/records/givingRow.js').GivingRow} */
+function emptyGivingRowLike() {
+	return {
+		notes: '',
+		forName: '',
+		wishlistId: null,
+		itemId: null,
+		exchangeId: null,
+		link: '',
+		price: '',
+		extra: []
+	};
+}

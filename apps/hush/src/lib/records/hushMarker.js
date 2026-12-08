@@ -2,8 +2,9 @@
 /**
  * HushMarker: the `Hush: <kind>` line that marks a person's own Lists, so
  * their client can find them in their own catalog (`GET /entities`) on any
- * device (Hush ADR 0002 amendment, GH #125). v1 kinds: `wishlist` (S3);
- * later `maybe`. Client-scoped slots (GH #126) would replace this.
+ * device (Hush ADR 0002 amendment, GH #125). v1 kinds: `wishlist` (S3) and
+ * `giving` (S9: the Giving List, where Maybes live; ADR 0005's S9
+ * amendment). Client-scoped slots (GH #126) would replace this.
  *
  * The marker says only "Hush made this for its owner". It carries no trust:
  * the catalog already lists only Lists the caller owns.
