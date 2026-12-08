@@ -43,6 +43,9 @@
 	 * @typedef {import('$lib/exchange/exchange.js').FoundExchange} FoundExchange
 	 */
 
+	/** How long after every reconcile answers to wait on lists still loading. */
+	const SETTLE_MS = 5_000;
+
 	const subscriptions = getEntitySubscriptions();
 	const accountId = tokenStore.read()?.accountId ?? null;
 	claimsLock.send({ type: 'enter', scope: 'giving' });
@@ -131,6 +134,19 @@
 		return h && h.data[id] ? h.data : null;
 	};
 
+	// Every reconcile has answered, plus a grace period for the lists they
+	// name to load. After that a list that still hasn't (deleted, or
+	// unreadable) no longer holds back the person's claims.
+	const answered = $derived(
+		exchanges !== null && exchanges.every((e) => views.has(e.id))
+	);
+	let settled = $state(false);
+	$effect(() => {
+		if (!answered) return;
+		const timer = setTimeout(() => (settled = true), exchanges?.length ? SETTLE_MS : 0);
+		return () => clearTimeout(timer);
+	});
+
 	const gathered = $derived.by(() => {
 		const list = (exchanges ?? []).map((e) => {
 			const settings = parseExchangeSettings(e.description);
@@ -158,7 +174,8 @@
 				return data ? claimRows(data, id) : null;
 			},
 			storage: localStore,
-			accountId
+			accountId,
+			settled
 		});
 	});
 
@@ -172,9 +189,7 @@
 			now: new Date()
 		})
 	);
-	const ready = $derived(
-		exchanges !== null && exchanges.every((e) => views.has(e.id))
-	);
+	const ready = $derived(answered);
 	const empty = $derived(
 		tab.people.length === 0 && tab.maybes.length === 0 && tab.given.length === 0
 	);
@@ -261,7 +276,7 @@
 			>try again</button
 		>.
 	</EmptyState>
-{:else if empty && !ready}
+{:else if empty && !(ready && settled)}
 	<p class="px-4 pt-16 text-center text-sm text-soft" role="status">
 		Looking for your gifts…
 	</p>

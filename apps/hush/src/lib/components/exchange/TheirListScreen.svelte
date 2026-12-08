@@ -1,5 +1,5 @@
 <script>
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { newId } from '@djibb/protocol/id';
 	import { TextTooLongError } from '@djibb/protocol/errors';
 	import EmptyState from '$lib/components/EmptyState.svelte';
@@ -26,7 +26,7 @@
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { afterNavigate, replaceState } from '$app/navigation';
 	import ClaimsLock from '$lib/components/claims/ClaimsLock.svelte';
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
@@ -108,6 +108,9 @@
 	claimsLock.send({ type: 'enter', scope: `exchange:${suffix}` });
 	/** The item a Maybe's "Claim" (Giving tab) asked for, once. */
 	let claimAsked = $state(page.url.searchParams.get('claim'));
+
+	/** A toast while the ✓ lock is off: it never names the item (S9). */
+	const LOCKED_TOAST = 'Done.';
 
 	/** How long to wait on djibb before saying it isn't coming. */
 	const PATIENCE_MS = 10_000;
@@ -410,11 +413,18 @@
 	// the normal claim sheet, once the list and its Claims are ready.
 	// It's taken out of the URL at once, so Back or a reload never opens the
 	// sheet again; and never opened over a claim I already hold on it.
-	onMount(() => {
-		if (!page.url.searchParams.has('claim')) return;
-		const url = new URL(page.url);
+	// After the navigation lands (on a cold load too, e.g. a new tab), once
+	// the router can take a `replaceState`; it's only tidying, so a refusal
+	// is ignored.
+	afterNavigate(({ to }) => {
+		if (!to?.url.searchParams.has('claim')) return;
+		const url = new URL(to.url);
 		url.searchParams.delete('claim');
-		replaceState(url, page.state);
+		try {
+			replaceState(url, page.state);
+		} catch (err) {
+			console.warn('Could not tidy the claim request out of the URL', err);
+		}
 	});
 	$effect(() => {
 		if (!claimAsked || !canClaim || !loaded) return;
@@ -470,7 +480,7 @@
 			if (maybeFor(givingRows(h.data, h.entityId), wishlistId, item.id)) {
 				// Already saved: say so, the same words either way.
 				undo = null;
-				toast = { key: ++toastKey, message };
+				toast = { key: ++toastKey, message, hidden: LOCKED_TOAST };
 				return null;
 			}
 			const id = newId('item');
@@ -505,7 +515,10 @@
 		}
 	}
 
-	let toast = $state(/** @type {{ key: number, message: string } | null} */ (null));
+	/** `hidden`: what it says while the ✓ lock is off, when `message` names an item. */
+	let toast = $state(
+		/** @type {{ key: number, message: string, hidden?: string } | null} */ (null)
+	);
 	let toastKey = 0;
 	$effect(() => {
 		if (!toast) return;
@@ -793,8 +806,9 @@
 	{#if undo}
 		{#key undo.key}
 			<div class="max-w-full">
+				<!-- Every Undo names an item (claimed, unclaimed, a Maybe): neutral while locked. -->
 				<UndoToast
-					message={undo.message}
+					message={claimsLock.showing ? undo.message : LOCKED_TOAST}
 					onundo={undoLast}
 					ondismiss={() => (undo = null)}
 				/>
@@ -802,7 +816,9 @@
 		{/key}
 	{:else if toast}
 		{#key toast.key}
-			<div class="max-w-full"><Toast message={toast.message} /></div>
+			<div class="max-w-full">
+				<Toast message={claimsLock.showing ? toast.message : (toast.hidden ?? toast.message)} />
+			</div>
 		{/key}
 	{/if}
 </div>

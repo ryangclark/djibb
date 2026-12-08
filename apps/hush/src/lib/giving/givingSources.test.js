@@ -163,6 +163,63 @@ describe('givingSources', () => {
 		expect(out.given).toEqual([]);
 	});
 
+	it('settled: a list that never loads doesn’t take the person away; only loaded lists say what’s removed', async () => {
+		const { givingView, totalLine } = await import('$lib/claims/giverView.js');
+		const { emptyClaimRecord } = await import('$lib/records/claimRecord.js');
+		const { emptyItemFields } = await import('$lib/records/itemFields.js');
+		const row = (/** @type {string} */ id) => ({
+			id,
+			name: id,
+			description: '',
+			fields: emptyItemFields(),
+			want: { count: 1 },
+			quantity: { target_value: 1, max_value: 1, value: 0, unit: '' },
+			received: false
+		});
+		const claimOf = (/** @type {string} */ id, /** @type {string} */ itemId, /** @type {string} */ ex, /** @type {string} */ price) => ({
+			id,
+			itemId,
+			count: 1,
+			record: { ...emptyClaimRecord(), exchangeId: ex, snapshot: { name: itemId, link: '', price } }
+		});
+		const claimRowsHere = [
+			claimOf('r1', 'i/kite', OLD, '$30'), // made where the (deleted) older lens was
+			claimOf('r2', 'i/gone', NEW, '$10') // made here, and gone from the list that loaded
+		];
+		const visible = (/** @type {string} */ listId) => ({
+			claims: { [listId]: { claimsId: C, wishlistId: W } },
+			mine: { [C]: ['r1', 'r2'] },
+			known: { [C]: ['r1', 'r2'] },
+			myCounts: { [C]: { r1: 1, r2: 1 } },
+			inbox: null
+		});
+		const input = (/** @type {boolean} */ settled) => ({
+			exchanges: [
+				exchange(NEW, { listId: W, visible: visible(W) }),
+				exchange(OLD, { date: '2027-12-24', listId: LENS, visible: visible(LENS) })
+			],
+			// The older lens is deleted: it never loads.
+			readList: (/** @type {string} */ id) => /** @type {any} */ (id === W ? [row('i/scarf')] : null),
+			readClaims: () => claimRowsHere,
+			storage: new MemoryStorage(),
+			accountId: 'a/me',
+			settled
+		});
+		expect(givingSources(input(false)).sources).toEqual([]);
+		const { sources, dates, timeZones } = givingSources(input(true));
+		const out = givingView({ sources, maybes: [], dates, timeZones, now: new Date('2027-06-01T00:00:00Z') });
+		expect(out.people).toHaveLength(1);
+		expect(out.people[0].claims.map((c) => [c.id, c.status, c.removed])).toEqual([
+			['r1', 'claimed', false],
+			['r2', 'claimed', true]
+		]);
+		expect(totalLine(out.people[0].total)).toBe('About $40');
+	});
+
+	it.todo(
+		'S14 (GH #142): merging a lens with W dedupes items by master id (`resolveMaster`), not row id'
+	);
+
 	it('reads the list the person brings here, which may be a lens of W', () => {
 		const { sources } = run([
 			exchange(NEW, {

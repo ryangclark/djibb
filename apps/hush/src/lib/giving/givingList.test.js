@@ -63,7 +63,10 @@ const read = (o) => ({
 describe('privateGivingList', () => {
 	it('is the caller’s own marked List, with nobody else on it', () => {
 		expect(privateGivingList(read({}), 'a/me')).toBe(true);
-		expect(privateGivingList(read({ defaultRole: null }), 'a/me')).toBe(true);
+	});
+
+	it('fails closed on a default role it can’t see', () => {
+		expect(privateGivingList(read({ defaultRole: null }), 'a/me')).toBe(false);
 	});
 
 	it('is not one handed over to the caller with its maker still on it (planted)', () => {

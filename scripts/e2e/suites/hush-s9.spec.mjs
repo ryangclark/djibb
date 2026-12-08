@@ -106,6 +106,18 @@ async function openTaken(page) {
     if ((await fold.count()) && (await fold.getAttribute('aria-expanded')) === 'false') await fold.click();
 }
 
+/**
+ * The item names on a List, as `account` reads it; `null` while it 404s
+ * (a List just made in the browser reaches djibb a moment later).
+ */
+async function namesOn(account, listId) {
+    try {
+        return (await djibbPull(account.hush.token, listId)).items.map(i => i.name);
+    } catch {
+        return null;
+    }
+}
+
 /** Claims(W)'s rows claiming the item named `name` (by snapshot). */
 async function rowsFor(name) {
     return (await hushClaims(wishlistId)).items.filter(i => (i.description ?? '').includes(`Item: ${name}`));
@@ -199,6 +211,14 @@ test('assigned: no ✓ shows until hold-and-slide; a hold only peeks; M and Shif
     await page.keyboard.up('m');
     await expect(page.locator('[data-my-check]')).toHaveCount(0);
 
+    // A peek never sticks: leaving the window while M is held ends it,
+    // even though the page never sees the key go up.
+    await page.keyboard.down('m');
+    await expect(page.locator('[data-my-check]')).toHaveCount(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+    await page.keyboard.up('m');
+
     // Hold and slide: kept on, with the ✓. One tap turns it off.
     await holdAndSlide(page);
     await expect(scarf.getByText('You’re getting this')).toBeVisible();
@@ -247,12 +267,14 @@ test('a Maybe goes to May’s own Giving List and never into Claims(W)', async (
     const sheet = page.getByRole('dialog', { name: 'Claim it' });
     await sheet.getByRole('button', { name: 'Not sure yet? Save as a Maybe' }).click();
     await expect(sheet).toBeHidden();
-    await expect(page.getByRole('status').filter({ hasText: `Saved “${MUG}” as a Maybe.` })).toBeVisible();
+    // Locked, the Undo toast doesn't name the item.
+    await expect(page.getByRole('status').filter({ hasText: 'Done.' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: MUG })).toHaveCount(0);
 
     givingId = await page.evaluate(acct => localStorage.getItem(`hush:giving:${acct}`), b.hush.accountId);
     expect(givingId).toMatch(/^l\//);
     await expect
-        .poll(async () => (await djibbPull(b.hush.token, givingId)).items.map(i => i.name), { timeout: 30_000 })
+        .poll(async () => (await namesOn(b, givingId)), { timeout: 30_000 })
         .toEqual([MUG]);
     const { root } = await djibbPull(b.hush.token, givingId);
     expect(root.description).toMatch(/^Hush: giving$/m);
@@ -379,7 +401,7 @@ test('a Giving List someone else is on is left alone: the next Maybe goes to a f
     expect(fresh).toMatch(/^l\//);
     expect(fresh).not.toBe(givingId);
     await expect
-        .poll(async () => (await djibbPull(b.hush.token, fresh)).items.map(i => i.name), { timeout: 30_000 })
+        .poll(async () => (await namesOn(b, fresh)), { timeout: 30_000 })
         .toEqual([LAMP]);
     const { root } = await djibbPull(b.hush.token, fresh);
     expect(Object.keys(root.authorization_rules?.authorized_accounts ?? {})).toEqual([b.hush.accountId]);

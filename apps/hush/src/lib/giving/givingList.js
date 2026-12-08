@@ -142,7 +142,8 @@ export function givingLookup({ find, verify, make, forget }) {
  * @property {string | null} workspaceId
  * @property {Record<string, string | null>} accounts Every authorized
  *   account → its role.
- * @property {string | null} defaultRole What anyone else gets; `null`: not said.
+ * @property {string | null} defaultRole What anyone else gets; `null`: not
+ *   said, which counts as not private.
  * @property {number} pendingInvites Invitations not yet accepted.
  */
 
@@ -173,7 +174,8 @@ export function privateGivingList(read, accountId) {
 	const [[who, role]] = members;
 	if (who !== accountId || role !== 'owner') return false;
 	if (read.pendingInvites !== 0) return false;
-	if (read.defaultRole !== null && read.defaultRole !== 'restricted') return false;
+	// Fail closed: a default role it can't see might let anyone read it.
+	if (read.defaultRole !== 'restricted') return false;
 	const kinds = new Set(hushMarkerKinds(read.description));
 	return kinds.size === 1 && kinds.has(GIVING_KIND);
 }
