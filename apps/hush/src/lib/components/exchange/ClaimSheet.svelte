@@ -4,6 +4,7 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
+	import { claimSheetCopy, LOCKED_SHEET_NOTE } from '$lib/claims/claimSheet.js';
 
 	/**
 	 * The claim bottom sheet (Hush ADR 0003, GH #90): the item, how many
@@ -20,15 +21,35 @@
 	 * yours (`raises`: same note, same Exchange, item unchanged) or makes a
 	 * separate one (a different note needs its own row).
 	 *
+	 * Not sure yet? "Save as a Maybe" (S9, with `onmaybe`) keeps it on your
+	 * own Giving List instead: nobody else sees it and it marks nothing as
+	 * taken. One that's already a Maybe says so.
+	 *
+	 * With the ✓ lock off (`locked`), none of that shows: the sheet reads
+	 * the same for an item that's yours, a Maybe, or neither, and reminds
+	 * you to check the lock before claiming again (`claimSheetCopy`).
+	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState,
 	 *   giftee: string,
 	 *   onclaim: (claim: { count: number, note: string }) => Promise<string | null>,
 	 *   raises?: (note: string) => boolean,
+	 *   locked?: boolean,
+	 *   maybe?: boolean,
+	 *   onmaybe?: () => Promise<string | null>,
 	 *   onclose: () => void
 	 * }}
 	 */
-	let { item, giftee, onclaim, raises = () => false, onclose } = $props();
+	let {
+		item,
+		giftee,
+		onclaim,
+		raises = () => false,
+		locked = false,
+		maybe = false,
+		onmaybe,
+		onclose
+	} = $props();
 
 	/** @type {Sheet | undefined} */
 	let sheet = $state();
@@ -50,6 +71,9 @@
 	let saving = $state(false);
 	/** Will this claim raise yours, or be a separate one? */
 	const addsToYours = $derived(yours > 0 && raises(note.trim()));
+	const copy = $derived(
+		claimSheetCopy({ locked, yours, addsToYours, taken: item.taken, maybe })
+	);
 
 	const links = $derived(item.row?.fields.links.filter(Boolean) ?? []);
 	const meta = $derived(
@@ -79,6 +103,14 @@
 		if (!error) sheet?.close();
 	}
 
+	async function saveMaybe() {
+		if (!onmaybe) return;
+		saving = true;
+		error = await onmaybe();
+		saving = false;
+		if (!error) sheet?.close();
+	}
+
 	const stepper =
 		'grid size-11 place-items-center rounded-full edge-bold bg-card text-ink disabled:opacity-40';
 </script>
@@ -94,17 +126,16 @@
 		{/if}
 	</div>
 
-	{#if yours > 0}
-		<Note role="status">
-			You’re already getting {yours > 1 ? yours : 'this'}.
-			{addsToYours
-				? 'Claiming again adds to yours.'
-				: 'This one will be a separate claim.'}
+	{#if copy.status}
+		<Note tone={copy.status.tone === 'warn' ? 'warn' : undefined} role="status">
+			{copy.status.text}
 		</Note>
-	{:else if item.taken}
-		<Note tone="warn" role="status">
-			Already taken. Claim anyway if you’ve already got one.
-		</Note>
+	{/if}
+	{#if copy.maybeNote}
+		<Note role="status">It’s one of your Maybes.</Note>
+	{/if}
+	{#if copy.lockNote}
+		<Note role="status">{LOCKED_SHEET_NOTE}</Note>
 	{/if}
 
 	{#if want !== null && want > 1}
@@ -172,6 +203,14 @@
 	{/if}
 
 	<Button type="submit" size="lg" wide class="mt-1" disabled={saving}>
-		{yours > 0 ? 'Claim another' : item.taken ? 'Claim anyway' : 'Claim'}
+		{copy.button}
 	</Button>
+	{#if onmaybe && copy.offerMaybe}
+		<Button variant="outline" wide disabled={saving} onclick={saveMaybe}>
+			Not sure yet? Save as a Maybe
+		</Button>
+		<p class="-mt-1 text-center text-xs font-medium text-soft">
+			Only you can see your Maybes. It isn’t claimed until you claim it.
+		</p>
+	{/if}
 </Sheet>
