@@ -2,11 +2,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	findGivingList,
+	givingLookup,
 	givingRows,
 	GIVING_NAME,
 	maybeFor,
 	newGivingItem,
-	rememberGivingList
+	privateGivingList,
+	rememberGivingList,
+	verifyGivingList
 } from './givingList.js';
 import { formatGivingRow, emptyGivingRow } from '$lib/records/givingRow.js';
 import { MemoryStorage } from '../auth/memoryStorage.test-helper.js';
@@ -16,9 +19,15 @@ const KEY = 'hush:giving:a/me';
 
 /**
  * @param {Record<string, string | null>} lists id → description (null = 404/403)
- * @param {{ names?: Record<string, string>, localWork?: string[], filed?: string[] }} [o]
+ * @param {{
+ *   names?: Record<string, string>,
+ *   localWork?: string[],
+ *   filed?: string[],
+ *   others?: Record<string, Record<string, string>>,
+ *   invites?: Record<string, number>
+ * }} [o] `others`: more members per list; `invites`: pending invites per list.
  */
-function world(lists, { names = {}, localWork = [], filed = [] } = {}) {
+function world(lists, { names = {}, localWork = [], filed = [], others = {}, invites = {} } = {}) {
 	return {
 		accountId: 'a/me',
 		storage: new MemoryStorage(),
@@ -29,11 +38,112 @@ function world(lists, { names = {}, localWork = [], filed = [] } = {}) {
 			const description = lists[id] ?? null;
 			return description === null
 				? null
-				: { description, workspaceId: filed.includes(id) ? 'w/Team' : null };
+				: {
+						description,
+						workspaceId: filed.includes(id) ? 'w/Team' : null,
+						accounts: { 'a/me': 'owner', ...(others[id] ?? {}) },
+						defaultRole: 'restricted',
+						pendingInvites: invites[id] ?? 0
+					};
 		}),
 		hasLocalWork: vi.fn((/** @type {string} */ id) => localWork.includes(id))
 	};
 }
+
+/** @param {Partial<import('./givingList.js').ListRead>} o */
+const read = (o) => ({
+	description: MARKED,
+	workspaceId: null,
+	accounts: { 'a/me': 'owner' },
+	defaultRole: 'restricted',
+	pendingInvites: 0,
+	...o
+});
+
+describe('privateGivingList', () => {
+	it('is the caller’s own marked List, with nobody else on it', () => {
+		expect(privateGivingList(read({}), 'a/me')).toBe(true);
+		expect(privateGivingList(read({ defaultRole: null }), 'a/me')).toBe(true);
+	});
+
+	it('is not one handed over to the caller with its maker still on it (planted)', () => {
+		expect(privateGivingList(read({ accounts: { 'a/me': 'owner', 'a/ryan': 'admin' } }), 'a/me')).toBe(false);
+	});
+
+	it('is not one with anyone invited, filed, readable by default, or not theirs', () => {
+		expect(privateGivingList(read({ pendingInvites: 1 }), 'a/me')).toBe(false);
+		expect(privateGivingList(read({ workspaceId: 'w/Team' }), 'a/me')).toBe(false);
+		expect(privateGivingList(read({ defaultRole: 'viewer' }), 'a/me')).toBe(false);
+		expect(privateGivingList(read({ accounts: { 'a/me': 'admin' } }), 'a/me')).toBe(false);
+		expect(privateGivingList(read({ accounts: { 'a/ryan': 'owner' } }), 'a/me')).toBe(false);
+		expect(privateGivingList(null, 'a/me')).toBe(false);
+	});
+
+	it('needs exactly one Hush kind: a Wishlist an admin marked `giving` too is not it', () => {
+		expect(privateGivingList(read({ description: 'Hush: wishlist\nHush: giving' }), 'a/me')).toBe(false);
+		expect(privateGivingList(read({ description: 'Hush: wishlist' }), 'a/me')).toBe(false);
+		expect(privateGivingList(read({ description: 'Hush: giving\nHUSH: Giving' }), 'a/me')).toBe(true);
+	});
+});
+
+describe('verifyGivingList', () => {
+	it('is ok only while private; bad once someone else is on it; unknown offline', async () => {
+		const w = world({ 'l/give': MARKED, 'l/planted': MARKED }, { others: { 'l/planted': { 'a/ryan': 'admin' } } });
+		expect(await verifyGivingList(w, 'l/give')).toBe('ok');
+		expect(await verifyGivingList(w, 'l/planted')).toBe('bad');
+		expect(await verifyGivingList(w, 'l/gone')).toBe('bad');
+		w.readDescription.mockRejectedValueOnce(new Error('offline'));
+		expect(await verifyGivingList(w, 'l/give')).toBe('unknown');
+	});
+
+	it('trusts one made on this device that hasn’t reached djibb yet', async () => {
+		const w = world({ 'l/new': null }, { localWork: ['l/new'] });
+		expect(await verifyGivingList(w, 'l/new')).toBe('ok');
+	});
+});
+
+describe('givingLookup', () => {
+	/** @param {(string | null)[]} finds */
+	function deps(finds, verdicts = /** @type {Record<string, 'ok' | 'bad' | 'unknown'>} */ ({})) {
+		return {
+			find: vi.fn(async () => finds.shift() ?? null),
+			verify: vi.fn(async (/** @type {string} */ _a, /** @type {string} */ id) => verdicts[id] ?? 'ok'),
+			make: vi.fn(async () => 'l/made'),
+			forget: vi.fn()
+		};
+	}
+
+	it('remembers “none” for the session, so screens don’t rescan the catalog', async () => {
+		const d = deps([null]);
+		const lookup = givingLookup(d);
+		expect(await lookup.locate('a/me')).toBe(null);
+		expect(await lookup.locate('a/me')).toBe(null);
+		expect(d.find).toHaveBeenCalledTimes(1);
+	});
+
+	it('makes one on the first write, once, and then finds it', async () => {
+		const d = deps([null, null]);
+		const lookup = givingLookup(d);
+		await lookup.locate('a/me');
+		const [a, b] = await Promise.all([lookup.forWrite('a/me', null), lookup.forWrite('a/me', null)]);
+		expect([a, b]).toEqual(['l/made', 'l/made']);
+		expect(d.make).toHaveBeenCalledTimes(1);
+	});
+
+	it('checks the List in hand before writing, and leaves a planted one for a fresh one', async () => {
+		const d = deps([null], { 'l/planted': 'bad' });
+		const lookup = givingLookup(d);
+		expect(await lookup.forWrite('a/me', 'l/give')).toBe('l/give');
+		expect(d.verify).toHaveBeenCalledWith('a/me', 'l/give');
+		expect(await lookup.forWrite('a/me', 'l/planted')).toBe('l/made');
+		expect(d.forget).toHaveBeenCalledWith('a/me');
+	});
+
+	it('won’t write when it can’t check', async () => {
+		const lookup = givingLookup(deps([], { 'l/give': 'unknown' }));
+		await expect(lookup.forWrite('a/me', 'l/give')).rejects.toThrow(/offline/);
+	});
+});
 
 describe('findGivingList', () => {
 	it('finds the List marked `Hush: giving` in the owner’s catalog, and remembers it', async () => {
@@ -55,6 +165,22 @@ describe('findGivingList', () => {
 		const w = world({ 'l/filed': MARKED, 'l/ok': MARKED }, { filed: ['l/filed'] });
 		expect(await findGivingList(w)).toBe('l/ok');
 		expect(await findGivingList(world({ 'l/filed': MARKED }, { filed: ['l/filed'] }))).toBe(null);
+	});
+
+	it('never adopts a planted one (another member still on it, or someone invited)', async () => {
+		const planted = world(
+			{ 'l/planted': MARKED, 'l/invited': MARKED },
+			{ names: { 'l/planted': GIVING_NAME }, others: { 'l/planted': { 'a/ryan': 'admin' } }, invites: { 'l/invited': 1 } }
+		);
+		expect(await findGivingList(planted)).toBe(null);
+		expect(planted.storage.getItem(KEY)).toBe(null);
+	});
+
+	it('forgets a remembered one once someone else is on it, and doesn’t delete it', async () => {
+		const w = world({ 'l/give': MARKED }, { others: { 'l/give': { 'a/ryan': 'admin' } } });
+		rememberGivingList(w.storage, 'a/me', 'l/give');
+		expect(await findGivingList(w)).toBe(null);
+		expect(w.storage.getItem(KEY)).toBe(null);
 	});
 
 	it('trusts the remembered List without searching', async () => {

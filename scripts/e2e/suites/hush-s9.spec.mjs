@@ -18,9 +18,13 @@
 //      with an approximate total, and the mug under Maybe. Leaving the tab
 //      locks it again.
 //   5. Claiming the Maybe goes through the normal claim sheet on Ryan's
-//      list; then the mug is a claim on the Giving tab and no longer a Maybe.
+//      list (locked: it says nothing about Maybes; the request leaves the
+//      URL, so a reload doesn't reopen it); then the mug is a claim on the
+//      Giving tab and no longer a Maybe.
+//   6. A planted Giving List (Ryan on it as admin) is left alone: the next
+//      Maybe goes to a fresh, private one, which a fresh device finds.
 import { test, expect } from '@playwright/test';
-import { newAccount, djibbPull, djibbCatalog, closeAccounts } from '../lib/accounts.mjs';
+import { newAccount, djibbPull, djibbPush, djibbCatalog, closeAccounts } from '../lib/accounts.mjs';
 import { hushClaims } from '../lib/hushRoster.mjs';
 import { stack } from '../lib/stack.mjs';
 
@@ -80,7 +84,8 @@ async function openRyansList(page) {
     await expect(page.getByRole('heading', { name: 'Ryan' })).toBeVisible();
 }
 
-const lockSwitch = page => page.getByRole('switch', { name: 'Show my claims' });
+// "Show my claims" on a list, "Show your gifts" on Giving (matching its track).
+const lockSwitch = page => page.getByRole('switch', { name: /^Show (my claims|your gifts)$/ });
 const itemRow = (page, name) => page.getByRole('listitem').filter({ hasText: name });
 
 /** Hold the lock's knob and slide it to the end of its track. */
@@ -265,10 +270,28 @@ test('a Maybe goes to May’s own Giving List and never into Claims(W)', async (
     expect(ryanReads.root).toBeUndefined();
     expect(ryanReads.items).toEqual([]);
 
-    // The claim sheet now says so.
+    // Locked, the claim sheet doesn't say so: it reads the same for any item.
+    await page.getByRole('button', { name: `Claim ${MUG}` }).click();
+    await expect(sheet.getByText(/Your claims are hidden right now/)).toBeVisible();
+    await expect(sheet.getByText('It’s one of your Maybes.')).toHaveCount(0);
+    await expect(sheet.getByRole('button', { name: 'Not sure yet? Save as a Maybe' })).toBeVisible();
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toBeHidden();
+    // Nor for the scarf she's already getting.
+    await openTaken(page);
+    await page.getByRole('button', { name: `Claim ${SCARF}` }).click();
+    await expect(sheet.getByText(/already getting/)).toHaveCount(0);
+    await expect(sheet.getByRole('button', { name: 'Claim', exact: true })).toBeVisible();
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toBeHidden();
+
+    // Unlocked, it does.
+    await page.keyboard.press('Shift+M');
     await page.getByRole('button', { name: `Claim ${MUG}` }).click();
     await expect(sheet.getByText('It’s one of your Maybes.')).toBeVisible();
     await sheet.getByRole('button', { name: 'Close' }).click();
+    await page.keyboard.press('Shift+M');
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
 });
 
 test('Giving: hidden until hold-and-slide, grouped by person with a total, and locks again on leaving', async () => {
@@ -301,10 +324,18 @@ test('claiming a Maybe goes through the normal claim sheet; then it’s a claim,
     await page.getByRole('list', { name: 'Maybe' }).getByRole('link', { name: `Claim ${MUG}` }).click();
     await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
     const sheet = page.getByRole('dialog', { name: 'Claim it' });
-    await expect(sheet.getByText('It’s one of your Maybes.')).toBeVisible({ timeout: 30_000 });
+    // The normal sheet, for the mug; locked here (assigned), so it says nothing about Maybes.
+    await expect(sheet.getByText(MUG)).toBeVisible({ timeout: 30_000 });
+    await expect(sheet.getByText(/Your claims are hidden right now/)).toBeVisible();
+    // The request is gone from the URL at once: Back or a reload won't replay it.
+    await expect.poll(() => new URL(page.url()).search).toBe('');
     await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
     await expect(sheet).toBeHidden();
     await expect.poll(async () => (await rowsFor(MUG)).map(r => r.value.value), { timeout: 30_000 }).toEqual([1]);
+    await page.reload();
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(1_000);
+    await expect(sheet).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Giving' }).click();
     await page.waitForURL(u => u.pathname === '/giving');
@@ -316,4 +347,53 @@ test('claiming a Maybe goes through the normal claim sheet; then it’s a claim,
     await expect(page.getByRole('list', { name: 'Maybe' })).toHaveCount(0);
     // The Maybe's row stays on her own list (for the gift tracker, GH #226).
     expect((await djibbPull(b.hush.token, givingId)).items.map(i => i.name)).toEqual([MUG]);
+});
+
+// A planted Giving List. djibb's transferOwnership needs no consent: Ryan
+// could make a marked "Giving" List, add May, hand it to her and stay on as
+// admin. That transfer can't be driven here (djibb refuses it from a bearer
+// credential, which is all these accounts hold), so this builds the same end
+// state directly: May's marked, owned Giving List with Ryan on it as admin.
+// Hush must stop using it, never write another Maybe there, and start a
+// fresh, private one; nothing is deleted.
+test('a Giving List someone else is on is left alone: the next Maybe goes to a fresh, private one', async () => {
+    const page = b.page;
+    await djibbPush(b.hush, givingId, 'changeMemberRole', {
+        listId: givingId,
+        targetAccountId: org.hush.accountId,
+        role: 'admin',
+        expectedRole: null,
+    });
+    await expect
+        .poll(async () => (await djibbPull(org.hush.token, givingId)).items.map(i => i.name), { timeout: 30_000 })
+        .toEqual([MUG]);
+
+    await openRyansList(page);
+    await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+    await page.getByRole('button', { name: `Claim ${LAMP}` }).click();
+    const sheet = page.getByRole('dialog', { name: 'Claim it' });
+    await sheet.getByRole('button', { name: 'Not sure yet? Save as a Maybe' }).click();
+    await expect(sheet).toBeHidden();
+
+    const fresh = await page.evaluate(acct => localStorage.getItem(`hush:giving:${acct}`), b.hush.accountId);
+    expect(fresh).toMatch(/^l\//);
+    expect(fresh).not.toBe(givingId);
+    await expect
+        .poll(async () => (await djibbPull(b.hush.token, fresh)).items.map(i => i.name), { timeout: 30_000 })
+        .toEqual([LAMP]);
+    const { root } = await djibbPull(b.hush.token, fresh);
+    expect(Object.keys(root.authorization_rules?.authorized_accounts ?? {})).toEqual([b.hush.accountId]);
+
+    // Ryan sees nothing new on the one he's on, and can't read the fresh one.
+    expect((await djibbPull(org.hush.token, givingId)).items.map(i => i.name)).toEqual([MUG]);
+    const ryanReads = await djibbPull(org.hush.token, fresh).catch(() => ({ root: undefined, items: [] }));
+    expect(ryanReads.root).toBeUndefined();
+    expect(ryanReads.items).toEqual([]);
+
+    // A fresh device (nothing remembered) finds the private one, never the planted one.
+    await page.evaluate(acct => localStorage.removeItem(`hush:giving:${acct}`), b.hush.accountId);
+    await page.goto(`${stack().urls.hush}/giving`);
+    await holdAndSlide(page);
+    await expect(page.getByRole('list', { name: 'Maybe' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+    expect(await page.evaluate(acct => localStorage.getItem(`hush:giving:${acct}`), b.hush.accountId)).toBe(fresh);
 });

@@ -2,7 +2,8 @@
 	import IconLock from '@tabler/icons-svelte/icons/lock';
 	import IconLockOpen from '@tabler/icons-svelte/icons/lock-open';
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
-	import { HOLD_MS, IDLE_MS, keyEvent } from '$lib/claims/lock.js';
+	import { onDestroy } from 'svelte';
+	import { HINT_MS, HOLD_MS, IDLE_MS, isField, keyEvent } from '$lib/claims/lock.js';
 
 	/**
 	 * The ✓ lock's control (Hush ADR 0005, GH #115): an unlock-style track.
@@ -15,9 +16,9 @@
 	 * It also turns them off when Hush goes to the background, and after a
 	 * few minutes idle where they start off (`lock.js`).
 	 *
-	 * @type {{ noun?: string }}
+	 * @type {{ noun?: string, toggleLabel?: string }}
 	 */
-	let { noun = 'your claims' } = $props();
+	let { noun = 'your claims', toggleLabel = 'Show my claims' } = $props();
 
 	const lock = $derived(claimsLock.state);
 	const lit = $derived(lock.mode !== 'off');
@@ -90,6 +91,14 @@
 		claimsLock.send({ type: 'release' });
 	}
 
+	// Leaving the window (or the screen) ends any press or held `M`: a peek
+	// never outlives the hold. Releasing never reveals anything.
+	function blurred() {
+		end();
+		claimsLock.send({ type: 'release' });
+	}
+	onDestroy(blurred);
+
 	function end() {
 		clearTimeout(press?.timer);
 		press = null;
@@ -105,9 +114,9 @@
 			shiftKey: event.shiftKey,
 			repeat: event.repeat,
 			modifier: event.ctrlKey || event.metaKey || event.altKey,
-			inField: Boolean(
-				target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
-			)
+			inField:
+				isField(/** @type {HTMLElement | null} */ (target)) ||
+				Boolean(target?.closest?.('input, textarea, select, [role="textbox"], [role="searchbox"]'))
 		});
 		if (e) claimsLock.send(e);
 	}
@@ -124,9 +133,18 @@
 		return () => document.removeEventListener('visibilitychange', hidden);
 	});
 
-	// A few minutes idle with them kept on, where they start off.
+	// The hint goes away by itself.
 	$effect(() => {
-		if (lock.mode !== 'on' || lock.fallback !== 'off') return;
+		if (!lock.hint) return;
+		const timer = setTimeout(() => claimsLock.send({ type: 'unhint' }), HINT_MS);
+		return () => clearTimeout(timer);
+	});
+
+	// A few minutes idle with them kept on where they start off, or with a
+	// peek somehow still on (a key-up the page never got).
+	$effect(() => {
+		const keptOn = lock.mode === 'on' && lock.fallback === 'off';
+		if (!keptOn && lock.mode !== 'peek') return;
 		/** @type {ReturnType<typeof setTimeout>} */
 		let timer;
 		const arm = () => {
@@ -143,7 +161,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={key} onkeyup={key} onblur={cancel} />
+<svelte:window onkeydown={key} onkeyup={key} onblur={blurred} />
 
 <div class="relative mx-4 mt-3.5">
 	<!-- For a screen reader or the keyboard: the same lock, as a plain switch. -->
@@ -152,7 +170,7 @@
 		role="switch"
 		aria-checked={lit}
 		class="sr-only focus-visible:not-sr-only focus-visible:mb-2 focus-visible:block focus-visible:rounded-full focus-visible:edge-bold focus-visible:bg-card focus-visible:px-4 focus-visible:py-2 focus-visible:text-sm focus-visible:font-bold"
-		onclick={() => claimsLock.send({ type: 'toggle' })}>Show my claims</button
+		onclick={() => claimsLock.send({ type: 'toggle' })}>{toggleLabel}</button
 	>
 	<div
 		bind:this={track}

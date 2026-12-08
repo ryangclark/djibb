@@ -488,36 +488,69 @@ export function lockedView(states) {
  * @property {string} symbol The currency symbol it was typed with, or `''`.
  */
 
-/** @param {string} text */
+/**
+ * One number as typed: "1,299" and "1,299.99" (thousands commas), "12,50"
+ * (a decimal comma), "1.299,99" (European: the last separator is the
+ * decimal one), "1.000.000" (thousands dots). A lone dot is a decimal
+ * point, so "1.299" reads as 1.299: a documented limit.
+ *
+ * @param {string} text
+ */
 function readAmount(text) {
-	// "1,299" and "1,299.99": thousands; "12,50": a decimal comma.
-	const n = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text)
-		? text.replaceAll(',', '')
-		: text.replace(',', '.');
-	return Number(n);
+	const comma = text.lastIndexOf(',');
+	const dot = text.lastIndexOf('.');
+	if (comma !== -1 && dot !== -1) {
+		const decimal = comma > dot ? ',' : '.';
+		const thousands = decimal === ',' ? '.' : ',';
+		return Number(text.replaceAll(thousands, '').replace(decimal, '.'));
+	}
+	if (comma !== -1) {
+		return Number(
+			/^\d{1,3}(?:,\d{3})+$/.test(text) ? text.replaceAll(',', '') : text.replace(',', '.')
+		);
+	}
+	if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(text)) return Number(text.replaceAll('.', ''));
+	return Number(text);
 }
+
+/** Written currencies Hush knows, longest first. */
+const CURRENCY = /R\$|CHF|kr|[$€£¥₹]/;
+const CURRENCY_TEXT = String.raw`(?:R\$|CHF|kr|[$€£¥₹])`;
 
 /**
  * A rough amount from an item's `Price:` line, which is free text as typed
- * (Hush ADR 0001): "$40", "about £25", "$20-30" (the middle), or `null`
- * when it holds no number.
+ * (Hush ADR 0001): "$40", "about £25", "$20-30" (the middle), "2 for $30"
+ * (the number with the currency sign), "CHF 45", or `null` when it holds
+ * no number. Limits: "$5 each" isn't multiplied, and a lone "1.299" is a
+ * decimal.
  *
  * @param {string} price
  * @returns {ApproxPrice | null}
  */
 export function approxPrice(price) {
-	const nums = [...price.matchAll(/\d[\d,]*(?:\.\d+)?/g)];
+	const nums = [...price.matchAll(/\d(?:[\d.,]*\d)?/g)];
 	if (nums.length === 0) return null;
-	const symbol = /[$€£¥₹]/.exec(price)?.[0] ?? '';
-	const first = readAmount(nums[0][0]);
+	const symbol = CURRENCY.exec(price)?.[0] ?? '';
+	// With a sign, the number next to it ("2 for $30" is $30).
+	const signed = symbol
+		? nums.findIndex((n) => {
+				const at = /** @type {number} */ (n.index);
+				const before = price.slice(0, at);
+				const after = price.slice(at + n[0].length);
+				return (
+					new RegExp(`${CURRENCY_TEXT}\\s*$`).test(before) ||
+					new RegExp(`^\\s*${CURRENCY_TEXT}`).test(after)
+				);
+			})
+		: -1;
+	const i = Math.max(0, signed);
+	const first = readAmount(nums[i][0]);
 	if (!Number.isFinite(first)) return null;
-	if (nums.length > 1) {
-		const between = price.slice(
-			/** @type {number} */ (nums[0].index) + nums[0][0].length,
-			nums[1].index
-		);
-		if (/^\s*[$€£¥₹]?\s*(?:-|–|—|to)\s*[$€£¥₹]?\s*$/i.test(between)) {
-			const second = readAmount(nums[1][0]);
+	const next = nums[i + 1];
+	if (next) {
+		const between = price.slice(/** @type {number} */ (nums[i].index) + nums[i][0].length, next.index);
+		if (new RegExp(`^\\s*${CURRENCY_TEXT}?\\s*(?:-|–|—|to)\\s*${CURRENCY_TEXT}?\\s*$`, 'i').test(between)) {
+			const second = readAmount(next[0]);
 			if (Number.isFinite(second)) return { amount: (first + second) / 2, symbol };
 		}
 	}
@@ -567,7 +600,9 @@ export function approxTotal(entries) {
 export function totalLine(t) {
 	if (t.priced === 0) return '';
 	const n = Math.round(t.amount).toLocaleString('en-US');
-	const about = t.symbol === null ? `About ${n}, mixed currencies` : `About ${t.symbol}${n}`;
+	// A written currency ("CHF", "kr") takes a space; a sign doesn't.
+	const sign = t.symbol && /[a-z]$/i.test(t.symbol) ? `${t.symbol} ` : t.symbol;
+	const about = t.symbol === null ? `About ${n}, mixed currencies` : `About ${sign}${n}`;
 	return t.unpriced ? `${about} · ${t.unpriced} without a price` : about;
 }
 
@@ -579,7 +614,9 @@ export function totalLine(t) {
  * @property {string} wishlistId W.
  * @property {string} person Their name, in the latest Exchange that brings W.
  * @property {string | null} href Their list's page there.
- * @property {Row[]} items The list as the giver browses it.
+ * @property {Record<string, string>} [hrefs] Their list's page in each
+ *   Exchange that brings W, by Exchange id.
+ * @property {Row[]} items Every item of every list W is brought as.
  * @property {ClaimRow[]} claimRows
  * @property {ReadonlyMap<string, number | null>} mine As for `giverView`.
  * @property {ReadonlySet<string>} given Rows the service says are given.
@@ -634,10 +671,12 @@ export function totalLine(t) {
  *   Claims(W) is shared by every Exchange that brings W, so each claim is
  *   listed once however many Exchanges I share with them.
  * - **Given**: my given claims, apart and out of the totals.
- * - **Maybes**: rows of my own Giving List whose item I have no claimed or
- *   given claim on. Someone else's claim doesn't hide one, and a Maybe
- *   changes nothing for anyone else: it never touches Claims(W). Unclaiming
- *   brings it back.
+ * - **Maybes**: rows of my own Giving List whose item I have no live
+ *   (claimed) claim on. Someone else's claim doesn't hide one, nor does my
+ *   given one from another year, and a Maybe changes nothing for anyone
+ *   else: it never touches Claims(W). Unclaiming brings it back. "Claim"
+ *   opens their list in the Exchange it was saved in, while that Exchange
+ *   still brings W; else the newest one that does.
  *
  * @param {{
  *   sources: GivingSource[],
@@ -654,7 +693,7 @@ export function givingView({ sources, maybes, dates, timeZones, timeZone, now })
 	const people = [];
 	/** @type {GivingClaim[]} */
 	const given = [];
-	/** Items I have a claimed or given claim on: `<W> <item>`. */
+	/** Items I have a live claim on: `<W> <item>`. */
 	const claimedItems = new Set();
 	const seen = new Set();
 	for (const src of sources) {
@@ -671,7 +710,7 @@ export function givingView({ sources, maybes, dates, timeZones, timeZone, now })
 		const live = [];
 		for (const s of states) {
 			for (const m of s.mine) {
-				claimedItems.add(`${src.wishlistId} ${s.id}`);
+				if (m.status === 'claimed') claimedItems.add(`${src.wishlistId} ${s.id}`);
 				const claim = {
 					id: m.id,
 					itemId: s.id,
@@ -715,7 +754,10 @@ export function givingView({ sources, maybes, dates, timeZones, timeZone, now })
 			name: row ? row.name : m.name,
 			price: row ? row.fields.price : m.record.price,
 			person: src?.person || m.record.forName,
-			href: src?.href ?? null,
+			href:
+				(m.record.exchangeId ? src?.hrefs?.[m.record.exchangeId] : undefined) ??
+				src?.href ??
+				null,
 			onList: src ? Boolean(row) : null
 		});
 	}

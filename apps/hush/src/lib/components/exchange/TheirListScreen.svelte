@@ -1,5 +1,5 @@
 <script>
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { newId } from '@djibb/protocol/id';
 	import { TextTooLongError } from '@djibb/protocol/errors';
 	import EmptyState from '$lib/components/EmptyState.svelte';
@@ -26,12 +26,13 @@
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { page } from '$app/state';
+	import { replaceState } from '$app/navigation';
 	import ClaimsLock from '$lib/components/claims/ClaimsLock.svelte';
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
 	import { giverView, lockedView, raiseTarget } from '$lib/claims/giverView.js';
 	import { givingRows, maybeFor, newGivingItem } from '$lib/giving/givingList.js';
-	import { openGivingList } from '$lib/giving/browser.js';
+	import { givingListForWrite, openGivingList } from '$lib/giving/browser.js';
 	import { emptyGivingRow } from '$lib/records/givingRow.js';
 	import {
 		claimQuantity,
@@ -179,7 +180,13 @@
 	// ✓s start off in an assigned Exchange, on in an open one (ADR 0005);
 	// off until the mode is known.
 	$effect(() => {
-		if (settings) claimsLock.send({ type: 'default', on: settings.mode !== 'assigned' });
+		if (settings) {
+			claimsLock.send({
+				type: 'default',
+				scope: `exchange:${suffix}`,
+				on: settings.mode !== 'assigned'
+			});
+		}
 	});
 	const person = $derived(root ? personOf(exchange.data, slotId) : null);
 	const theirListId = $derived(person?.listId ?? null);
@@ -401,9 +408,18 @@
 	);
 	// A Maybe's "Claim" on the Giving tab lands here with `?claim=<item>`:
 	// the normal claim sheet, once the list and its Claims are ready.
+	// It's taken out of the URL at once, so Back or a reload never opens the
+	// sheet again; and never opened over a claim I already hold on it.
+	onMount(() => {
+		if (!page.url.searchParams.has('claim')) return;
+		const url = new URL(page.url);
+		url.searchParams.delete('claim');
+		replaceState(url, page.state);
+	});
 	$effect(() => {
 		if (!claimAsked || !canClaim || !loaded) return;
-		if (all.some((s) => s.id === claimAsked && s.row)) claimingId = claimAsked;
+		const asked = all.find((s) => s.id === claimAsked && s.row);
+		if (asked && !asked.mine.some((m) => m.status === 'claimed')) claimingId = asked.id;
 		claimAsked = null;
 	});
 
@@ -438,18 +454,25 @@
 			return 'This list isn’t ready yet. Try again in a moment.';
 		}
 		const wishlistId = visibleClaims.wishlistId;
+		const message = `Saved “${item.name}” as a Maybe.`;
 		try {
-			let h = giving;
-			if (!h) {
-				h = await openGivingList(subscriptions, accountId, { create: true });
-				if (!h) throw new Error('No Giving List');
+			// Checked private to me just now, every time (a List someone
+			// handed me with themselves still on it is left for a fresh one).
+			const h = await givingListForWrite(subscriptions, accountId, giving);
+			if (h !== giving) {
 				if (gone) {
 					h.release();
 					return null;
 				}
+				giving?.release();
 				giving = h;
 			}
-			if (maybeFor(givingRows(h.data, h.entityId), wishlistId, item.id)) return null;
+			if (maybeFor(givingRows(h.data, h.entityId), wishlistId, item.id)) {
+				// Already saved: say so, the same words either way.
+				undo = null;
+				toast = { key: ++toastKey, message };
+				return null;
+			}
 			const id = newId('item');
 			await h.mutate.createListItem({
 				item: newGivingItem({
@@ -472,13 +495,13 @@
 			toast = null;
 			undo = {
 				key: ++toastKey,
-				message: `Saved “${item.name}” as a Maybe.`,
+				message,
 				run: () => mutate.archiveListItem({ id })
 			};
 			return null;
 		} catch (err) {
 			console.error('Could not save the Maybe', err);
-			return 'Couldn’t save that. Please try again.';
+			return 'Couldn’t save that. Check your connection and try again.';
 		}
 	}
 
@@ -817,6 +840,7 @@
 			giftee={person?.name || 'them'}
 			onclaim={(input) => claim(item, input)}
 			raises={(note) => raiseTarget(item, note, exchangeId) !== null}
+			locked={!claimsLock.showing}
 			maybe={Boolean(
 				visibleClaims && maybeFor(maybes, visibleClaims.wishlistId, item.id)
 			)}

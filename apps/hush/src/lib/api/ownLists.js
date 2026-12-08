@@ -23,22 +23,35 @@ export async function ownCatalog() {
 }
 
 /**
- * A List's description and the Workspace it's filed under, or `null` when
+ * A List's description, the Workspace it's filed under, and who can read
+ * it (every authorized account's role, the default role, and how many
+ * invitations are pending: djibb shows those to its owner), or `null` when
  * it's gone or no longer ours (404/403). Anything else (offline, 5xx, 429,
  * an expired sign-in) throws, for the caller to handle.
  *
  * @param {string} id
- * @returns {Promise<{ description: string, workspaceId: string | null } | null>}
+ * @returns {Promise<import('$lib/giving/givingList.js').ListRead | null>}
  */
 export async function readListDescription(id) {
 	try {
 		const puts = await pullEntity(api, { entityId: id, profileID: 'hush' });
-		const root = puts.find((p) => p.key === id)?.value;
+		const root = /** @type {Record<string, any> | undefined} */ (
+			puts.find((p) => p.key === id)?.value
+		);
 		if (!root) return null;
+		const rules = root.authorization_rules ?? {};
+		/** @type {Record<string, string | null>} */
+		const accounts = {};
+		for (const [account, grant] of Object.entries(rules.authorized_accounts ?? {})) {
+			accounts[account] = typeof grant?.role === 'string' ? grant.role : null;
+		}
 		return {
 			description: typeof root.description === 'string' ? root.description : '',
 			workspaceId:
-				typeof root.workspace_id === 'string' ? root.workspace_id : null
+				typeof root.workspace_id === 'string' ? root.workspace_id : null,
+			accounts,
+			defaultRole: typeof rules.default_role === 'string' ? rules.default_role : null,
+			pendingInvites: puts.filter((p) => p.key.startsWith('pending_invites/')).length
 		};
 	} catch (err) {
 		if (

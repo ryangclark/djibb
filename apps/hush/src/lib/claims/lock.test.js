@@ -1,12 +1,13 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
-import { initialLock, keyEvent, lockReducer, scopeOf, showing } from './lock.js';
+import { initialLock, isField, keyEvent, lockReducer, scopeOf, showing } from './lock.js';
 
 /** @param {import('./lock.js').LockEvent[]} events */
 const run = (events, from = initialLock) => events.reduce(lockReducer, from);
 
-const assigned = run([{ type: 'enter', scope: 'exchange:abc' }, { type: 'default', on: false }]);
-const open = run([{ type: 'enter', scope: 'exchange:abc' }, { type: 'default', on: true }]);
+const S = 'exchange:abc';
+const assigned = run([{ type: 'enter', scope: S }, { type: 'default', scope: S, on: false }]);
+const open = run([{ type: 'enter', scope: S }, { type: 'default', scope: S, on: true }]);
 
 describe('the ✓ lock', () => {
 	it('starts off in an assigned Exchange and on in an open one', () => {
@@ -60,12 +61,25 @@ describe('the ✓ lock', () => {
 	});
 
 	it('a late default never overrides what the giver chose', () => {
-		const chose = run(
-			[{ type: 'enter', scope: 'exchange:abc' }, { type: 'toggle' }, { type: 'default', on: false }]
-		);
+		const chose = run([
+			{ type: 'enter', scope: S },
+			{ type: 'toggle' },
+			{ type: 'default', scope: S, on: false }
+		]);
 		expect(chose.mode).toBe('on');
 		// …but it is what auto-off goes back to.
 		expect(lockReducer(chose, { type: 'auto-off' }).mode).toBe('off');
+	});
+
+	it('a default for another scope (a screen still closing) changes nothing', () => {
+		const giving = run([{ type: 'enter', scope: 'giving' }]);
+		expect(lockReducer(giving, { type: 'default', scope: S, on: true })).toBe(giving);
+	});
+
+	it('the hint goes away on its own (unhint)', () => {
+		const tapped = lockReducer(assigned, { type: 'tap' });
+		expect(lockReducer(tapped, { type: 'unhint' }).hint).toBe(false);
+		expect(lockReducer(tapped, { type: 'unhint' }).mode).toBe('off');
 	});
 
 	it('entering the same scope keeps it; another scope starts over, off', () => {
@@ -119,5 +133,18 @@ describe('keyEvent', () => {
 		expect(keyEvent(key({ modifier: true }))).toBe(null);
 		expect(keyEvent(key({ inField: true }))).toBe(null);
 		expect(keyEvent(key({ type: 'keyup', inField: true }))).toEqual({ type: 'release' });
+	});
+});
+
+describe('isField', () => {
+	it('is any form field, editable content (plaintext-only too), or a textbox role', () => {
+		expect(isField({ tagName: 'INPUT' })).toBe(true);
+		expect(isField({ tagName: 'textarea' })).toBe(true);
+		expect(isField({ tagName: 'SELECT' })).toBe(true);
+		expect(isField({ tagName: 'DIV', isContentEditable: true })).toBe(true);
+		expect(isField({ tagName: 'DIV', role: 'textbox' })).toBe(true);
+		expect(isField({ tagName: 'DIV', role: 'searchbox' })).toBe(true);
+		expect(isField({ tagName: 'BUTTON' })).toBe(false);
+		expect(isField(null)).toBe(false);
 	});
 });

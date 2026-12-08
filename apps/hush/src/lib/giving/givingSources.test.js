@@ -96,6 +96,73 @@ describe('givingSources', () => {
 		expect(run([noAnswer]).sources).toEqual([]);
 	});
 
+	it('W brought as a lens here and as W there: items from both, a page in each, and it waits for both', () => {
+		const lensItems = [{ id: 'i/scarf' }];
+		const wItems = [{ id: 'i/scarf' }, { id: 'i/kite' }];
+		const newer = exchange(NEW, {
+			listId: LENS,
+			visible: {
+				claims: { [LENS]: { claimsId: C, wishlistId: W } },
+				mine: { [C]: [] },
+				known: { [C]: [] },
+				inbox: null
+			}
+		});
+		const older = exchange(OLD, { date: '2027-03-14' });
+		const input = (/** @type {boolean} */ wLoaded) => ({
+			exchanges: [newer, older],
+			readList: (/** @type {string} */ id) =>
+				/** @type {any} */ (id === LENS ? lensItems : id === W && wLoaded ? wItems : null),
+			readClaims: () => rows,
+			storage: new MemoryStorage(),
+			accountId: 'a/me'
+		});
+		// Until W itself loads, nothing: the kite claim must never read as removed.
+		expect(givingSources(input(false)).sources).toEqual([]);
+		const [src] = givingSources(input(true)).sources;
+		expect(src.items.map((r) => r.id)).toEqual(['i/scarf', 'i/kite']);
+		expect(src.href).toBe('/exchanges/ChristmasAAAAAAAAAAAA/people/may');
+		expect(src.hrefs).toEqual({
+			[NEW]: '/exchanges/ChristmasAAAAAAAAAAAA/people/may',
+			[OLD]: '/exchanges/BirthdayAAAAAAAAAAAAA/people/may'
+		});
+	});
+
+	it('a live claim on an item only the other Exchange’s list has reads as claimed, not removed', async () => {
+		const { givingView } = await import('$lib/claims/giverView.js');
+		const { emptyClaimRecord } = await import('$lib/records/claimRecord.js');
+		const { emptyItemFields } = await import('$lib/records/itemFields.js');
+		const row = (/** @type {string} */ id) => ({
+			id,
+			name: id,
+			description: '',
+			fields: emptyItemFields(),
+			want: { count: 1 },
+			quantity: { target_value: 1, max_value: 1, value: 0, unit: '' },
+			received: false
+		});
+		const kiteClaim = {
+			id: 'r1',
+			itemId: 'i/kite',
+			count: 1,
+			record: { ...emptyClaimRecord(), exchangeId: OLD, snapshot: { name: 'Kite', link: '', price: '' } }
+		};
+		const newer = exchange(NEW, { date: null, listId: LENS, visible: {
+			claims: { [LENS]: { claimsId: C, wishlistId: W } },
+			mine: { [C]: ['r1'] }, known: { [C]: ['r1'] }, myCounts: { [C]: { r1: 1 } }, inbox: null
+		} });
+		const { sources, dates, timeZones } = givingSources({
+			exchanges: [newer, exchange(OLD, { date: '2027-12-25' })],
+			readList: (id) => /** @type {any} */ (id === LENS ? [row('i/scarf')] : [row('i/scarf'), row('i/kite')]),
+			readClaims: () => [kiteClaim],
+			storage: new MemoryStorage(),
+			accountId: 'a/me'
+		});
+		const out = givingView({ sources, maybes: [], dates, timeZones, now: new Date('2027-06-01T00:00:00Z') });
+		expect(out.people[0].claims).toMatchObject([{ id: 'r1', status: 'claimed', removed: false }]);
+		expect(out.given).toEqual([]);
+	});
+
 	it('reads the list the person brings here, which may be a lens of W', () => {
 		const { sources } = run([
 			exchange(NEW, {

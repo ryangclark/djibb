@@ -1,8 +1,9 @@
 // @ts-check
 /**
  * The browser binding of `givingList.js`: find the signed-in person's own
- * Giving List in their catalog, and make it the first time they save a
- * Maybe. Never shared with anyone, the Hush service included.
+ * Giving List in their catalog, make it the first time they save a Maybe,
+ * and check it's still private to them before every write. Never shared
+ * with anyone, the Hush service included.
  */
 
 import { newId } from '@djibb/protocol/id';
@@ -12,66 +13,98 @@ import { unflushedLedger } from '$lib/replicache/ledger.js';
 import { withHushMarker } from '$lib/records/hushMarker.js';
 import {
 	findGivingList,
+	forgetGivingList,
+	givingLookup,
 	GIVING_KIND,
 	GIVING_NAME,
 	GIVING_NOTE,
-	rememberGivingList
+	rememberGivingList,
+	verifyGivingList
 } from './givingList.js';
 
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntitySubscriptions} EntitySubscriptions */
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle */
 
 /** @param {string} accountId */
-export function findMyGivingList(accountId) {
-	return findGivingList({
-		accountId,
-		storage: localStore,
-		catalog: ownCatalog,
-		readDescription: readListDescription,
-		hasLocalWork: (id) => unflushedLedger.accountsFor(id).includes(accountId)
-	});
-}
-
-/** One making at a time per tab, so two quick Maybes make one List. */
-/** @type {Promise<string> | null} */
-let making = null;
+const io = (accountId) => ({
+	accountId,
+	storage: localStore,
+	catalog: ownCatalog,
+	readDescription: readListDescription,
+	hasLocalWork: (/** @type {string} */ id) =>
+		unflushedLedger.accountsFor(id).includes(accountId)
+});
 
 /**
- * The Giving List, open; or `null` when there's none and `create` is off.
- * With `create`, it is made: unfiled (`workspaceId: null`), so it has no
- * members but its owner, and marked so every device finds it. The caller
- * releases the handle.
+ * Making one: unfiled (`workspaceId: null`), so it has no members but its
+ * owner, and marked so every device finds it. Held open until its
+ * `initList` is queued, then handed to whoever asked.
+ *
+ * @type {EntitySubscriptions | null}
+ */
+let makingWith = null;
+/** Lists just made, still held open for whoever asked. @type {Map<string, EntityHandle>} */
+const made = new Map();
+
+const lookup = givingLookup({
+	find: (accountId) => findGivingList(io(accountId)),
+	verify: (accountId, listId) => verifyGivingList(io(accountId), listId),
+	forget: (accountId) => forgetGivingList(localStore, accountId),
+	async make(accountId) {
+		if (!makingWith) throw new Error('No subscriptions to make the Giving List with');
+		const listId = newId('list');
+		const handle = makingWith.open(listId);
+		try {
+			rememberGivingList(localStore, accountId, listId);
+			await handle.mutate.initList({
+				listId,
+				workspaceId: null,
+				name: GIVING_NAME,
+				description: withHushMarker(GIVING_NOTE, GIVING_KIND)
+			});
+		} catch (err) {
+			handle.release();
+			throw err;
+		}
+		// Handed to the writer as is, so the store never closes in between.
+		made.set(listId, handle);
+		return listId;
+	}
+});
+
+/**
+ * The Giving List, open, or `null` when there's none. Never makes one, and
+ * remembers "none" for the session, so opening a list doesn't scan the
+ * catalog every time. The caller releases the handle.
  *
  * @param {EntitySubscriptions} subscriptions
  * @param {string} accountId
- * @param {{ create?: boolean }} [opts]
  * @returns {Promise<EntityHandle | null>}
  */
-export async function openGivingList(subscriptions, accountId, { create = false } = {}) {
-	if (making) return subscriptions.open(await making);
-	const found = await findMyGivingList(accountId);
-	if (found) return subscriptions.open(found);
-	if (!create) return null;
-	if (making) return subscriptions.open(await making);
-	const listId = newId('list');
-	const handle = subscriptions.open(listId);
-	making = (async () => {
-		rememberGivingList(localStore, accountId, listId);
-		await handle.mutate.initList({
-			listId,
-			workspaceId: null,
-			name: GIVING_NAME,
-			description: withHushMarker(GIVING_NOTE, GIVING_KIND)
-		});
-		return listId;
-	})();
-	try {
-		await making;
-	} catch (err) {
-		handle.release();
-		throw err;
-	} finally {
-		making = null;
+export async function openGivingList(subscriptions, accountId) {
+	const id = await lookup.locate(accountId);
+	return id ? subscriptions.open(id) : null;
+}
+
+/**
+ * The Giving List to write a Maybe to, checked private just now: `current`
+ * if it still is, else another, else a new one. Throws when it can't be
+ * checked (offline). Returns `current` itself when it's still the one;
+ * otherwise a new handle, which the caller releases.
+ *
+ * @param {EntitySubscriptions} subscriptions
+ * @param {string} accountId
+ * @param {EntityHandle | null} current
+ * @returns {Promise<EntityHandle>}
+ */
+export async function givingListForWrite(subscriptions, accountId, current) {
+	makingWith = subscriptions;
+	const id = await lookup.forWrite(accountId, current?.entityId ?? null);
+	if (current && id === current.entityId) return current;
+	const fresh = made.get(id);
+	if (fresh) {
+		made.delete(id);
+		return fresh;
 	}
-	return handle;
+	return subscriptions.open(id);
 }

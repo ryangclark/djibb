@@ -684,6 +684,23 @@ describe('approxPrice and approxTotal', () => {
 		expect(approxPrice('')).toBe(null);
 	});
 
+	it('prefers the number with the currency sign, and reads European separators', () => {
+		expect(approxPrice('2 for $30')).toEqual({ amount: 30, symbol: '$' });
+		expect(approxPrice('1.299,99 €')).toEqual({ amount: 1299.99, symbol: '€' });
+		expect(approxPrice('€1.299')).toEqual({ amount: 1.299, symbol: '€' });
+		expect(approxPrice('1.000.000')).toEqual({ amount: 1000000, symbol: '' });
+	});
+
+	it('knows a few written currencies: CHF, kr, R$', () => {
+		expect(approxPrice('CHF 45')).toEqual({ amount: 45, symbol: 'CHF' });
+		expect(approxPrice('300 kr')).toEqual({ amount: 300, symbol: 'kr' });
+		expect(approxPrice('R$ 99,90')).toEqual({ amount: 99.9, symbol: 'R$' });
+		expect(totalLine(approxTotal([{ price: 'CHF 45', count: 1 }]))).toBe('About CHF 45');
+		// Documented limits: "a dozen" has no number; "$5 each" isn't multiplied.
+		expect(approxPrice('a dozen')).toBe(null);
+		expect(approxPrice('$5 each')).toEqual({ amount: 5, symbol: '$' });
+	});
+
 	it('sums price × count, and says what it couldn’t price', () => {
 		const t = approxTotal([
 			{ price: '$20', count: 2 },
@@ -843,7 +860,7 @@ describe('givingView (the Giving tab, GH #123)', () => {
 		expect(out.people[0].claims.map((c) => c.id)).toEqual(['m1']);
 	});
 
-	it('a Maybe comes back when I unclaim; a given claim keeps it away', () => {
+	it('only a live claim hides a Maybe: unclaimed or given (last year) it shows', () => {
 		const run = (/** @type {import('./giverView.js').ClaimRow} */ row, /** @type {number} */ count) =>
 			givingView({
 				sources: [source({ items: [item('i/scarf')], claimRows: [row], mine: new Map([[row.id, count]]) })],
@@ -851,8 +868,23 @@ describe('givingView (the Giving tab, GH #123)', () => {
 				...context,
 				now: NOW
 			}).maybes.length;
+		expect(run(claim('m1', 'i/scarf'), 1)).toBe(0);
 		expect(run(claim('m1', 'i/scarf', { count: 0 }), 0)).toBe(1);
-		expect(run(claim('m1', 'i/scarf', { exchangeId: OTHER }), 1)).toBe(0);
+		expect(run(claim('m1', 'i/scarf', { exchangeId: OTHER }), 1)).toBe(1);
+	});
+
+	it('a Maybe’s Claim opens their list in the Exchange it was saved in, while that still brings W', () => {
+		const hrefs = { [EX]: '/exchanges/this/people/may', [OTHER]: '/exchanges/other/people/may' };
+		const run = (/** @type {string | null} */ exchangeId) =>
+			givingView({
+				sources: [source({ items: [item('i/scarf')], href: hrefs[EX], hrefs })],
+				maybes: [{ ...maybe('g1', W1, 'i/scarf'), record: { ...maybe('g1', W1, 'i/scarf').record, exchangeId } }],
+				...context,
+				now: NOW
+			}).maybes[0].href;
+		expect(run(OTHER)).toBe(hrefs[OTHER]);
+		expect(run('l/GoneExchangeAAAAAAAAA')).toBe(hrefs[EX]);
+		expect(run(null)).toBe(hrefs[EX]);
 	});
 });
 

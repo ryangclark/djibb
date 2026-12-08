@@ -9,6 +9,11 @@
  * Claims(W) is shared by every Exchange that brings W (Hush ADR 0003), so
  * each W is one source, named as in the newest Exchange (the caller passes
  * them newest first), with what every Exchange's answer said merged in.
+ * W can be brought as different lists (a lens here, W itself there), so
+ * its items are every one of those lists' items, and it waits until all of
+ * them have loaded: a claim on an item only one of them shows never reads
+ * as removed (and so, on a standing list, given). `hrefs` keeps their page
+ * in each Exchange, for a Maybe saved in a particular one.
  */
 
 import { personHref } from '$lib/exchange/exchange.js';
@@ -43,8 +48,10 @@ import { mineOf, writtenCounts } from '$lib/claims/claims.js';
  * }}
  */
 export function givingSources({ exchanges, readList, readClaims, storage, accountId }) {
-	/** @type {Map<string, GivingSource & { mine: Map<string, number | null>, given: Set<string> }>} */
+	/** @type {Map<string, GivingSource & { mine: Map<string, number | null>, given: Set<string>, hrefs: Record<string, string> }>} */
 	const byW = new Map();
+	/** Ws with a list or Claims not loaded yet: left out until they are. */
+	const waiting = new Set();
 	/** @type {Record<string, string | null>} */
 	const dates = {};
 	/** @type {Record<string, string | null>} */
@@ -57,7 +64,12 @@ export function givingSources({ exchanges, readList, readClaims, storage, accoun
 		for (const [listId, { claimsId, wishlistId }] of Object.entries(visible.claims)) {
 			const claimRows = readClaims(claimsId);
 			const items = readList(listId);
-			if (!claimRows || !items) continue;
+			if (!claimRows || !items) {
+				waiting.add(wishlistId);
+				continue;
+			}
+			const card = ex.people.find((p) => p.listId === listId && !p.you) ?? null;
+			const href = card ? personHref(ex.id, card.id) : null;
 			const answered = visible.mine?.[claimsId];
 			const mine = mineOf(
 				answered ? { mine: answered, known: visible.known?.[claimsId] ?? [] } : undefined,
@@ -71,13 +83,18 @@ export function givingSources({ exchanges, readList, readClaims, storage, accoun
 			if (seen) {
 				for (const [id, n] of counts) if (seen.mine.get(id) == null) seen.mine.set(id, n);
 				for (const id of given) seen.given.add(id);
+				// Every list W is brought as counts: an item only in the
+				// older Exchange's lens is still on "their list" there.
+				const have = new Set(seen.items.map((r) => r.id));
+				seen.items = [...seen.items, ...items.filter((r) => !have.has(r.id))];
+				if (href) seen.hrefs[ex.id] ??= href;
 				continue;
 			}
-			const card = ex.people.find((p) => p.listId === listId && !p.you) ?? null;
 			byW.set(wishlistId, {
 				wishlistId,
 				person: card?.name ?? '',
-				href: card ? personHref(ex.id, card.id) : null,
+				href,
+				hrefs: href ? { [ex.id]: href } : {},
 				items,
 				claimRows,
 				mine: counts,
@@ -85,5 +102,6 @@ export function givingSources({ exchanges, readList, readClaims, storage, accoun
 			});
 		}
 	}
-	return { sources: [...byW.values()], dates, timeZones };
+	const sources = [...byW.values()].filter((s) => !waiting.has(s.wishlistId));
+	return { sources, dates, timeZones };
 }

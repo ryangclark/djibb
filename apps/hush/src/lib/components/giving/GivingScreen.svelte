@@ -184,7 +184,12 @@
 	let openMaybe = $state(/** @type {string | null} */ (null));
 
 	let toast = $state(/** @type {{ key: number, message: string } | null} */ (null));
-	/** @type {{ key: number, message: string, run: () => Promise<unknown> } | null} */
+	/**
+	 * `hidden`: what it says once the lock is off again (auto-off, a tap),
+	 * so the toast never names a gift over the lock.
+	 *
+	 * @type {{ key: number, message: string, hidden: string, run: () => Promise<unknown> } | null}
+	 */
 	let undo = $state.raw(null);
 	let toastKey = 0;
 	$effect(() => {
@@ -209,6 +214,7 @@
 		undo = {
 			key: ++toastKey,
 			message: `Removed “${m.name}” from your Maybes.`,
+			hidden: 'Removed from your Maybes.',
 			run: () => mutate.unarchiveListItem({ id: m.id })
 		};
 	}
@@ -241,7 +247,7 @@
 
 <TabHeader title="Giving" colour="var(--color-mint)" />
 
-<ClaimsLock noun="your gifts" />
+<ClaimsLock noun="your gifts" toggleLabel="Show your gifts" />
 
 {#if !claimsLock.showing}
 	<EmptyState title="Only you can see this">
@@ -377,7 +383,11 @@
 	{#if undo}
 		{#key undo.key}
 			<div class="max-w-full">
-				<UndoToast message={undo.message} onundo={undoLast} ondismiss={() => (undo = null)} />
+				<UndoToast
+					message={claimsLock.showing ? undo.message : undo.hidden}
+					onundo={undoLast}
+					ondismiss={() => (undo = null)}
+				/>
 			</div>
 		{/key}
 	{:else if toast}

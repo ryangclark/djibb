@@ -35,7 +35,8 @@
 
 /**
  * @typedef {{ type: 'enter', scope: string }
- *   | { type: 'default', on: boolean }
+ *   | { type: 'default', scope: string, on: boolean }
+ *   | { type: 'unhint' }
  *   | { type: 'hold' }
  *   | { type: 'release' }
  *   | { type: 'slide' }
@@ -47,8 +48,10 @@
 
 /** How long a press must last before it peeks: a tap never flashes the ✓s. */
 export const HOLD_MS = 200;
-/** "A few minutes idle" with them kept on turns them off. */
+/** "A few minutes idle" with them kept on (or a peek stuck on) turns them off. */
 export const IDLE_MS = 3 * 60_000;
+/** How long the "Hold to peek · slide to keep on" hint stays. */
+export const HINT_MS = 4_000;
 
 /** @type {LockState} */
 export const initialLock = Object.freeze({
@@ -69,6 +72,9 @@ export function lockReducer(s, e) {
 		case 'enter':
 			return e.scope === s.scope ? s : { ...initialLock, scope: e.scope };
 		case 'default': {
+			// Only for the scope it was meant for: a screen still closing
+			// can't set the next one's default.
+			if (e.scope !== s.scope) return s;
 			const fallback = e.on ? 'on' : 'off';
 			return s.touched ? { ...s, fallback } : { ...s, fallback, mode: fallback };
 		}
@@ -87,6 +93,8 @@ export function lockReducer(s, e) {
 		case 'auto-off':
 			// Off where they start off; a peek ends anywhere; never turns on.
 			return s.fallback === 'off' || s.mode === 'peek' ? { ...s, mode: 'off', hint: false } : s;
+		case 'unhint':
+			return s.hint ? { ...s, hint: false } : s;
 		case 'leave':
 			return initialLock;
 	}
@@ -108,6 +116,21 @@ export function scopeOf(pathname) {
 	if (ex) return `exchange:${ex[1]}`;
 	if (/^\/giving(?:\/|$)/.test(pathname)) return 'giving';
 	return null;
+}
+
+/**
+ * Whether a key press lands in something the person is typing into, so
+ * `M` is a letter there: a form field, any editable content
+ * (`contenteditable`, `plaintext-only` included: `isContentEditable`), or
+ * an element in the role of one.
+ *
+ * @param {{ tagName?: string, isContentEditable?: boolean, role?: string | null } | null | undefined} el
+ */
+export function isField(el) {
+	if (!el) return false;
+	if (el.isContentEditable) return true;
+	if (['INPUT', 'TEXTAREA', 'SELECT'].includes((el.tagName ?? '').toUpperCase())) return true;
+	return ['textbox', 'searchbox', 'combobox'].includes(el.role ?? '');
 }
 
 /**

@@ -4,6 +4,7 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
+	import { claimSheetCopy, LOCKED_SHEET_NOTE } from '$lib/claims/claimSheet.js';
 
 	/**
 	 * The claim bottom sheet (Hush ADR 0003, GH #90): the item, how many
@@ -24,11 +25,16 @@
 	 * own Giving List instead: nobody else sees it and it marks nothing as
 	 * taken. One that's already a Maybe says so.
 	 *
+	 * With the ✓ lock off (`locked`), none of that shows: the sheet reads
+	 * the same for an item that's yours, a Maybe, or neither, and reminds
+	 * you to check the lock before claiming again (`claimSheetCopy`).
+	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState,
 	 *   giftee: string,
 	 *   onclaim: (claim: { count: number, note: string }) => Promise<string | null>,
 	 *   raises?: (note: string) => boolean,
+	 *   locked?: boolean,
 	 *   maybe?: boolean,
 	 *   onmaybe?: () => Promise<string | null>,
 	 *   onclose: () => void
@@ -39,6 +45,7 @@
 		giftee,
 		onclaim,
 		raises = () => false,
+		locked = false,
 		maybe = false,
 		onmaybe,
 		onclose
@@ -64,6 +71,9 @@
 	let saving = $state(false);
 	/** Will this claim raise yours, or be a separate one? */
 	const addsToYours = $derived(yours > 0 && raises(note.trim()));
+	const copy = $derived(
+		claimSheetCopy({ locked, yours, addsToYours, taken: item.taken, maybe })
+	);
 
 	const links = $derived(item.row?.fields.links.filter(Boolean) ?? []);
 	const meta = $derived(
@@ -116,20 +126,16 @@
 		{/if}
 	</div>
 
-	{#if yours > 0}
-		<Note role="status">
-			You’re already getting {yours > 1 ? yours : 'this'}.
-			{addsToYours
-				? 'Claiming again adds to yours.'
-				: 'This one will be a separate claim.'}
-		</Note>
-	{:else if item.taken}
-		<Note tone="warn" role="status">
-			Already taken. Claim anyway if you’ve already got one.
+	{#if copy.status}
+		<Note tone={copy.status.tone === 'warn' ? 'warn' : undefined} role="status">
+			{copy.status.text}
 		</Note>
 	{/if}
-	{#if maybe && yours === 0}
+	{#if copy.maybeNote}
 		<Note role="status">It’s one of your Maybes.</Note>
+	{/if}
+	{#if copy.lockNote}
+		<Note role="status">{LOCKED_SHEET_NOTE}</Note>
 	{/if}
 
 	{#if want !== null && want > 1}
@@ -197,9 +203,9 @@
 	{/if}
 
 	<Button type="submit" size="lg" wide class="mt-1" disabled={saving}>
-		{yours > 0 ? 'Claim another' : item.taken ? 'Claim anyway' : 'Claim'}
+		{copy.button}
 	</Button>
-	{#if onmaybe && !maybe && yours === 0}
+	{#if onmaybe && copy.offerMaybe}
 		<Button variant="outline" wide disabled={saving} onclick={saveMaybe}>
 			Not sure yet? Save as a Maybe
 		</Button>
