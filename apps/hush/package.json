@@ -11,7 +11,9 @@
 		"check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json",
 		"test": "vitest run",
 		"format": "prettier --write .",
-		"deploy": "npm run build && wrangler pages deploy"
+		"deploy": "npm run build && wrangler pages deploy",
+		"preprototype:tracker": "node -e \"require('fs').existsSync('../../node_modules/@fontsource-variable/bricolage-grotesque')||(console.error('Missing dependencies: run npm install at the repo root first.'),process.exit(1))\"",
+		"prototype:tracker": "VITE_DJIBB_ORIGIN=${VITE_DJIBB_ORIGIN:-http://localhost:8787} vite dev --port 5198 --strictPort"
 	},
 	"type": "module",
 	"dependencies": {
