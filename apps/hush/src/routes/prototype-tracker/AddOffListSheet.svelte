@@ -3,16 +3,16 @@
 	// someone that isn't on any Wishlist: it lives only in your Giving List.
 	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
-	import { tracker, PEOPLE, EXCHANGES } from './tracker.svelte.js';
+	import { tracker, EXCHANGES } from './tracker.svelte.js';
 
 	/** @type {{ person?: string, onclose: () => void }} */
-	let { person = 'mum', onclose } = $props();
+	let { person = tracker.people[0].key, onclose } = $props();
 
 	// svelte-ignore state_referenced_locally
 	let who = $state(person);
 	let what = $state('');
 	let est = $state('');
-	let exchange = $state('xmas');
+	let exchange = $derived(tracker.people.find((p) => p.key === who)?.exchanges[0] ?? 'none');
 
 	/** @type {Sheet | undefined} */
 	let sheet = $state();
@@ -38,7 +38,7 @@
 	<label class="flex flex-col gap-1 text-sm font-bold"
 		>For
 		<select class="field" bind:value={who}>
-			{#each PEOPLE as p (p.key)}<option value={p.key}>{p.name}</option>{/each}
+			{#each tracker.people as p (p.key)}<option value={p.key}>{p.name}</option>{/each}
 		</select></label
 	>
 	<label class="flex flex-col gap-1 text-sm font-bold"
@@ -54,6 +54,7 @@
 		<label class="flex flex-[2] flex-col gap-1 text-sm font-bold"
 			>For which exchange
 			<select class="field w-full" bind:value={exchange}>
+				<option value="none">No exchange</option>
 				{#each EXCHANGES as e (e.id)}<option value={e.id}>{e.name}</option>{/each}
 			</select></label
 		>

@@ -55,30 +55,62 @@ export const EXCHANGES = [
 export const SHORT = /** @type {Record<string, string>} */ ({
 	xmas: 'Christmas',
 	jo80: 'Jo’s 80th',
-	work: 'Secret Santa'
+	work: 'Secret Santa',
+	none: ''
 });
+/** For a gift that comes from no Exchange (round 2: the partner, a mom). @type {Exchange} */
+const NO_EXCHANGE = { id: 'none', name: 'No exchange', date: '', kind: 'open', limit: null };
 export const exchangeOf = (/** @type {string} */ id) =>
-	/** @type {Exchange} */ (EXCHANGES.find((e) => e.id === id));
+	EXCHANGES.find((e) => e.id === id) ?? NO_EXCHANGE;
 
-/** @type {{ key: string, name: string, colour: string }[]} */
-export const PEOPLE = [
-	{ key: 'mum', name: 'Mum', colour: 'var(--color-coral)' },
-	{ key: 'dad', name: 'Dad', colour: 'var(--color-sky)' },
-	{ key: 'nora', name: 'Nora', colour: 'var(--color-lilac)' },
-	{ key: 'theo', name: 'Theo', colour: 'var(--color-teal)' },
-	{ key: 'jo', name: 'Grandma Jo', colour: 'var(--color-pink)' },
-	{ key: 'priya', name: 'Priya', colour: 'var(--color-sun)' }
+/**
+ * Someone the giver gives to, in the giver's own order. `exchanges` is
+ * empty for someone outside every Exchange: they exist only in the tracker.
+ *
+ * @typedef {{ key: string, name: string, colour: string, exchanges: string[] }} Person
+ */
+
+/** @returns {Person[]} */
+const people = () => [
+	{ key: 'robin', name: 'Robin', colour: 'var(--color-mint)', exchanges: [] },
+	{ key: 'elaine', name: 'Mom', colour: 'var(--color-coral)', exchanges: [] },
+	{ key: 'linda', name: 'Aunt Linda', colour: 'var(--color-sun)', exchanges: ['xmas'] },
+	{ key: 'dad', name: 'Dad', colour: 'var(--color-sky)', exchanges: ['xmas'] },
+	{ key: 'nora', name: 'Nora', colour: 'var(--color-lilac)', exchanges: ['xmas'] },
+	{ key: 'theo', name: 'Theo', colour: 'var(--color-teal)', exchanges: ['xmas'] },
+	{ key: 'jo', name: 'Grandma Jo', colour: 'var(--color-pink)', exchanges: ['xmas', 'jo80'] },
+	{ key: 'priya', name: 'Priya', colour: 'var(--color-sun)', exchanges: ['work'] }
 ];
+const personOf = (/** @type {string} */ key) => tracker.people.find((p) => p.key === key);
 export const personColour = (/** @type {string} */ key) =>
-	PEOPLE.find((p) => p.key === key)?.colour ?? 'var(--color-card)';
-export const personName = (/** @type {string} */ key) =>
-	PEOPLE.find((p) => p.key === key)?.name ?? key;
+	personOf(key)?.colour ?? 'var(--color-card)';
+export const personName = (/** @type {string} */ key) => personOf(key)?.name ?? key;
+
+/** "something not on Dad’s list", or just "something for Robin". @param {string} key */
+export function addPrompt(key) {
+	const p = personOf(key);
+	return p?.exchanges.length ? `something not on ${p.name}’s list` : `something for ${p?.name}`;
+}
+
+/** What sort of row it is, in words. @param {Gift} g */
+export const kindTag = (g) =>
+	g.kind === 'maybe'
+		? g.itemId
+			? 'Maybe'
+			: 'Idea'
+		: g.kind === 'offlist' && personOf(g.person)?.exchanges.length
+			? 'Not on their list'
+			: '';
+
+/** Turning a Maybe or an idea into a plan. @param {Gift} g */
+export const planVerb = (g) => (g.itemId ? 'Claim it' : 'Plan it');
 
 /**
  * One tracked gift. Keyed per claim row, so two claims on the same
  * open-ended item (the honey) are two gifts, each with its own stage,
  * spend and note. `kind`: a claim, a Maybe (no claim yet), or off-list
- * (bought for them, not on any Wishlist).
+ * (bought for them, not on any Wishlist). A Maybe with no `itemId` is a
+ * loose idea: it was never on a Wishlist.
  *
  * @typedef {object} Gift
  * @property {string} id
@@ -106,8 +138,20 @@ const d = (/** @type {Partial<Record<'bought' | 'arrived' | 'wrapped' | 'given',
 /** @returns {Gift[]} */
 function fixtures() {
 	return [
-		{ id: 'g1', person: 'mum', exchange: 'xmas', kind: 'claim', name: 'Stoneware mug set (sage)', itemId: 'm-1', est: 48, spent: 44, done: d({ bought: true }), note: 'Ordered from Heath, tracking in email', year: 2026 },
-		{ id: 'g2', person: 'mum', exchange: 'xmas', kind: 'maybe', name: 'L’Occitane hand cream trio', itemId: 'm-4', est: 29, spent: null, done: d(), note: '', year: 2026 },
+		// Outside every Exchange: no Hush list to claim from.
+		{ id: 'r1', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Pour-over coffee set', itemId: null, est: 60, spent: 58, done: d({ bought: true }), note: 'Shipping to the office', year: 2026 },
+		{ id: 'r2', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Merino hiking socks', itemId: null, est: 24, spent: 24, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
+		{ id: 'r3', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Weekend at the lake cabin', itemId: null, est: 240, spent: null, done: d(), note: 'Check the last weekend in January', year: 2026 },
+		{ id: 'r4', person: 'robin', exchange: 'none', kind: 'maybe', name: 'Massage voucher', itemId: null, est: 90, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'r5', person: 'robin', exchange: 'none', kind: 'maybe', name: 'That cookbook from the café', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'e1', person: 'elaine', exchange: 'none', kind: 'offlist', name: 'Framed photo of the kids', itemId: null, est: 35, spent: 31, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
+		{ id: 'e2', person: 'elaine', exchange: 'none', kind: 'offlist', name: 'Window bird feeder', itemId: null, est: 28, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'e3', person: 'elaine', exchange: 'none', kind: 'maybe', name: 'Garden gloves, the good ones', itemId: null, est: 20, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'i1', person: 'dad', exchange: 'xmas', kind: 'maybe', name: 'Headlamp for night fishing?', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'i2', person: 'nora', exchange: 'xmas', kind: 'maybe', name: 'Pottery class for two', itemId: null, est: 70, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'g14', person: 'jo', exchange: 'xmas', kind: 'claim', name: 'Sheepskin slippers', itemId: 'j-4', est: 55, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'g1', person: 'linda', exchange: 'xmas', kind: 'claim', name: 'Stoneware mug set (sage)', itemId: 'm-1', est: 48, spent: 44, done: d({ bought: true }), note: 'Ordered from Heath, tracking in email', year: 2026 },
+		{ id: 'g2', person: 'linda', exchange: 'xmas', kind: 'maybe', name: 'L’Occitane hand cream trio', itemId: 'm-4', est: 29, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'g3', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'Raw wildflower honey, 1 lb jar', itemId: 'd-2', copy: '1 of 2', est: 14, spent: 12, done: d({ bought: true, arrived: true, wrapped: true }), note: 'Farmers market, Sat', year: 2026 },
 		{ id: 'g4', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'Raw wildflower honey, 1 lb jar', itemId: 'd-2', copy: '2 of 2', est: 14, spent: null, done: d(), note: 'Get the creamed one this time', year: 2026 },
 		{ id: 'g5', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'The Longest Silence (fly fishing)', itemId: 'd-5', est: 22, spent: 19, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
@@ -117,7 +161,7 @@ function fixtures() {
 		{ id: 'g9', person: 'theo', exchange: 'xmas', kind: 'maybe', name: 'Glow-in-the-dark stars', itemId: 't-7', est: 12, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'g10', person: 'theo', exchange: 'xmas', kind: 'offlist', name: 'Advent calendar (chocolate)', itemId: null, est: 8, spent: 8, done: d({ bought: true, arrived: true, given: true }), note: 'Gave early, Dec 1', year: 2026 },
 		{ id: 'g11', person: 'jo', exchange: 'jo80', kind: 'claim', name: 'Large-print crossword book', itemId: 'j-1', est: 16, spent: 16, done: d({ bought: true }), note: '', year: 2026 },
-		{ id: 'g12', person: 'jo', exchange: 'jo80', kind: 'offlist', name: 'Photo calendar, 80 years', itemId: null, est: 30, spent: null, done: d(), note: 'Ask Mum for the old photos', year: 2026 },
+		{ id: 'g12', person: 'jo', exchange: 'jo80', kind: 'offlist', name: 'Photo calendar, 80 years', itemId: null, est: 30, spent: null, done: d(), note: 'Ask Mom for the old photos', year: 2026 },
 		{ id: 'g13', person: 'priya', exchange: 'work', kind: 'claim', name: 'Desk plant (pothos) + pot', itemId: 'p-2', est: 25, spent: 22, done: d({ bought: true }), note: '$25 limit', year: 2026 }
 	];
 }
@@ -125,7 +169,7 @@ function fixtures() {
 /** Given last year, from the 2025 Christmas: history, not to do. */
 export const LAST_YEAR = [
 	{ id: 'h1', person: 'dad', name: 'Raw wildflower honey, 1 lb jar', note: 'Same item: it’s on his standing list' },
-	{ id: 'h2', person: 'mum', name: 'Beeswax candle', note: '' },
+	{ id: 'h2', person: 'linda', name: 'Beeswax candle', note: '' },
 	{ id: 'h3', person: 'nora', name: 'Ceramic ring dish', note: '' }
 ];
 
@@ -150,6 +194,8 @@ export function daysTo(date) {
 
 class Tracker {
 	gifts = $state(fixtures());
+	/** Everyone you give to, in your own order. */
+	people = $state(people());
 	/** Prototype knobs: they decide open questions, not the design. */
 	maybes = $state(/** @type {'planned' | 'separate'} */ ('planned'));
 	locked = $state(/** @type {'hide' | 'stages'} */ ('hide'));
@@ -178,8 +224,16 @@ class Tracker {
 		return personName(g.person);
 	}
 
+	/** A person's name as it may show right now. @param {Person} p */
+	whoIs(p) {
+		const secret = p.exchanges.length > 0 && p.exchanges.every((e) => exchangeOf(e).kind === 'assigned');
+		return this.masked && secret ? 'Your Secret Santa' : p.name;
+	}
+
 	/** @param {Gift} g @param {Stage} stage */
 	setStage(g, stage) {
+		// Buying it means it's no longer just a Maybe or an idea.
+		if (g.kind === 'maybe' && stage !== 'planned') this.claimMaybe(g);
 		const i = STAGES.indexOf(stage);
 		for (const s of /** @type {const} */ (['bought', 'arrived', 'wrapped', 'given'])) {
 			g.done[s] = STAGES.indexOf(s) <= i;
@@ -193,6 +247,7 @@ class Tracker {
 	}
 	/** @param {Gift} g @param {'bought' | 'arrived' | 'wrapped' | 'given'} step */
 	toggle(g, step) {
+		if (g.kind === 'maybe') this.claimMaybe(g);
 		g.done[step] = !g.done[step];
 		this.last = `${g.name}: ${step} ${g.done[step] ? '☑' : '☐'}`;
 	}
@@ -209,16 +264,41 @@ class Tracker {
 	}
 	/** @param {Gift} g */
 	claimMaybe(g) {
-		g.kind = 'claim';
-		this.last = `Claimed Maybe “${g.name}”`;
+		g.kind = g.itemId ? 'claim' : 'offlist';
+		this.last = `${g.itemId ? 'Claimed Maybe' : 'Planned the idea'} “${g.name}”`;
 	}
-	/** @param {{ person: string, exchange: string, name: string, est?: number | null }} x */
+	/** An Undo for whatever happens to this gift next. @param {Gift} g */
+	undoFor(g) {
+		const before = { kind: g.kind, done: { ...g.done } };
+		return () => {
+			Object.assign(g, before);
+			this.last = `Undid: ${g.name}`;
+		};
+	}
+	/** Moves them up or down your own order. @param {string} key @param {number} to */
+	movePerson(key, to) {
+		const from = this.people.findIndex((p) => p.key === key);
+		if (from < 0 || to < 0 || to >= this.people.length) return;
+		const [p] = this.people.splice(from, 1);
+		this.people.splice(to, 0, p);
+		this.last = `${p.name} is now number ${to + 1}`;
+	}
+	/** Someone outside every Exchange. @param {string} name @returns {string} their key */
+	addPerson(name) {
+		const key = `p-${Math.random().toString(36).slice(2, 7)}`;
+		const colours = ['teal', 'coral', 'lilac', 'sky', 'pink', 'mint', 'sun'];
+		const colour = `var(--color-${colours[this.people.length % colours.length]})`;
+		this.people.push({ key, name, colour, exchanges: [] });
+		this.last = `Added ${name}, not in any Exchange`;
+		return key;
+	}
+	/** @param {{ person: string, exchange: string, name: string, est?: number | null, idea?: boolean }} x */
 	addOffList(x) {
 		const g = /** @type {Gift} */ ({
 			id: `new-${Math.random().toString(36).slice(2, 7)}`,
 			person: x.person,
 			exchange: x.exchange,
-			kind: 'offlist',
+			kind: x.idea ? 'maybe' : 'offlist',
 			name: x.name,
 			itemId: null,
 			est: x.est ?? null,
@@ -228,10 +308,11 @@ class Tracker {
 			year: 2026
 		});
 		this.gifts.push(g);
-		this.last = `Added off-list “${x.name}” for ${personName(x.person)}`;
+		this.last = `Added ${x.idea ? 'idea' : 'gift'} “${x.name}” for ${personName(x.person)}`;
 	}
 	reset() {
 		this.gifts = fixtures();
+		this.people = people();
 		this.last = 'reset';
 	}
 }
@@ -251,9 +332,9 @@ export function totals(gifts) {
 	return { est, spent, left, by, count: gifts.length };
 }
 
-/** The tracked gifts grouped by person, in PEOPLE order. @param {Gift[]} gifts */
+/** The tracked gifts grouped by person, in your own order. @param {Gift[]} gifts */
 export function byPerson(gifts) {
-	return PEOPLE.map((p) => ({ ...p, gifts: gifts.filter((g) => g.person === p.key) })).filter(
+	return tracker.people.map((p) => ({ ...p, gifts: gifts.filter((g) => g.person === p.key) })).filter(
 		(p) => p.gifts.length
 	);
 }

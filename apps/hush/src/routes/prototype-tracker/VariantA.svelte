@@ -20,6 +20,9 @@
 		money,
 		exchangeOf,
 		personName,
+		addPrompt,
+		kindTag,
+		planVerb,
 		STAGES,
 		STAGE_LABEL,
 		STAGE_COLOUR,
@@ -60,7 +63,7 @@
 		tracker.masked
 			? SHORT[g.exchange]
 			: [
-					g.kind === 'maybe' ? 'Maybe' : g.kind === 'offlist' ? 'Not on their list' : '',
+					kindTag(g),
 					g.copy,
 					SHORT[g.exchange],
 					g.spent !== null ? `${money(g.spent)} spent` : g.est !== null ? `~${money(g.est)}` : '',
@@ -116,7 +119,7 @@
 						onpointerdown={() => down(g)}
 						onpointerup={() => up(g)}
 						onpointerleave={() => clearTimeout(holdTimer)}
-						oncontextmenu={(e) => e.preventDefault()}>{g.kind === 'maybe' && stage === 'planned' ? 'Maybe' : STAGE_LABEL[stage]}</button
+						oncontextmenu={(e) => e.preventDefault()}>{g.kind === 'maybe' && stage === 'planned' ? kindTag(g) : STAGE_LABEL[stage]}</button
 					>
 					{#if !tracker.masked}
 						<button
@@ -134,7 +137,7 @@
 						type="button"
 						class="flex w-full items-center gap-1.5 py-2.5 pl-4 text-left text-[14.5px] font-bold text-soft"
 						onclick={() => (adding = p.key)}
-						><IconPlus size={16} stroke={2.5} /> something not on {p.name}’s list</button
+						><IconPlus size={16} stroke={2.5} /> {addPrompt(p.key)}</button
 					>
 				</li>
 			{/if}
@@ -154,7 +157,7 @@
 					/>
 				</span>
 				{#if !tracker.masked}
-					<Button variant="outline" size="sm" onclick={() => tracker.claimMaybe(m)}>Claim</Button>
+					<Button variant="outline" size="sm" onclick={() => tracker.claimMaybe(m)}>{planVerb(m)}</Button>
 				{/if}
 			</li>
 		{/each}
@@ -235,7 +238,7 @@
 			></textarea></label
 		>
 		{#if g.kind === 'maybe'}
-			<Button variant="outline" onclick={() => tracker.claimMaybe(g)}>Claim it on their list</Button>
+			<Button variant="outline" onclick={() => tracker.claimMaybe(g)}>{planVerb(g)}</Button>
 		{/if}
 	</Sheet>
 {/if}

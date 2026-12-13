@@ -1,13 +1,18 @@
 <!--
   PROTOTYPE, throwaway (GH #226): "What should the gift tracker look like?"
-  Four structurally different trackers on a mock Giving tab, switched by
-  ?v=A|B|C|D, the floating bar, or ←/→. They share one in-memory store
+  Five structurally different trackers on a mock Giving tab, switched by
+  ?v=A|B|C|D|E, the black bar at the top, or ←/→. They share one in-memory store
   (tracker.svelte.js), so a gift you move stays moved when you flip.
 
   A  Stage chip per row on today's Giving tab, grouped by person.
   B  A board: Planned / Bought / Arrived / Wrapped / Given columns.
   C  A checklist per gift, with spend and notes, and "3 of 7 wrapped".
   D  This week: the next action for each gift, soonest Exchange first.
+  E  (round 2) By person: B's board with a column per giftee, planned gifts
+     then ideas, including people in no Exchange; switches to B's stages.
+
+  Round 2 also moves the ✓ lock to the bottom, above the tab bar, in all of
+  them: that's where thumbs are.
 
   The black strip at the top is prototype chrome: the knobs for the open
   questions (Maybes as Planned? what shows under the ✓ lock?) and the live
@@ -34,13 +39,15 @@
 	import VariantB from './VariantB.svelte';
 	import VariantC from './VariantC.svelte';
 	import VariantD from './VariantD.svelte';
+	import VariantE from './VariantE.svelte';
 	import { tracker } from './tracker.svelte.js';
 
 	const variants = [
 		{ key: 'A', name: 'Stage chips' },
 		{ key: 'B', name: 'Board' },
 		{ key: 'C', name: 'Checklists' },
-		{ key: 'D', name: 'This week' }
+		{ key: 'D', name: 'This week' },
+		{ key: 'E', name: 'By person' }
 	];
 	const keys = variants.map((v) => v.key);
 	const current = $derived.by(() => {
@@ -68,16 +75,20 @@
 
 <svelte:head><title>PROTOTYPE · Gift tracker ({current})</title></svelte:head>
 
-<div class="mx-auto min-h-svh max-w-md bg-paper pb-44">
+<!-- --proto-bottom: what the fixed bottom area (lock + tab bar) takes. -->
+<div
+	class="mx-auto min-h-svh max-w-md bg-paper pb-[calc(var(--proto-bottom)+1.5rem)]"
+	style:--proto-top="38px"
+	style:--proto-bottom="calc(9rem + env(safe-area-inset-bottom))"
+>
+	<Switcher {variants} {current} />
 	<StateStrip variant={current} />
 
 	<ScreenHeader title="Giving" colour="var(--color-mint)" />
 
-	<ClaimsLock noun="your gifts" toggleLabel="Show your gifts" />
-
 	{#if !claimsLock.showing && tracker.locked === 'hide'}
 		<EmptyState title="Only you can see this">
-			What you’re giving, for everyone in every exchange, and your Maybes. Hold the lock to
+			What you’re giving, for everyone in every exchange, and your Maybes. Hold the lock below to
 			peek, or slide it to keep this open.
 		</EmptyState>
 	{:else}
@@ -85,17 +96,23 @@
 		{#if current === 'B'}<VariantB />{/if}
 		{#if current === 'C'}<VariantC />{/if}
 		{#if current === 'D'}<VariantD />{/if}
+		{#if current === 'E'}<VariantE />{/if}
 	{/if}
 </div>
 
-<Switcher {variants} {current} />
-
-<!-- A copy of the tab bar, inert: the real one links into signed-in screens. -->
-<nav
-	aria-label="Main (mock)"
-	class="pointer-events-none fixed inset-x-0 bottom-0 z-10 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+<!--
+  The thumb zone, one fixed area: the ✓ lock, then the tab bar (a copy,
+  inert: the real one links into signed-in screens). The paper behind it
+  fades out, so rows scroll away under it instead of showing between.
+-->
+<div
+	class="pointer-events-none fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md bg-linear-to-t from-paper from-80% to-transparent px-3 pt-1 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
 >
-	<ul class="pointer-events-auto mx-auto flex max-w-[calc(28rem-1.5rem)] rounded-full bg-ink p-1.5">
+	<div class="pointer-events-auto -mx-4 mb-2">
+		<ClaimsLock noun="your gifts" toggleLabel="Show your gifts" />
+	</div>
+	<nav aria-label="Main (mock)">
+	<ul class="pointer-events-auto flex rounded-full bg-ink p-1.5">
 		{#each tabs as { label, Icon } (label)}
 			<li class="flex-1">
 				<span
@@ -110,4 +127,5 @@
 			</li>
 		{/each}
 	</ul>
-</nav>
+	</nav>
+</div>

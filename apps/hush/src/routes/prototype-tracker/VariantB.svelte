@@ -13,6 +13,8 @@
 		money,
 		exchangeOf,
 		personColour,
+		kindTag,
+		planVerb,
 		STAGES,
 		STAGE_LABEL,
 		STAGE_COLOUR,
@@ -22,17 +24,27 @@
 	/** @typedef {import('./tracker.svelte.js').Gift} Gift */
 	/** @typedef {import('./tracker.svelte.js').Stage} Stage */
 
+	/**
+	 * Inside variant E ("By stage"): `exchange` narrows it to one Exchange,
+	 * and `ideas` keeps Maybes and ideas in their own column whatever the knob.
+	 *
+	 * @type {{ exchange?: string | null, ideas?: boolean }}
+	 */
+	let { exchange = null, ideas = false } = $props();
+
 	let adding = $state(false);
 	/** @type {HTMLDivElement | undefined} */
 	let board = $state();
 
+	const apart = $derived(ideas || tracker.maybes === 'separate');
+	const mine = $derived(tracker.gifts.filter((g) => !exchange || g.exchange === exchange));
 	const columns = $derived(
 		STAGES.map((s) => {
-			const gifts = tracker.tracked.filter((g) => stageOf(g) === s);
+			const gifts = mine.filter((g) => stageOf(g) === s && !(apart && g.kind === 'maybe'));
 			return { stage: s, gifts, t: totals(gifts) };
 		})
 	);
-	const maybes = $derived(tracker.maybes === 'separate' ? tracker.maybeList : []);
+	const maybes = $derived(apart ? mine.filter((g) => g.kind === 'maybe') : []);
 
 	/** @param {number} i */
 	function jump(i) {
@@ -56,7 +68,7 @@
 </script>
 
 <!-- The stage strip: counts at a glance, tap to jump. -->
-<div class="sticky top-0 z-[5] bg-paper/95 px-3 pt-3 pb-2 backdrop-blur">
+<div class="sticky top-[var(--proto-top)] z-[5] bg-paper/95 px-3 pt-3 pb-2 backdrop-blur">
 	<div class="flex gap-1">
 		{#each columns as c, i (c.stage)}
 			<button
@@ -78,18 +90,18 @@
 	style:scrollbar-width="none"
 >
 	{#if maybes.length}
-		<section class="w-[78%] flex-none snap-start" aria-label="Maybe">
+		<section class="w-[78%] flex-none snap-start" aria-label={ideas ? 'Ideas' : 'Maybe'}>
 			<header class="mb-2 flex items-baseline justify-between rounded-2xl border-2 border-dashed border-ink px-3.5 py-2">
-				<h2 class="text-lg font-extrabold">Maybe</h2>
+				<h2 class="text-lg font-extrabold">{ideas ? 'Ideas' : 'Maybe'}</h2>
 				<span class="text-sm font-bold">{maybes.length}</span>
 			</header>
 			<ul class="flex flex-col gap-2">
 				{#each maybes as m (m.id)}
 					<li class="rounded-2xl border-2 border-dashed border-line bg-card p-3">
 						<p class="font-semibold">{tracker.label(m)}</p>
-						<p class="text-[13px] font-medium text-soft">for {tracker.who(m)} · ~{money(m.est)}</p>
+						<p class="text-[13px] font-medium text-soft">for {tracker.who(m)}{m.est !== null && !tracker.masked ? ` · ~${money(m.est)}` : ''}</p>
 						{#if !tracker.masked}
-							<button type="button" class="mt-2 rounded-full edge-thin bg-card px-3 py-0.5 text-sm font-extrabold" onclick={() => tracker.claimMaybe(m)}>Claim → Planned</button>
+							<button type="button" class="mt-2 rounded-full edge-thin bg-card px-3 py-0.5 text-sm font-extrabold" onclick={() => tracker.claimMaybe(m)}>{planVerb(m)}</button>
 						{/if}
 					</li>
 				{/each}
@@ -129,9 +141,13 @@
 							</p>
 							<p class="line-clamp-2 font-semibold">{tracker.label(g)}</p>
 							<p class="truncate text-[12.5px] font-medium text-soft">
-								{SHORT[g.exchange]}{#if !tracker.masked}
-									{g.kind === 'maybe' ? ' · Maybe' : g.kind === 'offlist' ? ' · off-list' : ''}
-									{g.spent !== null ? ` · ${money(g.spent)}` : g.est !== null ? ` · ~${money(g.est)}` : ''}
+								{[
+									SHORT[g.exchange],
+									!tracker.masked && kindTag(g),
+									!tracker.masked && (g.spent !== null ? money(g.spent) : g.est !== null ? `~${money(g.est)}` : '')
+								]
+									.filter(Boolean)
+									.join(' · ')}{#if !tracker.masked}
 									{#if g.spent !== null && g.est !== null && g.spent !== g.est}
 										<span class={g.spent > g.est ? 'text-warn' : ''}>({g.spent > g.est ? '+' : '−'}{money(Math.abs(g.spent - g.est))})</span>
 									{/if}

@@ -39,24 +39,21 @@
 
 <style>
 	.switcher {
-		position: fixed;
-		bottom: calc(5.4rem + env(safe-area-inset-bottom));
-		left: 50%;
-		transform: translateX(-50%);
+		/* Pinned to the top: the bottom belongs to the design now (the ✓ lock
+		   and the tab bar), and it has to be judged without this in the way. */
+		position: sticky;
+		top: 0;
+		height: var(--proto-top);
 		z-index: 1000;
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
 		gap: 8px;
-		padding: 5px 6px;
-		border-radius: 999px;
+		padding: 0 6px;
 		background: #000;
-		color: #fff;
+		color: #ff0;
 		font: 600 12px/1 ui-monospace, Menlo, monospace;
-		box-shadow:
-			0 0 0 2px #ff0,
-			0 8px 24px #0006;
 		white-space: nowrap;
-		max-width: calc(100vw - 16px);
 	}
 	span {
 		overflow: hidden;
@@ -64,7 +61,7 @@
 	}
 	button {
 		flex: none;
-		width: 30px;
+		width: 56px;
 		height: 30px;
 		border: 0;
 		border-radius: 999px;

@@ -15,6 +15,9 @@
 		money,
 		exchangeOf,
 		personName,
+		addPrompt,
+		kindTag,
+		planVerb,
 		STAGE_COLOUR,
 		SHORT
 	} from './tracker.svelte.js';
@@ -38,7 +41,7 @@
 	function addInline(person) {
 		const name = (drafts[person] ?? '').trim();
 		if (!name) return;
-		const ex = tracker.gifts.find((g) => g.person === person)?.exchange ?? 'xmas';
+		const ex = tracker.people.find((p) => p.key === person)?.exchanges[0] ?? 'none';
 		tracker.addOffList({ person, exchange: ex, name });
 		drafts[person] = '';
 	}
@@ -102,8 +105,7 @@
 							<span class={['line-clamp-2 text-base font-semibold', g.done.given && 'text-soft line-through']}>{tracker.label(g)}</span>
 							<span class="block truncate text-[13px] font-medium text-soft">
 								{[
-									!tracker.masked && g.kind === 'maybe' && 'Maybe',
-									!tracker.masked && g.kind === 'offlist' && 'Not on their list',
+									!tracker.masked && kindTag(g),
 									!tracker.masked && g.copy,
 									SHORT[g.exchange],
 									!tracker.masked && (g.spent !== null ? `${money(g.spent)}` : g.est !== null ? `~${money(g.est)}` : '')
@@ -159,7 +161,7 @@
 								<textarea class="field" rows="2" placeholder="Where from, tracking, sizes…" value={g.note} onchange={(e) => tracker.setNote(g, e.currentTarget.value)}></textarea></label
 							>
 							{#if g.kind === 'maybe'}
-								<Button variant="outline" size="sm" onclick={() => tracker.claimMaybe(g)}>Claim it on their list</Button>
+								<Button variant="outline" size="sm" onclick={() => tracker.claimMaybe(g)}>{planVerb(g)}</Button>
 							{/if}
 						</div>
 					{/if}
@@ -170,7 +172,7 @@
 					<span class="text-lg font-extrabold text-soft" aria-hidden="true">+</span>
 					<input
 						class="min-w-0 flex-1 bg-transparent py-1.5 text-[15px] font-semibold placeholder:text-soft"
-						placeholder="something not on {p.name}’s list"
+						placeholder={addPrompt(p.key)}
 						bind:value={drafts[p.key]}
 						onkeydown={(e) => e.key === 'Enter' && addInline(p.key)}
 					/>
@@ -192,7 +194,7 @@
 					<span class="block font-semibold">{tracker.label(m)}</span>
 					<span class="block text-[13px] font-medium text-soft">for {personName(m.person)} · not counted yet</span>
 				</span>
-				{#if !tracker.masked}<Button variant="outline" size="sm" onclick={() => tracker.claimMaybe(m)}>Claim</Button>{/if}
+				{#if !tracker.masked}<Button variant="outline" size="sm" onclick={() => tracker.claimMaybe(m)}>{planVerb(m)}</Button>{/if}
 			</li>
 		{/each}
 	</ListCard>

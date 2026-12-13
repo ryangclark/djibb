@@ -17,6 +17,7 @@
 		money,
 		daysTo,
 		exchangeOf,
+		planVerb,
 		EXCHANGES,
 		STAGE_COLOUR,
 		STAGE_LABEL,
@@ -45,7 +46,7 @@
 
 	const actions = $derived(
 		tracker.tracked
-			.filter((g) => stageOf(g) !== 'given')
+			.filter((g) => stageOf(g) !== 'given' && exchangeOf(g.exchange).date)
 			.map((g) => {
 				const stage = stageOf(g);
 				const ex = exchangeOf(g.exchange);
@@ -53,6 +54,12 @@
 				return { g, stage, due, days: daysTo(due) };
 			})
 			.sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0))
+	);
+	/** Gifts from no Exchange have no date to work back from. */
+	const anyTime = $derived(
+		tracker.tracked
+			.filter((g) => stageOf(g) !== 'given' && !exchangeOf(g.exchange).date)
+			.map((g) => ({ g, stage: stageOf(g), due: '', days: 99 }))
 	);
 	const thisWeek = $derived(actions.filter((a) => a.days <= 7));
 	const later = $derived(actions.filter((a) => a.days > 7));
@@ -69,7 +76,7 @@
 		tracker.advance(g);
 		undo = {
 			key: ++undoKey,
-			message: tracker.masked ? 'Done.' : `${DONE[stage]}: ${g.name}`,
+			message: `${DONE[stage]}: ${g.name}`,
 			run: () => tracker.setStage(g, before)
 		};
 	}
@@ -119,6 +126,15 @@
 	</ListCard>
 {/if}
 
+{#if anyTime.length}
+	<SectionTitle title="No date" count={anyTime.length} />
+	<ListCard label="No date">
+		{#each anyTime as a (a.g.id)}
+			{@render row(a)}
+		{/each}
+	</ListCard>
+{/if}
+
 {#if !tracker.masked}
 	<button
 		type="button"
@@ -149,17 +165,17 @@
 		<span class="min-w-0 flex-1 leading-tight">
 			<span class="line-clamp-2 text-[15px] font-semibold">{tracker.label(a.g)}{#if a.g.copy && !tracker.masked}<span class="text-soft">&nbsp;({a.g.copy})</span>{/if}</span>
 			<span class="block truncate text-[12.5px] font-medium text-soft">
-				for {tracker.who(a.g)} · {SHORT[a.g.exchange]}{#if a.stage === 'planned' && a.g.est !== null && !tracker.masked}&nbsp;· ~{money(a.g.est)}{/if}
+				for {tracker.who(a.g)}{SHORT[a.g.exchange] && ` · ${SHORT[a.g.exchange]}`}{#if a.stage === 'planned' && a.g.est !== null && !tracker.masked}&nbsp;· ~{money(a.g.est)}{/if}
 			</span>
-			<span class={['block text-[12.5px]', a.days < 0 ? 'font-bold text-warn' : a.days <= 2 ? 'font-bold text-ink' : 'font-medium text-soft']}>by {pretty(a.due)} ({when(a.days)})</span>
+			{#if a.due}<span class={['block text-[12.5px]', a.days < 0 ? 'font-bold text-warn' : a.days <= 2 ? 'font-bold text-ink' : 'font-medium text-soft']}>by {pretty(a.due)} ({when(a.days)})</span>{/if}
 		</span>
 		{#if !tracker.masked}
 			{#if a.g.kind === 'maybe'}
 				<button
 					type="button"
 					class="flex-none rounded-full edge-thin bg-card px-3 py-1 text-[13px] font-extrabold"
-					aria-label="Claim {a.g.name}"
-					onclick={() => tracker.claimMaybe(a.g)}>Claim it</button
+					aria-label="{planVerb(a.g)}: {a.g.name}"
+					onclick={() => tracker.claimMaybe(a.g)}>{planVerb(a.g)}</button
 				>
 			{:else}
 				<button
@@ -177,11 +193,11 @@
 	{STAGE_LABEL.given} gifts and last year’s live under Giving’s history, not here.
 </p>
 
-<div class="pointer-events-none fixed inset-x-0 bottom-[8.5rem] z-10 mx-auto flex max-w-md justify-center px-3.5">
+<div class="pointer-events-none fixed inset-x-0 bottom-[var(--proto-bottom)] z-20 mx-auto flex max-w-md justify-center px-3.5">
 	{#if undo}
 		{#key undo.key}
 			<div class="max-w-full">
-				<UndoToast message={undo.message} onundo={() => { undo?.run(); undo = null; }} ondismiss={() => (undo = null)} ms={6000} />
+				<UndoToast message={tracker.masked ? 'Done.' : undo.message} onundo={() => { undo?.run(); undo = null; }} ondismiss={() => (undo = null)} ms={6000} />
 			</div>
 		{/key}
 	{/if}
