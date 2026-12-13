@@ -15,6 +15,12 @@
   Round 2 also moves the ✓ lock to the bottom, above the tab bar, in all of
   them (that's where thumbs are), and hides prices unless you ask for them.
 
+  Round 4, E only, takes things off the screen: the lock, Prices and Help are
+  three hold-or-tap buttons (ActionBar), the views are behind one icon, one
+  line counts down, and the key is behind Help. It also mocks the name
+  opening (?splash=on) and the Exchanges tab (?screen=home).
+  Also for E: ?view=person|stage, ?help=on.
+
   The black strip at the top is prototype chrome: the knobs for the open
   questions (Maybes as Planned? what shows under the ✓ lock?) and the live
   state. ?lock=on starts with the ✓ lock unlocked.
@@ -41,6 +47,9 @@
 	import VariantC from './VariantC.svelte';
 	import VariantD from './VariantD.svelte';
 	import VariantE from './VariantE.svelte';
+	import ActionBar from './ActionBar.svelte';
+	import HomeMock from './HomeMock.svelte';
+	import Splash from './Splash.svelte';
 	import { tracker } from './tracker.svelte.js';
 
 	const variants = [
@@ -56,8 +65,20 @@
 		return keys.includes(v) ? v : 'A';
 	});
 
+	const isE = $derived(current === 'E');
+	/** E's two extra screens. */
+	let home = $state(page.url.searchParams.get('screen') === 'home');
+	let splash = $state(page.url.searchParams.get('splash') === 'on');
+	/** @param {boolean} toHome */
+	function leaveSplash(toHome) {
+		splash = false;
+		home = toHome;
+		window.scrollTo(0, 0);
+	}
+
 	claimsLock.send({ type: 'enter', scope: 'giving' });
 	onMount(() => {
+		if (page.url.searchParams.get('help') === 'on') tracker.help = true;
 		if (page.url.searchParams.get('lock') === 'on' && !claimsLock.showing) {
 			claimsLock.send({ type: 'toggle' });
 		}
@@ -81,14 +102,25 @@
 <div
 	class="mx-auto min-h-svh max-w-md bg-paper pb-[calc(var(--proto-bottom)+1.5rem)]"
 	style:--proto-top="38px"
-	style:--proto-bottom="calc(9rem + env(safe-area-inset-bottom))"
+	style:--proto-bottom="calc({isE ? 8.25 : 9}rem + env(safe-area-inset-bottom))"
 >
 	<Switcher {variants} {current} />
-	<StateStrip variant={current} />
+	<StateStrip
+		variant={current}
+		onsplash={isE ? () => (splash = true) : undefined}
+		onhome={isE ? () => leaveSplash(true) : undefined}
+	/>
 
-	<ScreenHeader title="Giving" colour="var(--color-mint)" />
+	{#if isE}
+		<!-- No header block: the lit tab already says where you are. -->
+		{#if !home}<h1 class="sr-only">Giving</h1>{/if}
+	{:else}
+		<ScreenHeader title="Giving" colour="var(--color-mint)" />
+	{/if}
 
-	{#if !claimsLock.showing && tracker.locked === 'hide'}
+	{#if isE}
+		{#if home}<HomeMock />{:else}<VariantE />{/if}
+	{:else if !claimsLock.showing && tracker.locked === 'hide'}
 		<EmptyState title="Only you can see this">
 			What you’re giving, for everyone in every exchange, and your Maybes. Hold the lock below to
 			peek, or slide it to keep this open.
@@ -98,9 +130,12 @@
 		{#if current === 'B'}<VariantB />{/if}
 		{#if current === 'C'}<VariantC />{/if}
 		{#if current === 'D'}<VariantD />{/if}
-		{#if current === 'E'}<VariantE />{/if}
 	{/if}
 </div>
+
+{#if splash}
+	<Splash onstart={() => leaveSplash(false)} onhome={() => leaveSplash(true)} />
+{/if}
 
 <!--
   The thumb zone, one fixed area: the ✓ lock, then the tab bar (a copy,
@@ -110,6 +145,9 @@
 <div
 	class="pointer-events-none fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md bg-linear-to-t from-paper from-80% to-transparent px-3 pt-1 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
 >
+	{#if isE}
+		{#if !home}<ActionBar />{/if}
+	{:else}
 	<div class="pointer-events-auto mb-2 flex items-end gap-2">
 		<!-- The shorter track needs the label's empty right side back. -->
 		<div class="-mx-4 min-w-0 flex-1 [&_[data-claims-lock]>span]:right-2.5 [&_[data-claims-lock]>span]:text-[13px]">
@@ -127,19 +165,26 @@
 			onclick={() => (tracker.prices = !tracker.prices)}>Prices</button
 		>
 	</div>
+	{/if}
 	<nav aria-label="Main (mock)">
 	<ul class="pointer-events-auto flex rounded-full bg-ink p-1.5">
 		{#each tabs as { label, Icon } (label)}
+			{@const look = [
+				'flex w-full flex-col items-center gap-px rounded-full px-1 py-1.5 text-[11px] font-bold',
+				label === (isE && home ? 'Exchanges' : 'Giving') ? 'bg-sun text-ink' : 'text-on-ink'
+			]}
 			<li class="flex-1">
-				<span
-					class={[
-						'flex flex-col items-center gap-px rounded-full px-1 py-1.5 text-[11px] font-bold',
-						label === 'Giving' ? 'bg-sun text-ink' : 'text-on-ink'
-					]}
-				>
-					<Icon size={22} stroke={2} aria-hidden="true" />
-					{label}
-				</span>
+				{#if isE && (label === 'Giving' || label === 'Exchanges')}
+					<button type="button" class={look} onclick={() => leaveSplash(label === 'Exchanges')}>
+						<Icon size={22} stroke={2} aria-hidden="true" />
+						{label}
+					</button>
+				{:else}
+					<span class={look}>
+						<Icon size={22} stroke={2} aria-hidden="true" />
+						{label}
+					</span>
+				{/if}
 			</li>
 		{/each}
 	</ul>

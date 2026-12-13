@@ -140,7 +140,7 @@
 									.filter(Boolean)
 									.join(' · ')}
 							</p>
-							{#if g.note && !tracker.masked}<p class="mt-0.5 truncate text-[12.5px] italic text-soft">“{g.note}”</p>{/if}
+							{#if g.note && !tracker.masked && !ideas}<p class="mt-0.5 truncate text-[12.5px] italic text-soft">“{g.note}”</p>{/if}
 						</div>
 						{#if !tracker.masked}
 							<div class="flex flex-none flex-col justify-between p-1.5">
@@ -173,9 +173,11 @@
 	<div class="w-1 flex-none" aria-hidden="true"></div>
 </div>
 
-<p class="mx-4 text-center text-[13px] font-semibold text-soft">
-	Swipe sideways for each stage. → moves a gift on; two claims on one item are two cards.
-</p>
+{#if !ideas}
+	<p class="mx-4 text-center text-[13px] font-semibold text-soft">
+		Swipe sideways for each stage. → moves a gift on; two claims on one item are two cards.
+	</p>
+{/if}
 
 {#if adding}
 	<AddOffListSheet onclose={() => (adding = false)} />

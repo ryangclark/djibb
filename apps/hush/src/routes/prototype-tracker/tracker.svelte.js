@@ -258,8 +258,16 @@ class Tracker {
 	 * are only ever what Hush already knows; nothing asks for a missing one.
 	 */
 	prices = $state(false);
+	/** E's action bar: held down to preview. */
+	pricesPeek = $state(false);
 	get showPrices() {
-		return this.prices && !this.masked;
+		return (this.prices || this.pricesPeek) && !this.masked;
+	}
+	/** E's Help: the stage key and a few hints. */
+	help = $state(false);
+	helpPeek = $state(false);
+	get showHelp() {
+		return this.help || this.helpPeek;
 	}
 	/** "~$48", or nothing. @param {Gift} g */
 	price(g) {

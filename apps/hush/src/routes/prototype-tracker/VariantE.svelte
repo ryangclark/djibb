@@ -5,21 +5,30 @@
 	// end of the same list. Everything else (stage picker, note, link, "also
 	// for…") is a tap away.
 	//
-	//   By person  two columns at a time, swiped; where you type.
 	//   Everyone   the whole sheet of paper: four short columns across.
+	//   By person  two columns at a time, swiped; where you type.
 	//   By stage   the same gifts in variant B's columns.
 	//
-	// People in no Exchange (a partner, a mom) are here too. A countdown
-	// sticker narrows it to one Exchange.
+	// People in no Exchange (a partner, a mom) are here too. Round 4 took
+	// things away: the views sit behind one icon that never moves, one line
+	// counts down to the next date (tap it for the rest, or to narrow to one
+	// Exchange), and anything that explains itself waits behind Help.
 	import { tick } from 'svelte';
+	import { page } from '$app/state';
+	import IconAdjustments from '@tabler/icons-svelte/icons/adjustments-horizontal';
+	import IconCheck from '@tabler/icons-svelte/icons/check';
+	import IconChevronDown from '@tabler/icons-svelte/icons/chevron-down';
+	import IconLock from '@tabler/icons-svelte/icons/lock';
 	import IconArrowDown from '@tabler/icons-svelte/icons/arrow-down';
 	import IconArrowUp from '@tabler/icons-svelte/icons/arrow-up';
 	import IconExternalLink from '@tabler/icons-svelte/icons/external-link';
 	import IconPlus from '@tabler/icons-svelte/icons/plus';
 	import Button from '$lib/components/ui/Button.svelte';
 	import DateSticker from '$lib/components/ui/DateSticker.svelte';
+	import Menu from '$lib/components/ui/Menu.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import UndoToast from '$lib/components/ui/UndoToast.svelte';
+	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import StageMark from './StageMark.svelte';
 	import VariantB from './VariantB.svelte';
 	import {
@@ -40,14 +49,42 @@
 	/** @typedef {import('./tracker.svelte.js').Person} Person */
 
 	const VIEWS = /** @type {const} */ ([
-		['person', 'By person'],
 		['everyone', 'Everyone'],
+		['person', 'By person'],
 		['stage', 'By stage']
 	]);
-	let by = $state(/** @type {'person' | 'everyone' | 'stage'} */ ('person'));
-	/** The Exchange a sticker has narrowed it to. */
+	const asked0 = page.url.searchParams.get('view');
+	let by = $state(
+		/** @type {'person' | 'everyone' | 'stage'} */ (
+			asked0 === 'person' || asked0 === 'stage' ? asked0 : 'everyone'
+		)
+	);
+	/** The Exchange it's narrowed to. */
 	let only = $state(/** @type {string | null} */ (null));
-	const soonest = [...EXCHANGES].sort((a, b) => (a.date < b.date ? -1 : 1));
+	const soonest = EXCHANGES.filter((e) => daysTo(e.date) >= 0).sort((a, b) =>
+		a.date < b.date ? -1 : 1
+	);
+	/** The one date on screen: the one it's narrowed to, or the next. */
+	const next = $derived(soonest.find((e) => e.id === only) ?? soonest[0]);
+
+	/** Locked, showing nothing (the strip's "hide all"). */
+	const hidden = $derived(tracker.masked && tracker.locked === 'hide');
+
+	let open = $state(/** @type {'views' | 'dates' | null} */ (null));
+	/** Into the menu as it opens, so Escape and the arrows' Tab work. @param {HTMLElement} node */
+	const focus = (node) => node.focus();
+	/** @param {() => void} action */
+	function choose(action) {
+		open = null;
+		action();
+	}
+	/** @param {string | null} id */
+	function narrow(id) {
+		only = id;
+		at = 0;
+		asked = null;
+		board?.scrollTo({ left: 0 });
+	}
 
 	const columns = $derived(
 		tracker.people
@@ -62,13 +99,14 @@
 			})
 	);
 
-	/** "2 of 3 bought", then "1 of 3 wrapped" once they're all bought. @param {Gift[]} plans */
+	/** How many are bought, or wrapped once they're all bought. @param {Gift[]} plans */
 	function progress(plans) {
-		if (!plans.length) return 'Nothing yet';
 		const bought = plans.filter((g) => stageOf(g) !== 'planned').length;
-		if (bought < plans.length) return `${bought} of ${plans.length} bought`;
 		const wrapped = plans.filter((g) => ['wrapped', 'given'].includes(stageOf(g))).length;
-		return `${wrapped} of ${plans.length} wrapped`;
+		const [done, word] = bought < plans.length ? [bought, 'bought'] : [wrapped, 'wrapped'];
+		return plans.length
+			? { short: `${done}/${plans.length}`, long: `${done} of ${plans.length} ${word}` }
+			: { short: '', long: 'Nothing yet' };
 	}
 
 	/** @param {Gift} g */
@@ -170,6 +208,10 @@
 
 	let editing = $state(/** @type {Gift | null} */ (null));
 	let sharing = $state(false);
+	// Hiding the gifts closes an open one for good, not until they're back.
+	$effect(() => {
+		if (tracker.masked) editing = null;
+	});
 	/** @type {Sheet | undefined} */
 	let giftSheet = $state();
 	/** The same thing for someone else: a separate gift, starting at Planned. @param {Gift} g @param {Person} p */
@@ -208,55 +250,131 @@
 	}
 </script>
 
-<!-- D's countdown stickers, small. Tap one for just that Exchange. -->
-<div class="flex gap-2 overflow-x-auto px-3 pt-3.5 pb-1" style:scrollbar-width="none" role="group" aria-label="Show one exchange">
-	{#each soonest as e (e.id)}
+{#snippet tag(/** @type {string} */ text, /** @type {string} */ place = '')}
+	{#if tracker.showHelp}
+		<span
+			class={[
+				'pointer-events-none rounded-full bg-sun px-2 py-0.5 text-[11.5px] leading-tight font-bold whitespace-nowrap text-ink',
+				place
+			]}>{text}</span
+		>
+	{/if}
+{/snippet}
+
+<!-- The next date, in a line. Tap for the others, or just one Exchange's gifts. -->
+{#snippet countdown()}
+	<div class="relative flex min-w-0 items-center gap-2">
 		<button
 			type="button"
-			aria-pressed={only === e.id}
 			class={[
-				'flex flex-none items-center gap-1.5 rounded-full py-1 pr-3 pl-1 text-left leading-tight',
-				only === e.id ? 'bg-ink text-sun' : 'text-ink',
-				only && only !== e.id && 'opacity-50'
+				'flex h-8 items-center gap-1 rounded-full text-[14px] font-bold whitespace-nowrap',
+				only ? 'bg-ink px-3 text-sun' : 'px-1'
 			]}
-			onclick={() => {
-				only = only === e.id ? null : e.id;
-				at = 0;
-				asked = null;
-				board?.scrollTo({ left: 0 });
-			}}
+			aria-haspopup="menu"
+			aria-expanded={open === 'dates'}
+			onclick={() => (open = open === 'dates' ? null : 'dates')}
 		>
-			<span style:zoom="0.62"><DateSticker date={e.date} decorative /></span>
-			<span>
-				<span class="block text-[13px] font-extrabold">{SHORT[e.id]}</span>
-				<span class="block text-[11.5px] font-semibold">{daysTo(e.date)} days</span>
-			</span>
+			{SHORT[next.id]} · {daysTo(next.date)} days
+			<IconChevronDown size={15} stroke={2.5} aria-hidden="true" />
 		</button>
-	{/each}
-</div>
-
-<div class="mx-3 mt-2 flex items-center gap-2">
-	<div class="flex flex-1 rounded-full edge-thin bg-card p-0.5" role="radiogroup" aria-label="View">
-		{#each VIEWS as [key, label] (key)}
-			<button
-				type="button"
-				role="radio"
-				aria-checked={by === key}
-				class={['flex-1 rounded-full py-1.5 text-[13px] font-extrabold whitespace-nowrap', by === key && 'bg-ink text-sun']}
-				onclick={() => (by = key)}>{label}</button
-			>
-		{/each}
+		{@render tag('All dates')}
+		{#if open === 'dates'}
+			<Menu onclose={() => (open = null)} class="top-9 left-0 min-w-60">
+				{#each soonest as e, i (e.id)}
+					<button
+						type="button"
+						role="menuitemradio"
+						aria-checked={only === e.id}
+						class="flex w-full items-center gap-2.5 px-3 py-2 text-left font-bold"
+						{@attach (node) => void (i === 0 && focus(node))}
+						onclick={() => choose(() => narrow(only === e.id ? null : e.id))}
+					>
+						<span style:zoom="0.62"><DateSticker date={e.date} decorative /></span>
+						<span class="flex-1">{SHORT[e.id]} · {daysTo(e.date)} days</span>
+						{#if only === e.id}<IconCheck size={18} stroke={3} aria-hidden="true" />{/if}
+					</button>
+				{/each}
+				{#if only}
+					<button type="button" role="menuitem" class="block w-full px-4 py-3 text-left font-semibold text-soft" onclick={() => choose(() => narrow(null))}>Show every exchange</button>
+				{/if}
+			</Menu>
+		{/if}
 	</div>
-	{#if by !== 'stage'}
-		<Button variant="outline" size="sm" class="px-3 py-1.5 text-[13px]" onclick={() => (ordering = true)}>Reorder</Button>
-	{/if}
+{/snippet}
+
+<!-- One row, always here: the names (By person) or the next date, then the
+     views icon, which is pinned and never scrolls off with the names. -->
+<div class="sticky top-[var(--proto-top)] z-[15] flex h-12 items-center gap-2 bg-paper px-3">
+	<div class="min-w-0 flex-1">
+		{#if by === 'person' && !hidden}
+			<div
+				bind:this={chips}
+				class="relative flex gap-1.5 overflow-x-auto pr-4"
+				style:scrollbar-width="none"
+				style:mask-image="linear-gradient(to left, transparent, black 18px)"
+			>
+				{#each columns as c, i (c.p.key)}
+					<button
+						type="button"
+						aria-current={i === current ? 'true' : undefined}
+						class="flex-none rounded-full px-3 py-1.5 text-[13.5px] font-extrabold whitespace-nowrap"
+						style:border="1.5px solid var(--color-ink)"
+						style:background={i === current ? 'var(--color-ink)' : colourOf(c.p)}
+						style:color={i === current ? 'var(--color-sun)' : undefined}
+						onclick={() => jump(i)}>{tracker.whoIs(c.p)}</button
+					>
+				{/each}
+			</div>
+		{:else}
+			{@render countdown()}
+		{/if}
+	</div>
+	<div class="relative flex-none">
+		<button
+			type="button"
+			class="grid size-10 place-items-center rounded-full edge-thin bg-card"
+			aria-label="Views and order"
+			aria-haspopup="menu"
+			aria-expanded={open === 'views'}
+			onclick={() => (open = open === 'views' ? null : 'views')}
+			><IconAdjustments size={20} stroke={2.25} aria-hidden="true" /></button
+		>
+		{@render tag('Views', 'absolute right-11 top-2.5')}
+		{#if open === 'views'}
+			<Menu onclose={() => (open = null)} class="top-11 right-0 min-w-48">
+				{#each VIEWS as [key, label] (key)}
+					<button
+						type="button"
+						role="menuitemradio"
+						aria-checked={by === key}
+						class={['flex w-full items-center justify-between px-4 py-3 text-left', by === key ? 'bg-sun font-extrabold' : 'font-semibold']}
+						{@attach (node) => void (by === key && focus(node))}
+						onclick={() => choose(() => (by = key))}
+						>{label}{#if by === key}<IconCheck size={18} stroke={3} aria-hidden="true" />{/if}</button
+					>
+				{/each}
+				<button type="button" role="menuitem" class="block w-full px-4 py-3 text-left font-semibold" onclick={() => choose(() => (ordering = true))}>Reorder</button>
+				<button type="button" role="menuitem" class="block w-full px-4 py-3 text-left font-semibold" onclick={() => choose(() => (adding = true))}>Add a person</button>
+			</Menu>
+		{/if}
+	</div>
 </div>
 
-{#if by === 'stage'}
-	<VariantB exchange={only} ideas />
+{#if by === 'person' && !hidden}<div class="relative z-[14] px-3 pb-1.5">{@render countdown()}</div>{/if}
+
+{#if hidden}
+	<div class="flex flex-col items-center gap-2 pt-40 text-center">
+		<IconLock size={40} stroke={2} aria-hidden="true" />
+		<h2 class="text-lg font-extrabold">Only you can see this</h2>
+	</div>
+{:else if by === 'stage'}
+	<!-- B's own sticky strip stops under the row above. -->
+	<div class="relative" style:--proto-top="86px">
+		<VariantB exchange={only} ideas />
+	</div>
 {:else if by === 'everyone'}
 	<!-- The sheet of paper: four across, names on top, plain lists under them. -->
-	<div class="mx-3 mt-3 grid grid-cols-4 gap-y-4 rounded-card border-[1.5px] border-line bg-card px-1 py-3">
+	<div class="mx-3 grid grid-cols-4 gap-y-4 rounded-card border-[1.5px] border-line bg-card px-1 py-3">
 		{#each columns as { p, plans, rows }, i (p.key)}
 			<section class={['min-w-0 px-1.5', i % 4 && 'border-l border-hair']} aria-label={tracker.whoIs(p)}>
 				<h2>
@@ -291,36 +409,12 @@
 					{/each}
 				</ul>
 				{#if !tracker.masked}
-					<button type="button" class="grid h-8 w-full place-items-center text-soft" aria-label="Add a gift for {p.name}" onclick={() => openPerson(p)}><IconPlus size={15} stroke={2.5} /></button>
+					<button type="button" class="grid h-8 w-full place-items-center text-soft" aria-label="Add a gift for {p.name}" onclick={() => openPerson(p)}>{#if tracker.showHelp}{@render tag('Add')}{:else}<IconPlus size={15} stroke={2.5} />{/if}</button>
 				{/if}
 			</section>
 		{/each}
 	</div>
-	{@render legend()}
 {:else}
-	<div class="sticky top-[var(--proto-top)] z-[5] bg-paper/95 pt-2.5 pb-2 backdrop-blur">
-		<div bind:this={chips} class="relative flex gap-1.5 overflow-x-auto px-3" style:scrollbar-width="none">
-			{#each columns as c, i (c.p.key)}
-				<button
-					type="button"
-					aria-current={i === current ? 'true' : undefined}
-					class="flex-none rounded-full px-3 py-1.5 text-[13.5px] font-extrabold whitespace-nowrap"
-					style:border="1.5px solid var(--color-ink)"
-					style:background={i === current ? 'var(--color-ink)' : colourOf(c.p)}
-					style:color={i === current ? 'var(--color-sun)' : undefined}
-					onclick={() => jump(i)}>{tracker.whoIs(c.p)}</button
-				>
-			{/each}
-			{#if !tracker.masked}
-				<button
-					type="button"
-					class="flex flex-none items-center gap-1 rounded-full border-2 border-dashed border-ink px-3 py-1 text-[13.5px] font-bold whitespace-nowrap"
-					onclick={() => (adding = true)}><IconPlus size={15} stroke={2.5} /> Add a person</button
-				>
-			{/if}
-		</div>
-	</div>
-
 	<div
 		bind:this={board}
 		onscroll={onScroll}
@@ -331,19 +425,25 @@
 		class="relative flex snap-x snap-mandatory items-start gap-2 overflow-x-auto scroll-px-3 px-3 pt-1 pb-2"
 		style:scrollbar-width="none"
 	>
-		{#each columns as { p, plans, rows } (p.key)}
+		{#each columns as { p, plans, rows }, i (p.key)}
+			{@const done = progress(plans)}
 			<section class="w-[calc(50%-1.1rem)] flex-none snap-start overflow-hidden rounded-card border-[1.5px] border-line bg-card" aria-label={tracker.whoIs(p)}>
-				<header class="px-3 pt-2 pb-1.5 leading-tight" style:background={colourOf(p)}>
-					<h2 class="truncate text-[17px] font-extrabold">{tracker.whoIs(p)}</h2>
-					<p class="truncate text-[12px] font-semibold">
-						{progress(plans)}{tracker.total(plans) && ` · ${tracker.total(plans)}`}
-					</p>
-					<!-- Blank for someone in no Exchange, so the lists still line up. -->
-					<p class="h-4 truncate text-[11.5px] font-medium">{p.exchanges.map((e) => SHORT[e]).join(' · ')}</p>
+				<header class="px-3 py-1.5 leading-tight" style:background={colourOf(p)}>
+					<div class="flex items-baseline gap-2">
+						<h2 class="min-w-0 flex-1 truncate text-[16px] font-extrabold">{tracker.whoIs(p)}</h2>
+						<span class="flex-none text-[13px] font-semibold"
+							><span aria-hidden="true">{tracker.total(plans) || done.short}</span><span class="sr-only">{done.long}</span></span
+						>
+					</div>
+					<!-- What "2/3" means, and which Exchange they're from. -->
+					{#if tracker.showHelp}
+						<p class="truncate text-[11.5px] font-medium">{[done.long, ...p.exchanges.map((e) => SHORT[e])].join(' · ')}</p>
+					{/if}
 				</header>
 				<ul class="[&>li]:border-b [&>li]:border-hair">
-					{#each rows as g (g.id)}
-						<li class="flex items-center">
+					{#each rows as g, row (g.id)}
+						<li class="relative flex items-center">
+							{#if i === 0 && row === 0}{@render tag('← Tap: next stage', 'absolute left-9 top-6 z-[1]')}{/if}
 							<button
 								type="button"
 								disabled={tracker.masked}
@@ -376,7 +476,7 @@
 						<input
 							id="add-{p.key}"
 							class="h-10 w-full scroll-mb-44 bg-transparent pr-2 pl-9 text-base font-medium placeholder:text-soft/70 focus-visible:outline-offset-[-3px]"
-							placeholder="Add…"
+							placeholder={tracker.showHelp ? 'Hat? = idea' : 'Add…'}
 							aria-label="Add a gift for {p.name}; end with ? for an idea"
 							autocomplete="off"
 							enterkeyhint="enter"
@@ -389,17 +489,29 @@
 		<!-- Room for the last person to reach the left edge too. -->
 		<div class="w-[calc(50%-1.1rem)] flex-none" aria-hidden="true"></div>
 	</div>
-	{@render legend()}
 {/if}
 
-{#snippet legend()}
-	<p class="mx-4 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] font-semibold text-soft">
-		{#each STAGES as s (s)}
-			<span class="flex items-center gap-1"><StageMark stage={s} size={12} /> {STAGE_LABEL[s]}</span>
-		{/each}
-		<span class="flex items-center gap-1"><StageMark stage="planned" idea size={12} /> Not sure? End it with “?”</span>
-	</p>
-{/snippet}
+<!-- Help's key floats over the list, so turning it on moves nothing. -->
+{#if tracker.showHelp}
+	<div
+		class="pointer-events-none fixed inset-x-3 bottom-[var(--proto-bottom)] z-[11] mx-auto max-w-[calc(28rem-1.5rem)] rounded-card bg-sun px-3.5 py-2 text-[12.5px] font-bold"
+	>
+		{#if !hidden && by !== 'stage'}
+			<p class="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+				{#each STAGES as s (s)}
+					<span class="flex items-center gap-1"><StageMark stage={s} size={13} /> {STAGE_LABEL[s]}</span>
+				{/each}
+				<span class="flex items-center gap-1"><StageMark stage="planned" idea size={13} /> Idea</span>
+			</p>
+			<p class="font-semibold">Tap a gift for more.</p>
+		{:else if !hidden}
+			<p class="font-semibold">Swipe for each stage. → moves a gift on.</p>
+		{/if}
+		<p class="font-semibold">
+			{claimsLock.state.mode === 'on' ? 'Gifts: tap to hide.' : 'Gifts: hold to peek, double tap to keep on.'}
+		</p>
+	</div>
+{/if}
 
 <div class="pointer-events-none fixed inset-x-0 bottom-[var(--proto-bottom)] z-20 mx-auto flex max-w-md justify-center px-3.5">
 	{#if undo}

@@ -11,20 +11,32 @@
 		STAGE_LABEL
 	} from './tracker.svelte.js';
 
-	/** @type {{ variant: string }} */
-	let { variant } = $props();
+	/**
+	 * `onsplash` and `onhome` (E only) reach its two extra screens; with them
+	 * the strip folds to one line, so E can be judged with less above it.
+	 *
+	 * @type {{ variant: string, onsplash?: () => void, onhome?: () => void }}
+	 */
+	let { variant, onsplash, onhome } = $props();
 
 	let open = $state(false);
+	const folded = $derived(Boolean(onsplash) && !open);
 	const t = $derived(totals(tracker.tracked));
 </script>
 
 <div class="strip">
 	<div class="row">
-		<b>PROTOTYPE #226</b>
-		<span>v={variant}</span>
+		{#if onsplash}
+			<button type="button" onclick={onsplash}>splash</button>
+			<button type="button" onclick={onhome}>exchanges</button>
+		{:else}
+			<b>PROTOTYPE #226</b>
+			<span>v={variant}</span>
+		{/if}
 		<span>lock: {claimsLock.state.mode}</span>
 		<button type="button" onclick={() => (open = !open)}>{open ? 'hide state ▴' : 'state ▾'}</button>
 	</div>
+	{#if !folded}
 	<div class="row knobs">
 		<label
 			>Maybes
@@ -50,6 +62,7 @@
 		· prices: {tracker.prices ? 'on' : 'off'}
 	</div>
 	<div class="row last">last: {tracker.last}</div>
+	{/if}
 	{#if open}
 		<table>
 			<thead

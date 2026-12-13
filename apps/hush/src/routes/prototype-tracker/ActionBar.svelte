@@ -1,0 +1,131 @@
+<script>
+	// PROTOTYPE (GH #226): E's row of three above the tab bar: Gifts (the ✓
+	// lock), Prices, Help. Hold any of them to preview. It stands in for
+	// ClaimsLock here, so it carries the same keys, auto-off and idle rules.
+	import { onDestroy } from 'svelte';
+	import IconLock from '@tabler/icons-svelte/icons/lock';
+	import IconLockOpen from '@tabler/icons-svelte/icons/lock-open';
+	import IconCurrencyDollar from '@tabler/icons-svelte/icons/currency-dollar';
+	import IconHelp from '@tabler/icons-svelte/icons/help-circle';
+	import { claimsLock } from '$lib/claims/lock.svelte.js';
+	import { HINT_MS, IDLE_MS, isField, keyEvent } from '$lib/claims/lock.js';
+	import HoldButton from './HoldButton.svelte';
+	import { tracker } from './tracker.svelte.js';
+
+	const lock = $derived(claimsLock.state);
+	/** Prices was pressed with nothing showing to price. */
+	let needsGifts = $state(false);
+	const hint = $derived(
+		lock.hint ? 'Hold to peek · double tap to keep on' : needsGifts ? 'Show gifts first' : ''
+	);
+
+	$effect(() => {
+		if (!hint) return;
+		const timer = setTimeout(() => {
+			claimsLock.send({ type: 'unhint' });
+			needsGifts = false;
+		}, HINT_MS);
+		return () => clearTimeout(timer);
+	});
+	$effect(() => {
+		if (claimsLock.showing) needsGifts = false;
+	});
+
+	function release() {
+		claimsLock.send({ type: 'release' });
+	}
+	onDestroy(() => {
+		release();
+		tracker.pricesPeek = false;
+		tracker.helpPeek = false;
+	});
+
+	/** @param {KeyboardEvent} event */
+	function key(event) {
+		const target = /** @type {HTMLElement | null} */ (event.target);
+		const e = keyEvent({
+			type: /** @type {'keydown' | 'keyup'} */ (event.type),
+			key: event.key,
+			shiftKey: event.shiftKey,
+			repeat: event.repeat,
+			modifier: event.ctrlKey || event.metaKey || event.altKey,
+			inField: isField(target) || Boolean(target?.closest?.('input, textarea, select'))
+		});
+		if (e) claimsLock.send(e);
+	}
+
+	// A few minutes idle hides them again.
+	$effect(() => {
+		if (lock.mode === 'off') return;
+		/** @type {ReturnType<typeof setTimeout>} */
+		let timer;
+		const arm = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => claimsLock.send({ type: 'auto-off' }), IDLE_MS);
+		};
+		const events = /** @type {const} */ (['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll']);
+		for (const name of events) window.addEventListener(name, arm, { passive: true, capture: true });
+		arm();
+		return () => {
+			clearTimeout(timer);
+			for (const name of events) window.removeEventListener(name, arm, { capture: true });
+		};
+	});
+</script>
+
+<svelte:window onkeydown={key} onkeyup={key} onblur={release} />
+<svelte:document onvisibilitychange={() => document.hidden && claimsLock.send({ type: 'auto-off' })} />
+
+<div class="pointer-events-auto relative mb-2 flex gap-2">
+	{#if hint}
+		<p
+			class="pointer-events-none absolute bottom-full left-0 z-30 mb-2 rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-bold text-sun"
+		>
+			{hint}
+		</p>
+	{/if}
+
+	<!-- For a screen reader or the keyboard: a double tap or a hold can't be
+	     done there, so Gifts is a plain switch. It shows when it has focus. -->
+	<button
+		type="button"
+		role="switch"
+		aria-checked={lock.mode !== 'off'}
+		class="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:bottom-full focus-visible:mb-2 focus-visible:rounded-full focus-visible:edge-bold focus-visible:bg-card focus-visible:px-4 focus-visible:py-2 focus-visible:text-sm focus-visible:font-bold"
+		onclick={() => claimsLock.send({ type: 'toggle' })}>Show your gifts</button
+	>
+	<HoldButton
+		label="Gifts"
+		Icon={lock.mode === 'off' ? IconLock : IconLockOpen}
+		mode={lock.mode}
+		aria-hidden="true"
+		tabindex={-1}
+		data-action="gifts"
+		onhold={() => claimsLock.send({ type: 'hold' })}
+		onrelease={release}
+		ontap={() => claimsLock.send({ type: 'tap' })}
+		ondouble={() => claimsLock.send({ type: 'slide' })}
+	/>
+	<HoldButton
+		label="Prices"
+		Icon={IconCurrencyDollar}
+		mode={tracker.masked ? 'off' : tracker.prices ? 'on' : tracker.pricesPeek ? 'peek' : 'off'}
+		dim={tracker.masked}
+		aria-pressed={tracker.showPrices}
+		aria-disabled={tracker.masked}
+		data-action="prices"
+		onhold={() => (tracker.masked ? (needsGifts = true) : (tracker.pricesPeek = true))}
+		onrelease={() => (tracker.pricesPeek = false)}
+		ontap={() => (tracker.masked ? (needsGifts = true) : (tracker.prices = !tracker.prices))}
+	/>
+	<HoldButton
+		label="Help"
+		Icon={IconHelp}
+		mode={tracker.help ? 'on' : tracker.helpPeek ? 'peek' : 'off'}
+		aria-pressed={tracker.showHelp}
+		data-action="help"
+		onhold={() => (tracker.helpPeek = true)}
+		onrelease={() => (tracker.helpPeek = false)}
+		ontap={() => (tracker.help = !tracker.help)}
+	/>
+</div>
