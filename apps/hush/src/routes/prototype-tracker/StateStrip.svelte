@@ -6,7 +6,6 @@
 		tracker,
 		totals,
 		stageOf,
-		money,
 		personName,
 		exchangeOf,
 		STAGE_LABEL
@@ -48,13 +47,13 @@
 	</div>
 	<div class="row">
 		{t.count} gifts · P{t.by.planned} B{t.by.bought} A{t.by.arrived} W{t.by.wrapped} G{t.by.given}
-		· est {money(t.est)} · spent {money(t.spent)}
+		· prices: {tracker.prices ? 'on' : 'off'}
 	</div>
 	<div class="row last">last: {tracker.last}</div>
 	{#if open}
 		<table>
 			<thead
-				><tr><th>who</th><th>gift</th><th>kind</th><th>stage</th><th>est</th><th>spent</th><th>note</th></tr
+				><tr><th>who</th><th>gift</th><th>kind</th><th>stage</th><th>note</th></tr
 				></thead
 			>
 			<tbody>
@@ -64,8 +63,6 @@
 						<td>{g.name}{g.copy ? ` [${g.copy}]` : ''}</td>
 						<td>{g.kind}</td>
 						<td>{STAGE_LABEL[stageOf(g)]}</td>
-						<td>{money(g.est)}</td>
-						<td>{money(g.spent)}</td>
 						<td>{g.note}</td>
 					</tr>
 				{/each}

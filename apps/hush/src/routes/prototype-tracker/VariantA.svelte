@@ -1,7 +1,7 @@
 <script>
 	// PROTOTYPE (GH #226), variant A: a stage chip on each row of today's
 	// Giving tab, grouped by person. Tap the chip to move it on one stage;
-	// hold it (or tap ⋯) for a sheet to pick any stage, the spend and a note.
+	// hold it (or tap ⋯) for a sheet to pick any stage and write a note.
 	import IconDots from '@tabler/icons-svelte/icons/dots';
 	import IconPlus from '@tabler/icons-svelte/icons/plus';
 	import Avatar from '$lib/components/ui/Avatar.svelte';
@@ -17,7 +17,6 @@
 		byPerson,
 		totals,
 		stageOf,
-		money,
 		exchangeOf,
 		personName,
 		addPrompt,
@@ -66,7 +65,7 @@
 					kindTag(g),
 					g.copy,
 					SHORT[g.exchange],
-					g.spent !== null ? `${money(g.spent)} spent` : g.est !== null ? `~${money(g.est)}` : '',
+					tracker.price(g),
 					g.note && `“${g.note}”`
 				]
 					.filter(Boolean)
@@ -74,16 +73,14 @@
 
 	/** @param {Gift[]} gifts */
 	function spendLine(gifts) {
-		const t = totals(gifts);
-		if (tracker.masked) return `${t.count} to do`;
-		return `~${money(t.est)} planned · ${money(t.spent)} spent so far`;
+		// Given ones are folded away below, but still count toward the total.
+		const total = tracker.total(tracker.gifts.filter((g) => g.person === gifts[0].person));
+		return `${gifts.length} to do${total && ` · ${total}`}`;
 	}
 </script>
 
 <p class="mx-4 mt-3 text-[13.5px] font-semibold text-soft">
-	{all.by.wrapped + all.by.given} of {all.count} wrapped or given{tracker.masked
-		? ''
-		: ` · ${money(all.spent)} spent of ~${money(all.est)}`}
+	{all.by.wrapped + all.by.given} of {all.count} wrapped or given
 </p>
 
 {#each people as p (p.key)}
@@ -153,7 +150,7 @@
 				<span class="min-w-0 flex-1">
 					<ListRowText
 						name={tracker.label(m)}
-						meta={tracker.masked ? '' : `for ${personName(m.person)} · ~${money(m.est)}`}
+						meta={tracker.masked ? '' : [`for ${personName(m.person)}`, tracker.price(m)].filter(Boolean).join(' · ')}
 					/>
 				</span>
 				{#if !tracker.masked}
@@ -211,22 +208,6 @@
 					>{STAGE_LABEL[s]}{#if on}<span>✓</span>{/if}</button
 				>
 			{/each}
-		</div>
-		<div class="flex gap-2">
-			<label class="flex flex-1 flex-col gap-1 text-sm font-bold"
-				>Estimate
-				<input class="field w-full bg-paper" value={money(g.est)} disabled /></label
-			>
-			<label class="flex flex-1 flex-col gap-1 text-sm font-bold"
-				>Actually spent
-				<input
-					class="field w-full"
-					inputmode="decimal"
-					placeholder="$"
-					value={g.spent ?? ''}
-					onchange={(e) => tracker.setSpent(g, e.currentTarget.value)}
-				/></label
-			>
 		</div>
 		<label class="flex flex-col gap-1 text-sm font-bold"
 			>Note (only you)

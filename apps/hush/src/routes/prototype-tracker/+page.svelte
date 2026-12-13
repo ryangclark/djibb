@@ -6,13 +6,14 @@
 
   A  Stage chip per row on today's Giving tab, grouped by person.
   B  A board: Planned / Bought / Arrived / Wrapped / Given columns.
-  C  A checklist per gift, with spend and notes, and "3 of 7 wrapped".
+  C  A checklist per gift, with notes, and "3 of 7 wrapped".
   D  This week: the next action for each gift, soonest Exchange first.
-  E  (round 2) By person: B's board with a column per giftee, planned gifts
-     then ideas, including people in no Exchange; switches to B's stages.
+  E  (round 2) By person, like a paper list: a plain column per giftee, one
+     short line per gift, ideas marked "?", including people in no Exchange.
+     Two columns at a time, everyone at once, or B's stages.
 
   Round 2 also moves the ✓ lock to the bottom, above the tab bar, in all of
-  them: that's where thumbs are.
+  them (that's where thumbs are), and hides prices unless you ask for them.
 
   The black strip at the top is prototype chrome: the knobs for the open
   questions (Maybes as Planned? what shows under the ✓ lock?) and the live
@@ -62,6 +63,7 @@
 		}
 		const locked = page.url.searchParams.get('locked');
 		if (locked === 'stages' || locked === 'hide') tracker.locked = locked;
+		if (page.url.searchParams.get('prices') === 'on') tracker.prices = true;
 		if (page.url.searchParams.get('maybes') === 'separate') tracker.maybes = 'separate';
 	});
 
@@ -108,8 +110,22 @@
 <div
 	class="pointer-events-none fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md bg-linear-to-t from-paper from-80% to-transparent px-3 pt-1 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
 >
-	<div class="pointer-events-auto -mx-4 mb-2">
-		<ClaimsLock noun="your gifts" toggleLabel="Show your gifts" />
+	<div class="pointer-events-auto mb-2 flex items-end gap-2">
+		<!-- The shorter track needs the label's empty right side back. -->
+		<div class="-mx-4 min-w-0 flex-1 [&_[data-claims-lock]>span]:right-2.5 [&_[data-claims-lock]>span]:text-[13px]">
+			<ClaimsLock noun="gifts" toggleLabel="Show your gifts" />
+		</div>
+		<!-- Dimmed while the lock hides the gifts: prices never show over it. -->
+		<button
+			type="button"
+			aria-pressed={tracker.prices}
+			disabled={!claimsLock.showing}
+			class={[
+				'relative z-1 h-12 flex-none rounded-full edge-bold px-3 text-[13px] font-extrabold disabled:text-soft',
+				tracker.showPrices ? 'bg-sun' : 'bg-card'
+			]}
+			onclick={() => (tracker.prices = !tracker.prices)}>Prices</button
+		>
 	</div>
 	<nav aria-label="Main (mock)">
 	<ul class="pointer-events-auto flex rounded-full bg-ink p-1.5">

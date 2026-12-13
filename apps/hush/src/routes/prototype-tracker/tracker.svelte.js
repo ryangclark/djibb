@@ -124,6 +124,7 @@ export const planVerb = (g) => (g.itemId ? 'Claim it' : 'Plan it');
  * @property {number | null} spent What it actually cost.
  * @property {Record<'bought' | 'arrived' | 'wrapped' | 'given', boolean>} done
  * @property {string} note
+ * @property {string} [link] From their list, when the item has one.
  * @property {number} year
  */
 
@@ -139,30 +140,31 @@ const d = (/** @type {Partial<Record<'bought' | 'arrived' | 'wrapped' | 'given',
 function fixtures() {
 	return [
 		// Outside every Exchange: no Hush list to claim from.
-		{ id: 'r1', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Pour-over coffee set', itemId: null, est: 60, spent: 58, done: d({ bought: true }), note: 'Shipping to the office', year: 2026 },
-		{ id: 'r2', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Merino hiking socks', itemId: null, est: 24, spent: 24, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
-		{ id: 'r3', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Weekend at the lake cabin', itemId: null, est: 240, spent: null, done: d(), note: 'Check the last weekend in January', year: 2026 },
+		{ id: 'r1', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Coffee set', itemId: null, est: 60, spent: 58, done: d({ bought: true }), note: 'Shipping to the office', year: 2026 },
+		{ id: 'r2', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Hiking socks', itemId: null, est: 24, spent: 24, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
+		{ id: 'r3', person: 'robin', exchange: 'none', kind: 'offlist', name: 'Cabin weekend', itemId: null, est: 240, spent: null, done: d(), note: 'Check the last weekend in January', year: 2026 },
 		{ id: 'r4', person: 'robin', exchange: 'none', kind: 'maybe', name: 'Massage voucher', itemId: null, est: 90, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'r5', person: 'robin', exchange: 'none', kind: 'maybe', name: 'That cookbook from the café', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'e1', person: 'elaine', exchange: 'none', kind: 'offlist', name: 'Framed photo of the kids', itemId: null, est: 35, spent: 31, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
-		{ id: 'e2', person: 'elaine', exchange: 'none', kind: 'offlist', name: 'Window bird feeder', itemId: null, est: 28, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'e3', person: 'elaine', exchange: 'none', kind: 'maybe', name: 'Garden gloves, the good ones', itemId: null, est: 20, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'i1', person: 'dad', exchange: 'xmas', kind: 'maybe', name: 'Headlamp for night fishing?', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'i2', person: 'nora', exchange: 'xmas', kind: 'maybe', name: 'Pottery class for two', itemId: null, est: 70, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'r5', person: 'robin', exchange: 'none', kind: 'maybe', name: 'Board game', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'e1', person: 'elaine', exchange: 'none', kind: 'offlist', name: 'Jigsaw puzzle', itemId: null, est: 25, spent: 25, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
+		// The same gift for someone else: its own row, its own stage.
+		{ id: 'e1b', person: 'linda', exchange: 'xmas', kind: 'offlist', name: 'Jigsaw puzzle', itemId: null, est: 25, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'e3', person: 'elaine', exchange: 'none', kind: 'maybe', name: 'Umbrella', itemId: null, est: 20, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'i1', person: 'dad', exchange: 'xmas', kind: 'maybe', name: 'Headlamp', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'i2', person: 'nora', exchange: 'xmas', kind: 'maybe', name: 'Pottery class', itemId: null, est: 70, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'g14', person: 'jo', exchange: 'xmas', kind: 'claim', name: 'Sheepskin slippers', itemId: 'j-4', est: 55, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'g1', person: 'linda', exchange: 'xmas', kind: 'claim', name: 'Stoneware mug set (sage)', itemId: 'm-1', est: 48, spent: 44, done: d({ bought: true }), note: 'Ordered from Heath, tracking in email', year: 2026 },
+		{ id: 'g1', person: 'linda', exchange: 'xmas', kind: 'claim', name: 'Stoneware mug set (sage)', itemId: 'm-1', est: 48, spent: 44, done: d({ bought: true }), note: 'Ordered, tracking is in email', link: 'https://example.com/mug-set', year: 2026 },
 		{ id: 'g2', person: 'linda', exchange: 'xmas', kind: 'maybe', name: 'L’Occitane hand cream trio', itemId: 'm-4', est: 29, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'g3', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'Raw wildflower honey, 1 lb jar', itemId: 'd-2', copy: '1 of 2', est: 14, spent: 12, done: d({ bought: true, arrived: true, wrapped: true }), note: 'Farmers market, Sat', year: 2026 },
 		{ id: 'g4', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'Raw wildflower honey, 1 lb jar', itemId: 'd-2', copy: '2 of 2', est: 14, spent: null, done: d(), note: 'Get the creamed one this time', year: 2026 },
 		{ id: 'g5', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'The Longest Silence (fly fishing)', itemId: 'd-5', est: 22, spent: 19, done: d({ bought: true, arrived: true }), note: '', year: 2026 },
 		{ id: 'g6', person: 'nora', exchange: 'xmas', kind: 'claim', name: 'Linen pyjamas, size M', itemId: 'n-1', est: 85, spent: null, done: d(), note: 'Wait for the 20% off code?', year: 2026 },
-		{ id: 'g7', person: 'nora', exchange: 'xmas', kind: 'offlist', name: 'Wool scarf (rust)', itemId: null, est: null, spent: 32, done: d({ bought: true, arrived: true }), note: 'Not on her list. Saw it, had to', year: 2026 },
+		{ id: 'g7', person: 'nora', exchange: 'xmas', kind: 'offlist', name: 'Wool scarf', itemId: null, est: null, spent: 32, done: d({ bought: true, arrived: true }), note: 'Not on her list. Saw it, had to', year: 2026 },
 		{ id: 'g8', person: 'theo', exchange: 'xmas', kind: 'claim', name: 'LEGO Botanical bonsai', itemId: 't-3', est: 50, spent: 46, done: d({ bought: true, arrived: true, wrapped: true }), note: '', year: 2026 },
 		{ id: 'g9', person: 'theo', exchange: 'xmas', kind: 'maybe', name: 'Glow-in-the-dark stars', itemId: 't-7', est: 12, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'g10', person: 'theo', exchange: 'xmas', kind: 'offlist', name: 'Advent calendar (chocolate)', itemId: null, est: 8, spent: 8, done: d({ bought: true, arrived: true, given: true }), note: 'Gave early, Dec 1', year: 2026 },
+		{ id: 'g10', person: 'theo', exchange: 'xmas', kind: 'offlist', name: 'Advent calendar', itemId: null, est: 8, spent: 8, done: d({ bought: true, arrived: true, given: true }), note: 'Gave early, Dec 1', year: 2026 },
 		{ id: 'g11', person: 'jo', exchange: 'jo80', kind: 'claim', name: 'Large-print crossword book', itemId: 'j-1', est: 16, spent: 16, done: d({ bought: true }), note: '', year: 2026 },
-		{ id: 'g12', person: 'jo', exchange: 'jo80', kind: 'offlist', name: 'Photo calendar, 80 years', itemId: null, est: 30, spent: null, done: d(), note: 'Ask Mom for the old photos', year: 2026 },
-		{ id: 'g13', person: 'priya', exchange: 'work', kind: 'claim', name: 'Desk plant (pothos) + pot', itemId: 'p-2', est: 25, spent: 22, done: d({ bought: true }), note: '$25 limit', year: 2026 }
+		{ id: 'g12', person: 'jo', exchange: 'jo80', kind: 'offlist', name: 'Photo calendar', itemId: null, est: null, spent: null, done: d(), note: 'Ask Mom for the old photos', year: 2026 },
+		{ id: 'g13', person: 'priya', exchange: 'work', kind: 'claim', name: 'Desk plant (pothos) + pot', itemId: 'p-2', est: 25, spent: 22, done: d({ bought: true }), note: 'Keep it watered!', link: 'https://example.com/pothos', year: 2026 }
 	];
 }
 
@@ -251,11 +253,36 @@ class Tracker {
 		g.done[step] = !g.done[step];
 		this.last = `${g.name}: ${step} ${g.done[step] ? '☑' : '☐'}`;
 	}
-	/** @param {Gift} g @param {string} value */
-	setSpent(g, value) {
-		const n = value.trim() === '' ? null : Number(value.replace(/[^0-9.]/g, ''));
-		g.spent = n === null || Number.isNaN(n) ? null : n;
-		this.last = `${g.name}: spent ${money(g.spent) || '—'}`;
+	/**
+	 * Prices are off until asked for, and never show over the ✓ lock. They
+	 * are only ever what Hush already knows; nothing asks for a missing one.
+	 */
+	prices = $state(false);
+	get showPrices() {
+		return this.prices && !this.masked;
+	}
+	/** "~$48", or nothing. @param {Gift} g */
+	price(g) {
+		const n = g.spent ?? g.est;
+		return this.showPrices && n !== null ? `~${money(n)}` : '';
+	}
+	/** "~$142", with a "+" when some prices aren't known. Ideas don't count. @param {Gift[]} gifts */
+	total(gifts) {
+		const plans = gifts.filter((g) => g.kind !== 'maybe');
+		const known = plans.filter((g) => (g.spent ?? g.est) !== null);
+		if (!this.showPrices || !known.length) return '';
+		const sum = known.reduce((s, g) => s + (g.spent ?? g.est ?? 0), 0);
+		return `~${money(sum)}${known.length < plans.length ? '+' : ''}`;
+	}
+	/** @param {Gift} g */
+	remove(g) {
+		const at = this.gifts.findIndex((x) => x.id === g.id);
+		if (at >= 0) this.gifts.splice(at, 1);
+		this.last = `Removed “${g.name}”`;
+		return () => {
+			this.gifts.splice(at, 0, g);
+			this.last = `Put back “${g.name}”`;
+		};
 	}
 	/** @param {Gift} g @param {string} value */
 	setNote(g, value) {
@@ -308,7 +335,9 @@ class Tracker {
 			year: 2026
 		});
 		this.gifts.push(g);
+		const added = this.gifts[this.gifts.length - 1];
 		this.last = `Added ${x.idea ? 'idea' : 'gift'} “${x.name}” for ${personName(x.person)}`;
+		return added;
 	}
 	reset() {
 		this.gifts = fixtures();
@@ -319,17 +348,12 @@ class Tracker {
 
 export const tracker = new Tracker();
 
-/** Totals over some gifts. @param {Gift[]} gifts */
+/** How many gifts, and how many at each stage. @param {Gift[]} gifts */
 export function totals(gifts) {
-	const est = gifts.reduce((s, g) => s + (g.est ?? g.spent ?? 0), 0);
-	const spent = gifts.reduce((s, g) => s + (g.spent ?? 0), 0);
-	const left = gifts
-		.filter((g) => g.spent === null)
-		.reduce((s, g) => s + (g.est ?? 0), 0);
 	/** @type {Record<Stage, number>} */
 	const by = { planned: 0, bought: 0, arrived: 0, wrapped: 0, given: 0 };
 	for (const g of gifts) by[stageOf(g)]++;
-	return { est, spent, left, by, count: gifts.length };
+	return { by, count: gifts.length };
 }
 
 /** The tracked gifts grouped by person, in your own order. @param {Gift[]} gifts */

@@ -1,7 +1,7 @@
 <script>
 	// PROTOTYPE (GH #226), variant C: a checklist per gift. Each gift opens
-	// to ☐ bought ☐ arrived ☐ wrapped ☐ given, what it actually cost and a
-	// note. Steps are independent ticks, not one stage: an in-person buy can
+	// to ☐ bought ☐ arrived ☐ wrapped ☐ given, and a note.
+	// Steps are independent ticks, not one stage: an in-person buy can
 	// skip "arrived". Progress is counted, per person and overall.
 	import IconChevronDown from '@tabler/icons-svelte/icons/chevron-down';
 	import Avatar from '$lib/components/ui/Avatar.svelte';
@@ -12,7 +12,6 @@
 		tracker,
 		byPerson,
 		totals,
-		money,
 		exchangeOf,
 		personName,
 		addPrompt,
@@ -45,12 +44,6 @@
 		tracker.addOffList({ person, exchange: ex, name });
 		drafts[person] = '';
 	}
-
-	/** @param {Gift} g */
-	function diff(g) {
-		if (g.spent === null || g.est === null || g.spent === g.est) return '';
-		return g.spent > g.est ? `${money(g.spent - g.est)} over` : `${money(g.est - g.spent)} under`;
-	}
 </script>
 
 <!-- Overall: the number the spreadsheet's bottom row used to give. -->
@@ -66,13 +59,6 @@
 	<p class="mt-2 text-[13px] font-semibold text-soft">
 		{all.by.planned} to buy · {all.by.bought} on the way · {all.by.arrived} to wrap · {all.by.given} given
 	</p>
-	{#if !tracker.masked}
-		<div class="mt-3 grid grid-cols-3 gap-2 text-center">
-			<div class="rounded-2xl bg-paper py-1.5"><p class="text-lg font-extrabold">{money(all.spent)}</p><p class="text-[11.5px] font-bold text-soft">spent</p></div>
-			<div class="rounded-2xl bg-paper py-1.5"><p class="text-lg font-extrabold">~{money(all.left)}</p><p class="text-[11.5px] font-bold text-soft">still to buy</p></div>
-			<div class="rounded-2xl bg-paper py-1.5"><p class="text-lg font-extrabold">~{money(all.spent + all.left)}</p><p class="text-[11.5px] font-bold text-soft">all in</p></div>
-		</div>
-	{/if}
 </div>
 
 {#each people as p (p.key)}
@@ -87,7 +73,7 @@
 					<span class="h-1.5 flex-1 overflow-hidden rounded-full bg-hair">
 						<span class="block h-full rounded-full bg-ink" style:width="{(w / p.gifts.length) * 100}%"></span>
 					</span>
-					<span class="text-[12.5px] font-bold text-soft">{w} of {p.gifts.length} wrapped</span>
+					<span class="text-[12.5px] font-bold text-soft">{w} of {p.gifts.length} wrapped{tracker.total(p.gifts) && ` · ${tracker.total(p.gifts)}`}</span>
 				</div>
 			</div>
 		</div>
@@ -108,7 +94,7 @@
 									!tracker.masked && kindTag(g),
 									!tracker.masked && g.copy,
 									SHORT[g.exchange],
-									!tracker.masked && (g.spent !== null ? `${money(g.spent)}` : g.est !== null ? `~${money(g.est)}` : '')
+									tracker.price(g)
 								]
 									.filter(Boolean)
 									.join(' · ')}
@@ -140,21 +126,6 @@
 										{STEP_LABEL[s]}
 									</label>
 								{/each}
-							</div>
-							<div class="flex items-end gap-2">
-								<label class="flex flex-1 flex-col gap-1 text-sm font-bold"
-									>Spent
-									<input
-										class="field w-full"
-										inputmode="decimal"
-										placeholder={g.est !== null ? `list says ${money(g.est)}` : '$'}
-										value={g.spent ?? ''}
-										onchange={(e) => tracker.setSpent(g, e.currentTarget.value)}
-									/></label
-								>
-								<p class="flex-1 pb-2.5 text-[13px] font-semibold text-soft">
-									{g.est !== null ? `Estimate ${money(g.est)}` : 'No estimate'}{diff(g) ? ` · ${diff(g)}` : ''}
-								</p>
 							</div>
 							<label class="flex flex-col gap-1 text-sm font-bold"
 								>Note

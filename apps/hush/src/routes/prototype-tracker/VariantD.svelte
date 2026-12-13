@@ -10,6 +10,7 @@
 	import SectionTitle from '$lib/components/ui/SectionTitle.svelte';
 	import UndoToast from '$lib/components/ui/UndoToast.svelte';
 	import AddOffListSheet from './AddOffListSheet.svelte';
+	import PersonTotals from './PersonTotals.svelte';
 	import {
 		tracker,
 		totals,
@@ -96,18 +97,19 @@
 				<p class="truncate text-[14px] font-extrabold">{SHORT[e.id]}</p>
 				<p class="text-[12px] font-semibold text-soft">in {daysTo(e.date)} days</p>
 				<p class="text-[12px] font-semibold text-soft">{t.count - t.by.given - t.by.wrapped} to do</p>
-				{#if e.limit && !tracker.masked}
-					<p class="text-[12px] font-bold">{money(t.spent || t.est)} of {money(e.limit)} limit</p>
+				{#if e.limit && tracker.showPrices}
+					<p class="text-[12px] font-bold">{tracker.total(mine)} of {money(e.limit)} limit</p>
 				{/if}
 			</div>
 		</div>
 	{/each}
 </div>
 
-<SectionTitle title="This week" count={thisWeek.length} />
+<PersonTotals gifts={tracker.gifts} />
+
+<SectionTitle title="This week"count={thisWeek.length} />
 <p class="mx-4 -mt-1 mb-2 text-[13px] font-semibold text-soft">
-	Today is {pretty(TODAY)}.{#if !tracker.masked}
-		{' '}Still to buy this week: ~{money(thisWeek.filter((a) => a.stage === 'planned').reduce((s, a) => s + (a.g.est ?? 0), 0))}.{/if}
+	Today is {pretty(TODAY)}.
 </p>
 <ListCard label="This week">
 	{#each thisWeek as a (a.g.id)}
@@ -165,7 +167,7 @@
 		<span class="min-w-0 flex-1 leading-tight">
 			<span class="line-clamp-2 text-[15px] font-semibold">{tracker.label(a.g)}{#if a.g.copy && !tracker.masked}<span class="text-soft">&nbsp;({a.g.copy})</span>{/if}</span>
 			<span class="block truncate text-[12.5px] font-medium text-soft">
-				for {tracker.who(a.g)}{SHORT[a.g.exchange] && ` · ${SHORT[a.g.exchange]}`}{#if a.stage === 'planned' && a.g.est !== null && !tracker.masked}&nbsp;· ~{money(a.g.est)}{/if}
+				for {tracker.who(a.g)}{SHORT[a.g.exchange] && ` · ${SHORT[a.g.exchange]}`}{tracker.price(a.g) && ` · ${tracker.price(a.g)}`}
 			</span>
 			{#if a.due}<span class={['block text-[12.5px]', a.days < 0 ? 'font-bold text-warn' : a.days <= 2 ? 'font-bold text-ink' : 'font-medium text-soft']}>by {pretty(a.due)} ({when(a.days)})</span>{/if}
 		</span>

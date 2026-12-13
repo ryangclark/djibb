@@ -6,11 +6,10 @@
 	import IconArrowLeft from '@tabler/icons-svelte/icons/arrow-left';
 	import IconPlus from '@tabler/icons-svelte/icons/plus';
 	import AddOffListSheet from './AddOffListSheet.svelte';
+	import PersonTotals from './PersonTotals.svelte';
 	import {
 		tracker,
-		totals,
 		stageOf,
-		money,
 		exchangeOf,
 		personColour,
 		kindTag,
@@ -22,7 +21,6 @@
 	} from './tracker.svelte.js';
 
 	/** @typedef {import('./tracker.svelte.js').Gift} Gift */
-	/** @typedef {import('./tracker.svelte.js').Stage} Stage */
 
 	/**
 	 * Inside variant E ("By stage"): `exchange` narrows it to one Exchange,
@@ -41,7 +39,7 @@
 	const columns = $derived(
 		STAGES.map((s) => {
 			const gifts = mine.filter((g) => stageOf(g) === s && !(apart && g.kind === 'maybe'));
-			return { stage: s, gifts, t: totals(gifts) };
+			return { stage: s, gifts };
 		})
 	);
 	const maybes = $derived(apart ? mine.filter((g) => g.kind === 'maybe') : []);
@@ -57,15 +55,9 @@
 		const i = STAGES.indexOf(stageOf(g)) + step;
 		if (i >= 0 && i < STAGES.length) tracker.setStage(g, STAGES[i]);
 	}
-
-	/** @param {Stage} s @param {ReturnType<typeof totals>} t */
-	const footer = (s, t) =>
-		tracker.masked
-			? ''
-			: s === 'planned'
-				? `~${money(t.est)} to spend`
-				: `${money(t.spent)} spent${t.est !== t.spent ? ` · est ${money(t.est)}` : ''}`;
 </script>
+
+<PersonTotals gifts={mine} />
 
 <!-- The stage strip: counts at a glance, tap to jump. -->
 <div class="sticky top-[var(--proto-top)] z-[5] bg-paper/95 px-3 pt-3 pb-2 backdrop-blur">
@@ -99,7 +91,7 @@
 				{#each maybes as m (m.id)}
 					<li class="rounded-2xl border-2 border-dashed border-line bg-card p-3">
 						<p class="font-semibold">{tracker.label(m)}</p>
-						<p class="text-[13px] font-medium text-soft">for {tracker.who(m)}{m.est !== null && !tracker.masked ? ` · ~${money(m.est)}` : ''}</p>
+						<p class="text-[13px] font-medium text-soft">for {tracker.who(m)}{tracker.price(m) && ` · ${tracker.price(m)}`}</p>
 						{#if !tracker.masked}
 							<button type="button" class="mt-2 rounded-full edge-thin bg-card px-3 py-0.5 text-sm font-extrabold" onclick={() => tracker.claimMaybe(m)}>{planVerb(m)}</button>
 						{/if}
@@ -119,7 +111,6 @@
 					<h2 class="text-lg font-extrabold">{STAGE_LABEL[c.stage]}</h2>
 					<span class="text-sm font-bold">{c.gifts.length}</span>
 				</div>
-				{#if footer(c.stage, c.t)}<p class="text-[12.5px] font-semibold">{footer(c.stage, c.t)}</p>{/if}
 			</header>
 			<ul class="flex flex-col gap-2">
 				{#if c.stage === 'planned' && !tracker.masked}
@@ -144,14 +135,10 @@
 								{[
 									SHORT[g.exchange],
 									!tracker.masked && kindTag(g),
-									!tracker.masked && (g.spent !== null ? money(g.spent) : g.est !== null ? `~${money(g.est)}` : '')
+									tracker.price(g)
 								]
 									.filter(Boolean)
-									.join(' · ')}{#if !tracker.masked}
-									{#if g.spent !== null && g.est !== null && g.spent !== g.est}
-										<span class={g.spent > g.est ? 'text-warn' : ''}>({g.spent > g.est ? '+' : '−'}{money(Math.abs(g.spent - g.est))})</span>
-									{/if}
-								{/if}
+									.join(' · ')}
 							</p>
 							{#if g.note && !tracker.masked}<p class="mt-0.5 truncate text-[12.5px] italic text-soft">“{g.note}”</p>{/if}
 						</div>

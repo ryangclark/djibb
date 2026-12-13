@@ -11,7 +11,6 @@
 	// svelte-ignore state_referenced_locally
 	let who = $state(person);
 	let what = $state('');
-	let est = $state('');
 	let exchange = $derived(tracker.people.find((p) => p.key === who)?.exchanges[0] ?? 'none');
 
 	/** @type {Sheet | undefined} */
@@ -21,12 +20,7 @@
 	function save(event) {
 		event.preventDefault();
 		if (!what.trim()) return;
-		tracker.addOffList({
-			person: who,
-			exchange,
-			name: what.trim(),
-			est: est ? Number(est.replace(/[^0-9.]/g, '')) : null
-		});
+		tracker.addOffList({ person: who, exchange, name: what.trim() });
 		sheet?.close();
 	}
 </script>
@@ -46,18 +40,12 @@
 		<!-- svelte-ignore a11y_autofocus -->
 		<input class="field" bind:value={what} placeholder="A wool scarf" autofocus /></label
 	>
-	<div class="flex gap-2">
-		<label class="flex flex-1 flex-col gap-1 text-sm font-bold"
-			>About
-			<input class="field w-full" bind:value={est} inputmode="decimal" placeholder="$30" /></label
-		>
-		<label class="flex flex-[2] flex-col gap-1 text-sm font-bold"
-			>For which exchange
-			<select class="field w-full" bind:value={exchange}>
-				<option value="none">No exchange</option>
-				{#each EXCHANGES as e (e.id)}<option value={e.id}>{e.name}</option>{/each}
-			</select></label
-		>
-	</div>
+	<label class="flex flex-col gap-1 text-sm font-bold"
+		>For which exchange
+		<select class="field w-full" bind:value={exchange}>
+			<option value="none">No exchange</option>
+			{#each EXCHANGES as e (e.id)}<option value={e.id}>{e.name}</option>{/each}
+		</select></label
+	>
 	<Button type="submit" wide>Add it</Button>
 </Sheet>
