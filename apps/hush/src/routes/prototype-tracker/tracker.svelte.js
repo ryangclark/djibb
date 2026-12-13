@@ -151,7 +151,7 @@ function fixtures() {
 		{ id: 'e3', person: 'elaine', exchange: 'none', kind: 'maybe', name: 'Umbrella', itemId: null, est: 20, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'i1', person: 'dad', exchange: 'xmas', kind: 'maybe', name: 'Headlamp', itemId: null, est: null, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'i2', person: 'nora', exchange: 'xmas', kind: 'maybe', name: 'Pottery class', itemId: null, est: 70, spent: null, done: d(), note: '', year: 2026 },
-		{ id: 'g14', person: 'jo', exchange: 'xmas', kind: 'claim', name: 'Sheepskin slippers', itemId: 'j-4', est: 55, spent: null, done: d(), note: '', year: 2026 },
+		{ id: 'g14', person: 'jo', exchange: 'xmas', kind: 'claim', name: 'Heated throw', itemId: 'j-4', est: 55, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'g1', person: 'linda', exchange: 'xmas', kind: 'claim', name: 'Stoneware mug set (sage)', itemId: 'm-1', est: 48, spent: 44, done: d({ bought: true }), note: 'Ordered, tracking is in email', link: 'https://example.com/mug-set', year: 2026 },
 		{ id: 'g2', person: 'linda', exchange: 'xmas', kind: 'maybe', name: 'L’Occitane hand cream trio', itemId: 'm-4', est: 29, spent: null, done: d(), note: '', year: 2026 },
 		{ id: 'g3', person: 'dad', exchange: 'xmas', kind: 'claim', name: 'Raw wildflower honey, 1 lb jar', itemId: 'd-2', copy: '1 of 2', est: 14, spent: 12, done: d({ bought: true, arrived: true, wrapped: true }), note: 'Farmers market, Sat', year: 2026 },
