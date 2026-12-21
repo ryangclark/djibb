@@ -21,6 +21,10 @@
   opening (?splash=on) and the Exchanges tab (?screen=home).
   Also for E: ?view=person|stage, ?help=on.
 
+  Round 5, E only: a name or gift in Everyone zooms into that person (their
+  list, your gifts), Gifts shows on press, the bar is icons until Help, and
+  the splash has a little gift checking over its shoulder.
+
   The black strip at the top is prototype chrome: the knobs for the open
   questions (Maybes as Planned? what shows under the ✓ lock?) and the live
   state. ?lock=on starts with the ✓ lock unlocked.
@@ -32,6 +36,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { pushState } from '$app/navigation';
 	import IconUsersGroup from '@tabler/icons-svelte/icons/users-group';
 	import IconGift from '@tabler/icons-svelte/icons/gift';
 	import IconListCheck from '@tabler/icons-svelte/icons/list-check';
@@ -134,7 +139,16 @@
 </div>
 
 {#if splash}
-	<Splash onstart={() => leaveSplash(false)} onhome={() => leaveSplash(true)} />
+	<!-- "Start planning" goes straight to who you got. You've just said nobody
+	     is looking, so their gifts start showing (the lock's "keep on"). -->
+	<Splash
+		onstart={() => {
+			leaveSplash(false);
+			claimsLock.send({ type: 'slide' });
+			pushState('', { zoom: { person: 'priya' } });
+		}}
+		onhome={() => leaveSplash(true)}
+	/>
 {/if}
 
 <!--

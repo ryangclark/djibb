@@ -1,15 +1,20 @@
 <script>
-	// PROTOTYPE (GH #226): one button of E's action bar. Press and hold
-	// previews it and letting go ends the preview; a tap switches it. With
-	// `ondouble`, switching on takes a double tap, and a lone tap only says so.
-	// Once on, a press can only be the tap that switches it off, as in
-	// ClaimsLock. Its 200 ms hold delay is ClaimsLock's too.
+	// PROTOTYPE (GH #226): one button of E's action bar, an icon (with its
+	// word when Help is on).
+	//
+	// - Default (Prices, Help): press and hold previews it, letting go ends
+	//   the preview, a tap switches it. ClaimsLock's 200 ms hold delay keeps
+	//   a tap from flashing the preview.
+	// - `instant` (Gifts, round 5): a press shows at once and letting go
+	//   hides, so a single tap is a flash. A second press within 0.4 s of
+	//   letting go keeps it on, and for 0.6 s after that presses do nothing,
+	//   so a third can't undo it. Once on, a press hides it straight away.
 	import { onDestroy } from 'svelte';
 	import { HOLD_MS } from '$lib/claims/lock.js';
 
-	/** From one tap's release to the next tap's press. */
-	const DOUBLE_MS = 400;
-	/** After a double tap, how long further taps do nothing: a third can't undo it. */
+	/** From one press's release to the next press. */
+	const AGAIN_MS = 400;
+	/** After keeping it on, how long further presses do nothing. */
 	const SETTLE_MS = 600;
 
 	/**
@@ -17,23 +22,35 @@
 	 *   label: string,
 	 *   Icon: typeof import('@tabler/icons-svelte/icons/lock').default,
 	 *   mode: 'off' | 'peek' | 'on',
+	 *   words?: boolean,
 	 *   dim?: boolean,
+	 *   instant?: boolean,
 	 *   onhold: () => void,
 	 *   onrelease: () => void,
 	 *   ontap: () => void,
-	 *   ondouble?: () => void,
+	 *   onkeep?: () => void,
 	 *   [key: string]: unknown
 	 * }}
 	 */
-	let { label, Icon, mode, dim = false, onhold, onrelease, ontap, ondouble, ...rest } = $props();
+	let {
+		label,
+		Icon,
+		mode,
+		words = false,
+		dim = false,
+		instant = false,
+		onhold,
+		onrelease,
+		ontap,
+		onkeep,
+		...rest
+	} = $props();
 
-	/** @type {{ id: number, lit: boolean, held: boolean, dead: boolean, timer?: ReturnType<typeof setTimeout> } | null} */
-	let press = null;
-	let lastTap = -Infinity;
+	/** @typedef {{ id: number, lit: boolean, held: boolean, dead: boolean, timer?: ReturnType<typeof setTimeout> }} Press */
+	let press = /** @type {Press | null} */ (null);
+	let lastRelease = -Infinity;
 	let quietUntil = -Infinity;
 	let lastPointer = -Infinity;
-	/** @type {ReturnType<typeof setTimeout> | undefined} */
-	let lone;
 
 	/** @param {PointerEvent} event */
 	function down(event) {
@@ -41,19 +58,24 @@
 		event.preventDefault();
 		/** @type {HTMLElement} */ (event.currentTarget).setPointerCapture?.(event.pointerId);
 		const now = event.timeStamp;
+		/** @type {Press} */
 		const p = { id: event.pointerId, lit: mode !== 'off', held: false, dead: now < quietUntil };
 		press = p;
-		if (p.dead || p.lit) return;
-		if (ondouble && now - lastTap <= DOUBLE_MS) {
-			// The second tap counts as it lands, however long it's held.
-			clearTimeout(lone);
-			lastTap = -Infinity;
-			quietUntil = now + SETTLE_MS;
+		if (p.dead) return;
+		if (instant) {
 			p.dead = true;
-			ondouble();
-			return;
+			if (p.lit) return ontap();
+			if (onkeep && now - lastRelease <= AGAIN_MS) {
+				lastRelease = -Infinity;
+				quietUntil = now + SETTLE_MS;
+				return onkeep();
+			}
+			p.dead = false;
+			p.held = true;
+			return onhold();
 		}
-		press.timer = setTimeout(() => {
+		if (p.lit) return;
+		p.timer = setTimeout(() => {
 			if (press !== p) return;
 			p.held = true;
 			onhold();
@@ -67,23 +89,22 @@
 		end();
 		lastPointer = event.timeStamp;
 		if (p.dead) return;
-		if (p.held) return onrelease();
+		if (p.held) {
+			lastRelease = event.timeStamp;
+			return onrelease();
+		}
 		// Slid off before letting go: not a tap.
 		const box = /** @type {HTMLElement} */ (event.currentTarget).getBoundingClientRect();
 		const { clientX: x, clientY: y } = event;
 		if (x < box.left || x > box.right || y < box.top || y > box.bottom) return;
-		if (p.lit || !ondouble) return ontap();
-		// Wait to see whether it's the first of two.
-		lastTap = event.timeStamp;
-		lone = setTimeout(() => mode === 'off' && ontap(), DOUBLE_MS);
+		ontap();
 	}
 
-	/** Leaving the window or the screen: a preview never outlives its hold. */
+	/** Leaving the window or the screen: a preview never outlives its press. */
 	function drop() {
 		const held = press?.held;
 		end();
-		clearTimeout(lone);
-		lastTap = -Infinity;
+		lastRelease = -Infinity;
 		if (held) onrelease();
 	}
 	function end() {
@@ -107,8 +128,10 @@
 
 <button
 	type="button"
+	aria-label={label}
 	class={[
-		'flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full edge-bold text-[14px] font-extrabold select-none',
+		'flex h-12 items-center justify-center gap-1.5 rounded-full edge-bold text-[14px] font-extrabold select-none',
+		words ? 'flex-1 px-3' : 'w-16',
 		mode === 'on' ? 'bg-ink text-sun' : mode === 'peek' ? 'bg-sun text-ink' : 'bg-card text-ink',
 		dim && mode === 'off' && 'text-soft'
 	]}
@@ -123,6 +146,6 @@
 	onclick={click}
 	{...rest}
 >
-	<Icon size={19} stroke={2.4} aria-hidden="true" />
-	{label}
+	<Icon size={22} stroke={2.4} aria-hidden="true" />
+	{#if words}<span aria-hidden="true">{label}</span>{/if}
 </button>

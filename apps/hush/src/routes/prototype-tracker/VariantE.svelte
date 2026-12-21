@@ -15,6 +15,8 @@
 	// Exchange), and anything that explains itself waits behind Help.
 	import { tick } from 'svelte';
 	import { page } from '$app/state';
+	import { pushState } from '$app/navigation';
+	import PersonPage from './PersonPage.svelte';
 	import IconAdjustments from '@tabler/icons-svelte/icons/adjustments-horizontal';
 	import IconCheck from '@tabler/icons-svelte/icons/check';
 	import IconChevronDown from '@tabler/icons-svelte/icons/chevron-down';
@@ -153,6 +155,30 @@
 		const chip = /** @type {HTMLElement | undefined} */ (chips?.children[current]);
 		if (chip && chips) {
 			chips.scrollTo({ left: chip.offsetLeft - chips.clientWidth / 2 + chip.clientWidth / 2, behavior: 'smooth' });
+		}
+	});
+
+	/**
+	 * Round 5: zoom into one person. It's a history entry (shallow
+	 * routing), so the browser's Back, and a phone's back swipe, return to
+	 * the grid; the grid's scroll comes back with it.
+	 *
+	 * @typedef {{ person: string, gift?: string | null, add?: boolean }} Zoom
+	 */
+	const zoom = $derived(/** @type {Zoom | undefined} */ (/** @type {any} */ (page.state).zoom) ?? null);
+	let gridY = 0;
+	/** @param {string} person @param {{ gift?: string, add?: boolean }} [more] */
+	function zoomTo(person, more = {}) {
+		gridY = window.scrollY;
+		pushState('', { zoom: { person, ...more } });
+		window.scrollTo(0, 0);
+	}
+	let wasZoomed = false;
+	$effect(() => {
+		if (zoom) wasZoomed = true;
+		else if (wasZoomed) {
+			wasZoomed = false;
+			tick().then(() => window.scrollTo(0, gridY));
 		}
 	});
 
@@ -349,7 +375,11 @@
 						aria-checked={by === key}
 						class={['flex w-full items-center justify-between px-4 py-3 text-left', by === key ? 'bg-sun font-extrabold' : 'font-semibold']}
 						{@attach (node) => void (by === key && focus(node))}
-						onclick={() => choose(() => (by = key))}
+						onclick={() =>
+							choose(() => {
+								if (zoom) history.back();
+								by = key;
+							})}
 						>{label}{#if by === key}<IconCheck size={18} stroke={3} aria-hidden="true" />{/if}</button
 					>
 				{/each}
@@ -367,6 +397,10 @@
 		<IconLock size={40} stroke={2} aria-hidden="true" />
 		<h2 class="text-lg font-extrabold">Only you can see this</h2>
 	</div>
+{:else if zoom}
+	{#key `${zoom.person}:${zoom.gift}`}
+		<PersonPage person={zoom.person} gift={zoom.gift} add={zoom.add} onback={() => history.back()} />
+	{/key}
 {:else if by === 'stage'}
 	<!-- B's own sticky strip stops under the row above. -->
 	<div class="relative" style:--proto-top="86px">
@@ -382,7 +416,7 @@
 						type="button"
 						class="block w-full rounded-lg px-1.5 py-1 text-left text-[13.5px] leading-tight font-extrabold break-words"
 						style:background={colourOf(p)}
-						onclick={() => openPerson(p)}>{tracker.whoIs(p)}</button
+						onclick={() => zoomTo(p.key)}>{tracker.whoIs(p)}</button
 					>
 				</h2>
 				{#if tracker.total(plans)}<p class="mt-0.5 px-1 text-[11.5px] font-bold text-soft">{tracker.total(plans)}</p>{/if}
@@ -397,7 +431,7 @@
 									(g.kind === 'maybe' || g.done.given) && 'text-soft'
 								]}
 								aria-label="{nameOf(g)}, {g.kind === 'maybe' ? 'idea' : STAGE_LABEL[stageOf(g)]}"
-								onclick={() => (editing = g)}
+								onclick={() => zoomTo(p.key, { gift: g.id })}
 							>
 								<span class="mt-px"><StageMark stage={stageOf(g)} idea={g.kind === 'maybe'} size={12} /></span>
 								<span class="min-w-0">
@@ -409,7 +443,7 @@
 					{/each}
 				</ul>
 				{#if !tracker.masked}
-					<button type="button" class="grid h-8 w-full place-items-center text-soft" aria-label="Add a gift for {p.name}" onclick={() => openPerson(p)}>{#if tracker.showHelp}{@render tag('Add')}{:else}<IconPlus size={15} stroke={2.5} />{/if}</button>
+					<button type="button" class="grid h-8 w-full place-items-center text-soft" aria-label="Add a gift for {p.name}" onclick={() => zoomTo(p.key, { add: true })}>{#if tracker.showHelp}{@render tag('Add')}{:else}<IconPlus size={15} stroke={2.5} />{/if}</button>
 				{/if}
 			</section>
 		{/each}
@@ -496,19 +530,21 @@
 	<div
 		class="pointer-events-none fixed inset-x-3 bottom-[var(--proto-bottom)] z-[11] mx-auto max-w-[calc(28rem-1.5rem)] rounded-card bg-sun px-3.5 py-2 text-[12.5px] font-bold"
 	>
-		{#if !hidden && by !== 'stage'}
+		{#if !hidden && (zoom || by !== 'stage')}
 			<p class="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
 				{#each STAGES as s (s)}
 					<span class="flex items-center gap-1"><StageMark stage={s} size={13} /> {STAGE_LABEL[s]}</span>
 				{/each}
 				<span class="flex items-center gap-1"><StageMark stage="planned" idea size={13} /> Idea</span>
 			</p>
-			<p class="font-semibold">Tap a gift for more.</p>
+			<p class="font-semibold">
+				{by === 'everyone' && !zoom ? 'Tap a name or a gift to open it.' : 'Tap a gift for more.'}
+			</p>
 		{:else if !hidden}
 			<p class="font-semibold">Swipe for each stage. → moves a gift on.</p>
 		{/if}
 		<p class="font-semibold">
-			{claimsLock.state.mode === 'on' ? 'Gifts: tap to hide.' : 'Gifts: hold to peek, double tap to keep on.'}
+			{claimsLock.state.mode === 'on' ? 'Gifts: tap to hide.' : 'Gifts: press to peek, twice to keep on.'}
 		</p>
 	</div>
 {/if}

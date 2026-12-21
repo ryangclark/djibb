@@ -168,6 +168,48 @@ function fixtures() {
 	];
 }
 
+/**
+ * Round 5: each giftee's own list from their Exchange, as they wrote it.
+ * `taken`: someone else has it. People in no Exchange have none.
+ *
+ * @type {Record<string, { id: string, name: string, price: number | null, link?: string, note?: string, taken?: boolean }[]>}
+ */
+export const WISHLISTS = {
+	linda: [
+		{ id: 'm-1', name: 'Stoneware mug set (sage)', price: 48, link: 'https://example.com/mug-set' },
+		{ id: 'm-2', name: 'Audiobook subscription', price: 15, taken: true },
+		{ id: 'm-3', name: 'Silk pillowcase', price: 40 },
+		{ id: 'm-4', name: 'L’Occitane hand cream trio', price: 29 }
+	],
+	dad: [
+		{ id: 'd-1', name: 'Wool beanie, any dark colour', price: 25 },
+		{ id: 'd-2', name: 'Raw wildflower honey, 1 lb jar', price: 14, note: 'Always happy to get more!' },
+		{ id: 'd-5', name: 'The Longest Silence (fly fishing)', price: 22 },
+		{ id: 'd-6', name: 'Cast iron skillet, 10"', price: 45, taken: true }
+	],
+	nora: [
+		{ id: 'n-1', name: 'Linen pyjamas, size M', price: 85, note: 'Oat or sage, not white' },
+		{ id: 'n-2', name: 'Bike lights', price: 30 },
+		{ id: 'n-3', name: 'Concert tickets (any!)', price: null, taken: true }
+	],
+	theo: [
+		{ id: 't-1', name: 'Dinosaur torch', price: 18 },
+		{ id: 't-3', name: 'LEGO Botanical bonsai', price: 50 },
+		{ id: 't-7', name: 'Glow-in-the-dark stars', price: 12 }
+	],
+	jo: [
+		{ id: 'j-1', name: 'Large-print crossword book', price: 16 },
+		{ id: 'j-2', name: 'Bird seed, the big bag', price: 20, taken: true },
+		{ id: 'j-4', name: 'Heated throw', price: 55 }
+	],
+	priya: [
+		{ id: 'p-1', name: 'Hot sauce sampler', price: 24, note: 'The hotter the better' },
+		{ id: 'p-2', name: 'Desk plant (pothos) + pot', price: 25, link: 'https://example.com/pothos' },
+		{ id: 'p-3', name: 'Fuzzy socks', price: 12 },
+		{ id: 'p-4', name: 'Cryptic crossword book', price: 15 }
+	]
+};
+
 /** Given last year, from the 2025 Christmas: history, not to do. */
 export const LAST_YEAR = [
 	{ id: 'h1', person: 'dad', name: 'Raw wildflower honey, 1 lb jar', note: 'Same item: it’s on his standing list' },
@@ -326,6 +368,24 @@ class Tracker {
 		this.people.push({ key, name, colour, exchanges: [] });
 		this.last = `Added ${name}, not in any Exchange`;
 		return key;
+	}
+	/**
+	 * Claim (or Maybe) an item from their list: a gift that points at it.
+	 * @param {string} person @param {{ id: string, name: string, price: number | null, link?: string }} item @param {boolean} maybe
+	 */
+	fromList(person, item, maybe) {
+		const g = this.addOffList({
+			person,
+			exchange: this.people.find((p) => p.key === person)?.exchanges[0] ?? 'none',
+			name: item.name,
+			est: item.price,
+			idea: maybe
+		});
+		g.itemId = item.id;
+		g.link = item.link;
+		if (!maybe) g.kind = 'claim';
+		this.last = `${maybe ? 'Maybe' : 'Claimed'} “${item.name}” from ${personName(person)}’s list`;
+		return g;
 	}
 	/** @param {{ person: string, exchange: string, name: string, est?: number | null, idea?: boolean }} x */
 	addOffList(x) {

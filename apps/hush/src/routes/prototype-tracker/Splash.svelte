@@ -57,11 +57,46 @@
 	{#if !opened}
 		<p class="text-lg font-bold">{exchange.name}</p>
 		<h2 class="text-[40px] leading-none font-extrabold">You’ve got a name!</h2>
-		<p class="text-[15px] font-semibold">Is anyone looking over your shoulder?</p>
+		<!-- A little gift checks nobody's behind you: glance left, glance
+		     right, then a relieved hop. About two seconds, once. -->
+		<svg class="peeker" viewBox="0 0 120 124" width="150" height="155" aria-hidden="true">
+			<g class="body">
+				<rect x="30" y="112" width="14" height="8" rx="4" class="ink" />
+				<rect x="76" y="112" width="14" height="8" rx="4" class="ink" />
+				<rect x="22" y="50" width="76" height="64" rx="12" class="box" />
+				<rect x="16" y="40" width="88" height="18" rx="7" class="box" />
+				<rect x="54" y="40" width="12" height="18" class="ribbon" />
+				<g class="bow">
+					<ellipse cx="47" cy="31" rx="13" ry="9" transform="rotate(-18 47 31)" class="ribbon" />
+					<ellipse cx="73" cy="31" rx="13" ry="9" transform="rotate(18 73 31)" class="ribbon" />
+					<circle cx="60" cy="36" r="6" class="ribbon" />
+				</g>
+				<g class="face">
+					<circle cx="43" cy="80" r="11" class="eye" />
+					<circle cx="77" cy="80" r="11" class="eye" />
+					<g class="pupils">
+						<circle cx="43" cy="81" r="5" class="ink" />
+						<circle cx="77" cy="81" r="5" class="ink" />
+					</g>
+					<!-- Wary while it looks, relieved once it's sure. -->
+					<g class="brows wary">
+						<path d="M33 66 L52 70" />
+						<path d="M87 66 L68 70" />
+					</g>
+					<g class="brows relieved">
+						<path d="M34 65 Q43 60 52 64" />
+						<path d="M68 64 Q77 60 86 65" />
+					</g>
+					<path class="mouth worried" d="M54 100 Q60 97 66 100" />
+					<path class="mouth smile" d="M51 97 Q60 107 69 97" />
+				</g>
+			</g>
+		</svg>
+		<p class="line text-[15px] font-semibold">Is anyone looking over your shoulder?</p>
 		<button
 			{@attach focus}
 			type="button"
-			class="rounded-full edge-chunky bg-ink px-7 py-4 text-xl font-extrabold text-sun shadow-pop"
+			class="open rounded-full edge-chunky bg-ink px-7 py-4 text-xl font-extrabold text-sun shadow-pop"
 			onclick={() => (opened = true)}>Open it</button
 		>
 	{:else}
@@ -94,6 +129,165 @@
 </div>
 
 <style>
+	/* The peeker: 2.2 s, once. */
+	.peeker {
+		overflow: visible;
+		stroke: var(--color-ink);
+		stroke-width: 3.5;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.box {
+		fill: var(--color-sun);
+	}
+	.ribbon {
+		fill: var(--color-coral);
+	}
+	.eye {
+		fill: #fff;
+	}
+	.ink {
+		fill: var(--color-ink);
+		stroke: none;
+	}
+	.brows,
+	.mouth {
+		fill: none;
+	}
+	.body,
+	.pupils,
+	.brows,
+	.bow {
+		transform-box: fill-box;
+		transform-origin: 50% 100%;
+		animation: 2.2s ease-in-out both;
+	}
+	.body {
+		animation-name: peek-body;
+	}
+	.pupils {
+		transform-origin: 50% 50%;
+		animation-name: peek-eyes;
+	}
+	.brows {
+		animation-name: peek-brows;
+	}
+	.bow {
+		transform-origin: 50% 80%;
+		animation-name: peek-bow;
+	}
+	.worried,
+	.brows.wary {
+		animation: peek-worried 2.2s step-end both;
+	}
+	.smile,
+	.brows.relieved {
+		animation: peek-smile 2.2s step-end both;
+	}
+	.line,
+	.open {
+		animation: peek-in 0.4s ease-out both;
+	}
+	.line {
+		animation-delay: 0.9s;
+	}
+	.open {
+		animation-delay: 1.9s;
+	}
+	@keyframes peek-body {
+		0% {
+			transform: translateY(14px) scale(0.85);
+		}
+		10%,
+		16% {
+			transform: none;
+		}
+		24%,
+		38% {
+			transform: translateX(-7px) rotate(-8deg);
+		}
+		48%,
+		64% {
+			transform: translateX(7px) rotate(8deg);
+		}
+		74% {
+			transform: none;
+		}
+		82% {
+			transform: translateY(-10px);
+		}
+		90%,
+		100% {
+			transform: none;
+		}
+	}
+	@keyframes peek-eyes {
+		0%,
+		16% {
+			transform: none;
+		}
+		24%,
+		38% {
+			transform: translateX(-5px);
+		}
+		48%,
+		64% {
+			transform: translateX(5px);
+		}
+		72%,
+		100% {
+			transform: none;
+		}
+	}
+	@keyframes peek-brows {
+		0%,
+		16% {
+			transform: none;
+		}
+		22%,
+		66% {
+			transform: translateY(3px);
+		}
+		74%,
+		100% {
+			transform: translateY(-2px);
+		}
+	}
+	@keyframes peek-bow {
+		0%,
+		74% {
+			transform: none;
+		}
+		82% {
+			transform: rotate(-10deg) scale(1.08);
+		}
+		90%,
+		100% {
+			transform: none;
+		}
+	}
+	@keyframes peek-worried {
+		0% {
+			opacity: 1;
+		}
+		74% {
+			opacity: 0;
+		}
+	}
+	@keyframes peek-smile {
+		0% {
+			opacity: 0;
+		}
+		74% {
+			opacity: 1;
+		}
+	}
+	@keyframes peek-in {
+		from {
+			opacity: 0;
+			transform: translateY(6px);
+		}
+	}
 	.number {
 		transform: rotate(-6deg);
 		animation: land 0.7s cubic-bezier(0.2, 1.6, 0.4, 1) both;
@@ -128,7 +322,22 @@
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.number,
-		.name {
+		.name,
+		.body,
+		.pupils,
+		.brows,
+		.bow,
+		.line,
+		.open {
+			animation: none;
+		}
+		.worried,
+		.brows.wary {
+			animation: none;
+			opacity: 0;
+		}
+		.smile,
+		.brows.relieved {
 			animation: none;
 		}
 		.confetti {

@@ -1,6 +1,7 @@
 <script>
 	// PROTOTYPE (GH #226): E's row of three above the tab bar: Gifts (the ✓
-	// lock), Prices, Help. Hold any of them to preview. It stands in for
+	// lock), Prices, Help, as icons (Help adds their words). Press Gifts to
+	// peek and twice to keep them on; hold Prices or Help to preview. It stands in for
 	// ClaimsLock here, so it carries the same keys, auto-off and idle rules.
 	import { onDestroy } from 'svelte';
 	import IconLock from '@tabler/icons-svelte/icons/lock';
@@ -15,9 +16,8 @@
 	const lock = $derived(claimsLock.state);
 	/** Prices was pressed with nothing showing to price. */
 	let needsGifts = $state(false);
-	const hint = $derived(
-		lock.hint ? 'Hold to peek · double tap to keep on' : needsGifts ? 'Show gifts first' : ''
-	);
+	// Round 5: a single tap on Gifts is just a flash now, so it has no hint.
+	const hint = $derived(needsGifts ? 'Show gifts first' : '');
 
 	$effect(() => {
 		if (!hint) return;
@@ -76,7 +76,8 @@
 <svelte:window onkeydown={key} onkeyup={key} onblur={release} />
 <svelte:document onvisibilitychange={() => document.hidden && claimsLock.send({ type: 'auto-off' })} />
 
-<div class="pointer-events-auto relative mb-2 flex gap-2">
+<!-- Icons only; Help puts the words back. -->
+<div class="pointer-events-auto relative mb-2 flex justify-center gap-3">
 	{#if hint}
 		<p
 			class="pointer-events-none absolute bottom-full left-0 z-30 mb-2 rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-bold text-sun"
@@ -98,19 +99,22 @@
 		label="Gifts"
 		Icon={lock.mode === 'off' ? IconLock : IconLockOpen}
 		mode={lock.mode}
+		words={tracker.showHelp}
+		instant
 		aria-hidden="true"
 		tabindex={-1}
 		data-action="gifts"
 		onhold={() => claimsLock.send({ type: 'hold' })}
 		onrelease={release}
 		ontap={() => claimsLock.send({ type: 'tap' })}
-		ondouble={() => claimsLock.send({ type: 'slide' })}
+		onkeep={() => claimsLock.send({ type: 'slide' })}
 	/>
 	<HoldButton
 		label="Prices"
 		Icon={IconCurrencyDollar}
 		mode={tracker.masked ? 'off' : tracker.prices ? 'on' : tracker.pricesPeek ? 'peek' : 'off'}
 		dim={tracker.masked}
+		words={tracker.showHelp}
 		aria-pressed={tracker.showPrices}
 		aria-disabled={tracker.masked}
 		data-action="prices"
@@ -122,6 +126,7 @@
 		label="Help"
 		Icon={IconHelp}
 		mode={tracker.help ? 'on' : tracker.helpPeek ? 'peek' : 'off'}
+		words={tracker.showHelp}
 		aria-pressed={tracker.showHelp}
 		data-action="help"
 		onhold={() => (tracker.helpPeek = true)}
