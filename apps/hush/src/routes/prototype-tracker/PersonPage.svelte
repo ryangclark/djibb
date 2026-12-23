@@ -7,6 +7,7 @@
 	import { tick } from 'svelte';
 	import IconChevronLeft from '@tabler/icons-svelte/icons/chevron-left';
 	import IconExternalLink from '@tabler/icons-svelte/icons/external-link';
+	import IconLock from '@tabler/icons-svelte/icons/lock';
 	import Button from '$lib/components/ui/Button.svelte';
 	import StageMark from './StageMark.svelte';
 	import {
@@ -73,7 +74,7 @@
 	}
 </script>
 
-<div class="px-3 pb-4">
+<div class="px-3 pt-3 pb-4">
 	<header
 		class="flex items-center gap-2.5 rounded-block edge-chunky px-3 py-3 shadow-pop"
 		style:background={p.colour}
@@ -168,7 +169,11 @@
 
 	<!-- Their own list: what they asked for. Hidden with the lock, since
 	     whose list you're reading can be the secret. -->
-	{#if !tracker.masked}
+	{#if tracker.masked}
+		<p class="mx-1 mt-6 flex items-center gap-2 text-[15px] font-semibold text-soft">
+			<IconLock size={18} stroke={2.25} aria-hidden="true" /> Their list is hidden while gifts are.
+		</p>
+	{:else}
 		<h3 class="mx-1 mt-6 mb-1.5 text-[15px] font-extrabold">
 			{p.exchanges.length ? `${p.name}’s list` : 'No list in Hush'}
 		</h3>

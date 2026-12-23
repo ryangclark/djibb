@@ -305,6 +305,11 @@ class Tracker {
 	get showPrices() {
 		return (this.prices || this.pricesPeek) && !this.masked;
 	}
+	/**
+	 * Round 6: after the splash, a one-time pointer at the Gifts button.
+	 * 'due' until they first peek or keep gifts on, then 'done' for good.
+	 */
+	coach = $state(/** @type {'none' | 'due' | 'done'} */ ('none'));
 	/** E's Help: the stage key and a few hints. */
 	help = $state(false);
 	helpPeek = $state(false);

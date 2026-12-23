@@ -52,15 +52,12 @@
 
 	const VIEWS = /** @type {const} */ ([
 		['everyone', 'Everyone'],
-		['person', 'By person'],
+		// Round 6: By person is gone from the menu (a person's page does its
+		// job). Its code is left in place, unreachable, for this throwaway.
 		['stage', 'By stage']
 	]);
 	const asked0 = page.url.searchParams.get('view');
-	let by = $state(
-		/** @type {'person' | 'everyone' | 'stage'} */ (
-			asked0 === 'person' || asked0 === 'stage' ? asked0 : 'everyone'
-		)
-	);
+	let by = $state(/** @type {'person' | 'everyone' | 'stage'} */ (asked0 === 'stage' ? 'stage' : 'everyone'));
 	/** The Exchange it's narrowed to. */
 	let only = $state(/** @type {string | null} */ (null));
 	const soonest = EXCHANGES.filter((e) => daysTo(e.date) >= 0).sort((a, b) =>
@@ -328,8 +325,9 @@
 	</div>
 {/snippet}
 
-<!-- One row, always here: the names (By person) or the next date, then the
-     views icon, which is pinned and never scrolls off with the names. -->
+<!-- One row, here on every view: the next date, then the views icon. A
+     person's page has its own date and back button instead (round 6). -->
+{#if !zoom}
 <div class="sticky top-[var(--proto-top)] z-[15] flex h-12 items-center gap-2 bg-paper px-3">
 	<div class="min-w-0 flex-1">
 		{#if by === 'person' && !hidden}
@@ -389,28 +387,32 @@
 		{/if}
 	</div>
 </div>
+{/if}
 
-{#if by === 'person' && !hidden}<div class="relative z-[14] px-3 pb-1.5">{@render countdown()}</div>{/if}
+{#if by === 'person' && !hidden && !zoom}<div class="relative z-[14] px-3 pb-1.5">{@render countdown()}</div>{/if}
 
-{#if hidden}
+<!-- A person's page shows even while gifts are hidden (masked), so the
+     splash can land there locked and teach the Gifts button. -->
+{#if zoom}
+	{#key `${zoom.person}:${zoom.gift}`}
+		<PersonPage person={zoom.person} gift={zoom.gift} add={zoom.add} onback={() => history.back()} />
+	{/key}
+{:else if hidden}
 	<div class="flex flex-col items-center gap-2 pt-40 text-center">
 		<IconLock size={40} stroke={2} aria-hidden="true" />
 		<h2 class="text-lg font-extrabold">Only you can see this</h2>
 	</div>
-{:else if zoom}
-	{#key `${zoom.person}:${zoom.gift}`}
-		<PersonPage person={zoom.person} gift={zoom.gift} add={zoom.add} onback={() => history.back()} />
-	{/key}
 {:else if by === 'stage'}
 	<!-- B's own sticky strip stops under the row above. -->
 	<div class="relative" style:--proto-top="86px">
 		<VariantB exchange={only} ideas />
 	</div>
 {:else if by === 'everyone'}
-	<!-- The sheet of paper: four across, names on top, plain lists under them. -->
-	<div class="mx-3 grid grid-cols-4 gap-y-4 rounded-card border-[1.5px] border-line bg-card px-1 py-3">
+	<!-- The sheet of paper: three across (round 6; four left too many
+	     widowed words), names on top, plain lists under them. -->
+	<div class="mx-3 grid grid-cols-3 gap-y-4 rounded-card border-[1.5px] border-line bg-card px-1 py-3">
 		{#each columns as { p, plans, rows }, i (p.key)}
-			<section class={['min-w-0 px-1.5', i % 4 && 'border-l border-hair']} aria-label={tracker.whoIs(p)}>
+			<section class={['min-w-0 px-2', i % 3 && 'border-l border-hair']} aria-label={tracker.whoIs(p)}>
 				<h2>
 					<button
 						type="button"
@@ -427,15 +429,15 @@
 								type="button"
 								disabled={tracker.masked}
 								class={[
-									'flex w-full items-start gap-1 py-1 text-left text-[12px] leading-tight font-medium',
+									'flex w-full items-start gap-1.5 py-1 text-left text-[13.5px] leading-tight font-medium',
 									(g.kind === 'maybe' || g.done.given) && 'text-soft'
 								]}
 								aria-label="{nameOf(g)}, {g.kind === 'maybe' ? 'idea' : STAGE_LABEL[stageOf(g)]}"
 								onclick={() => zoomTo(p.key, { gift: g.id })}
 							>
-								<span class="mt-px"><StageMark stage={stageOf(g)} idea={g.kind === 'maybe'} size={12} /></span>
+								<span class="mt-0.5"><StageMark stage={stageOf(g)} idea={g.kind === 'maybe'} size={13} /></span>
 								<span class="min-w-0">
-									<span class="line-clamp-2 break-words hyphens-auto" lang="en">{nameOf(g)}</span>
+									<span class="line-clamp-2 break-words text-pretty" lang="en">{nameOf(g)}</span>
 									{#if tracker.price(g)}<span class="text-[11px] text-soft">{tracker.price(g)}</span>{/if}
 								</span>
 							</button>

@@ -28,7 +28,10 @@
 		return () => clearTimeout(timer);
 	});
 	$effect(() => {
-		if (claimsLock.showing) needsGifts = false;
+		if (!claimsLock.showing) return;
+		needsGifts = false;
+		// The first peek (or keep) is the lesson learned: the teach goes for good.
+		if (tracker.coach === 'due') tracker.coach = 'done';
 	});
 
 	function release() {
@@ -95,20 +98,33 @@
 		class="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:bottom-full focus-visible:mb-2 focus-visible:rounded-full focus-visible:edge-bold focus-visible:bg-card focus-visible:px-4 focus-visible:py-2 focus-visible:text-sm focus-visible:font-bold"
 		onclick={() => claimsLock.send({ type: 'toggle' })}>Show your gifts</button
 	>
-	<HoldButton
-		label="Gifts"
-		Icon={lock.mode === 'off' ? IconLock : IconLockOpen}
-		mode={lock.mode}
-		words={tracker.showHelp}
-		instant
-		aria-hidden="true"
-		tabindex={-1}
-		data-action="gifts"
-		onhold={() => claimsLock.send({ type: 'hold' })}
-		onrelease={release}
-		ontap={() => claimsLock.send({ type: 'tap' })}
-		onkeep={() => claimsLock.send({ type: 'slide' })}
-	/>
+	<div class={['relative flex', tracker.showHelp && 'flex-1']}>
+		{#if tracker.coach === 'due'}
+			<!-- Round 6: the first-time teach, pointing at the button. -->
+			<span class="coach-ring pointer-events-none absolute inset-0 rounded-full" aria-hidden="true"></span>
+			<p
+				class="pointer-events-none absolute bottom-full -left-1 z-30 mb-3 rounded-2xl edge-bold bg-sun px-3.5 py-2 text-[14px] leading-tight font-extrabold whitespace-nowrap shadow-pop-sm"
+				role="status"
+			>
+				Hold to peek · double-tap to keep on
+				<span class="absolute -bottom-[7px] left-7 size-3 rotate-45 border-r-2 border-b-2 border-ink bg-sun" aria-hidden="true"></span>
+			</p>
+		{/if}
+		<HoldButton
+			label="Gifts"
+			Icon={lock.mode === 'off' ? IconLock : IconLockOpen}
+			mode={lock.mode}
+			words={tracker.showHelp}
+			instant
+			aria-hidden="true"
+			tabindex={-1}
+			data-action="gifts"
+			onhold={() => claimsLock.send({ type: 'hold' })}
+			onrelease={release}
+			ontap={() => claimsLock.send({ type: 'tap' })}
+			onkeep={() => claimsLock.send({ type: 'slide' })}
+		/>
+	</div>
 	<HoldButton
 		label="Prices"
 		Icon={IconCurrencyDollar}
@@ -134,3 +150,25 @@
 		ontap={() => (tracker.help = !tracker.help)}
 	/>
 </div>
+
+<style>
+	/* A soft pulse round the Gifts button while it's being taught. */
+	.coach-ring {
+		box-shadow: 0 0 0 0 var(--color-sun);
+		animation: coach 1.6s ease-out infinite;
+	}
+	@keyframes coach {
+		0% {
+			box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-sun) 90%, transparent);
+		}
+		100% {
+			box-shadow: 0 0 0 14px transparent;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.coach-ring {
+			animation: none;
+			box-shadow: 0 0 0 4px var(--color-sun);
+		}
+	}
+</style>

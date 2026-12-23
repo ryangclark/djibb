@@ -105,9 +105,10 @@
 
 <!-- --proto-bottom: what the fixed bottom area (lock + tab bar) takes. -->
 <div
-	class="mx-auto min-h-svh max-w-md bg-paper pb-[calc(var(--proto-bottom)+1.5rem)]"
+	class="mx-auto min-h-svh max-w-md bg-paper"
+	style:padding-bottom="calc(var(--proto-bottom) + {isE && tracker.showHelp ? '7.5rem' : '1.5rem'})"
 	style:--proto-top="38px"
-	style:--proto-bottom="calc({isE ? 8.25 : 9}rem + env(safe-area-inset-bottom))"
+	style:--proto-bottom="calc({isE ? 8.5 : 9}rem + env(safe-area-inset-bottom))"
 >
 	<Switcher {variants} {current} />
 	<StateStrip
@@ -139,12 +140,12 @@
 </div>
 
 {#if splash}
-	<!-- "Start planning" goes straight to who you got. You've just said nobody
-	     is looking, so their gifts start showing (the lock's "keep on"). -->
+	<!-- "Start planning" goes straight to who you got, still locked (round
+	     6): learning the Gifts button is part of the first time. -->
 	<Splash
 		onstart={() => {
 			leaveSplash(false);
-			claimsLock.send({ type: 'slide' });
+			if (tracker.coach === 'none') tracker.coach = 'due';
 			pushState('', { zoom: { person: 'priya' } });
 		}}
 		onhome={() => leaveSplash(true)}
@@ -157,7 +158,12 @@
   fades out, so rows scroll away under it instead of showing between.
 -->
 <div
-	class="pointer-events-none fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md bg-linear-to-t from-paper from-80% to-transparent px-3 pt-1 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+	class={[
+		'pointer-events-none fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]',
+		// E: a solid band, so a list's end scrolls clear of the buttons
+		// instead of sitting behind them.
+		isE ? 'border-t border-hair bg-paper pt-2.5' : 'bg-linear-to-t from-paper from-80% to-transparent pt-1'
+	]}
 >
 	{#if isE}
 		{#if !home}<ActionBar />{/if}
