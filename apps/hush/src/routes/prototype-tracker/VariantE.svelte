@@ -412,7 +412,7 @@
 	     widowed words), names on top, plain lists under them. -->
 	<div class="mx-3 grid grid-cols-3 gap-y-4 rounded-card border-[1.5px] border-line bg-card px-1 py-3">
 		{#each columns as { p, plans, rows }, i (p.key)}
-			<section class={['min-w-0 px-2', i % 3 && 'border-l border-hair']} aria-label={tracker.whoIs(p)}>
+			<section class={['flex min-w-0 flex-col px-2', i % 3 && 'border-l border-hair']} aria-label={tracker.whoIs(p)}>
 				<h2>
 					<button
 						type="button"
@@ -445,7 +445,7 @@
 					{/each}
 				</ul>
 				{#if !tracker.masked}
-					<button type="button" class="grid h-8 w-full place-items-center text-soft" aria-label="Add a gift for {p.name}" onclick={() => zoomTo(p.key, { add: true })}>{#if tracker.showHelp}{@render tag('Add')}{:else}<IconPlus size={15} stroke={2.5} />{/if}</button>
+					<button type="button" class="mt-auto grid h-8 w-full place-items-center text-soft" aria-label="Add a gift for {p.name}" onclick={() => zoomTo(p.key, { add: true })}>{#if tracker.showHelp}{@render tag('Add')}{:else}<IconPlus size={15} stroke={2.5} />{/if}</button>
 				{/if}
 			</section>
 		{/each}
