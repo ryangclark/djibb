@@ -21,6 +21,9 @@
 //      list (locked: it says nothing about Maybes; the request leaves the
 //      URL, so a reload doesn't reopen it); then the mug is a claim on the
 //      Giving tab and no longer a Maybe.
+//      Before that, the gift tracker's stages (issue #226): the scarf's dial
+//      moves it on with Undo, kept on May's own list and never in
+//      Claims(W); the mug's asks her to claim it first.
 //   6. A planted Giving List (Ryan on it as admin) is left alone: the next
 //      Maybe goes to a fresh, private one, which a fresh device finds.
 import { test, expect } from '@playwright/test';
@@ -454,6 +457,86 @@ test('Giving: hidden until hold-and-slide, grouped by person with a total, and l
     await expect(page.getByText(SCARF)).toHaveCount(0);
 });
 
+/** A row of May's Giving List, by the claim it keeps the stage of. */
+async function stageRows() {
+    const { items } = await djibbPull(b.hush.token, givingId);
+    return items
+        .filter(i => /^Claim: /m.test(i.description ?? ''))
+        .map(i => [i.name, /^Stage: (.*)$/m.exec(i.description)?.[1] ?? null]);
+}
+
+test('a stage dial moves a claim on, with Undo, on May’s own list only (#226)', async () => {
+    const page = b.page;
+    await holdAndSlide(page);
+    const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
+    const [before] = await rowsFor(SCARF);
+    await ryan.getByRole('button', { name: `${SCARF}: Planned. Move to Bought` }).click();
+    await expect(ryan.getByRole('button', { name: `${SCARF}: Bought. Move to Arrived` })).toBeVisible();
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'bought']]);
+
+    // Three quick taps land in order; at Given it leaves the list to give.
+    await ryan.getByRole('button', { name: /Move to Arrived$/ }).click();
+    await ryan.getByRole('button', { name: /Move to Wrapped$/ }).click();
+    await ryan.getByRole('button', { name: /Move to Given$/ }).click();
+    await expect(page.getByRole('button', { name: 'Given · 1' })).toBeVisible();
+    await expect(ryan).toHaveCount(0);
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'given']]);
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(ryan.getByRole('button', { name: `${SCARF}: Wrapped. Move to Given` })).toBeVisible();
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'wrapped']]);
+
+    // It survives a reload, and the claim other givers see hasn't changed.
+    await page.reload();
+    await holdAndSlide(page);
+    await expect(ryan.getByRole('button', { name: `${SCARF}: Wrapped. Move to Given` })).toBeEnabled({ timeout: 30_000 });
+    const [after] = await rowsFor(SCARF);
+    expect([after.id, after.value, after.description]).toEqual([before.id, before.value, before.description]);
+
+    // Offline it isn't written: it says so, and the dial goes back.
+    await page.context().setOffline(true);
+    await ryan.getByRole('button', { name: `${SCARF}: Wrapped. Move to Given` }).click();
+    await expect(page.getByText('Couldn’t save that. Check your connection and try again.')).toBeVisible();
+    await expect(ryan.getByRole('button', { name: `${SCARF}: Wrapped. Move to Given` })).toBeVisible();
+    await page.context().setOffline(false);
+    expect(await stageRows()).toEqual([[SCARF, 'wrapped']]);
+});
+
+test('moving a Maybe to Bought asks to claim it first; Undo takes back both (#226)', async () => {
+    const page = b.page;
+    const askForMug = async () => {
+        await page.goto(`${stack().urls.hush}/giving`);
+        await holdAndSlide(page);
+        await page
+            .getByRole('list', { name: 'Maybe' })
+            .getByRole('link', { name: `${MUG}: a Maybe. Claim it and mark it Bought` })
+            .click({ timeout: 30_000 });
+        await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+        await expect(sheet.getByText(/Marking it Bought claims it too/)).toBeVisible({ timeout: 30_000 });
+        await expect.poll(() => new URL(page.url()).search).toBe('');
+    };
+    const sheet = page.getByRole('dialog', { name: 'Claim it' });
+
+    // Closing the sheet changes nothing.
+    await askForMug();
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toBeHidden();
+    expect(await rowsFor(MUG)).toEqual([]);
+    expect(await stageRows()).toEqual([[SCARF, 'wrapped']]);
+
+    await askForMug();
+    await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect.poll(async () => (await rowsFor(MUG)).map(r => r.value.value), { timeout: 30_000 }).toEqual([1]);
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual(expect.arrayContaining([[MUG, 'bought']]));
+
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(async () => (await rowsFor(MUG)).map(r => r.value.value), { timeout: 30_000 }).toEqual([0]);
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual(expect.arrayContaining([[MUG, null]]));
+
+    await page.getByRole('link', { name: 'Giving' }).click();
+    await page.waitForURL(u => u.pathname === '/giving');
+});
+
 test('claiming a Maybe goes through the normal claim sheet; then it’s a claim, not a Maybe', async () => {
     const page = b.page;
     await holdAndSlide(page);
@@ -481,8 +564,8 @@ test('claiming a Maybe goes through the normal claim sheet; then it’s a claim,
     await expect(ryan.getByText(SCARF)).toBeVisible();
     await expect(page.getByText('About $35')).toBeVisible();
     await expect(page.getByRole('list', { name: 'Maybe' })).toHaveCount(0);
-    // The Maybe's row stays on her own list (for the gift tracker, GH #226).
-    expect((await djibbPull(b.hush.token, givingId)).items.map(i => i.name)).toEqual([MUG]);
+    // The Maybe's row stays on her own list, beside the two stages (#226).
+    expect((await namesOn(b, givingId)).sort()).toEqual([MUG, MUG, SCARF]);
 });
 
 // A planted Giving List. djibb's transferOwnership needs no consent: Ryan
@@ -501,8 +584,8 @@ test('a Giving List someone else is on is left alone: the next Maybe goes to a f
         expectedRole: null,
     });
     await expect
-        .poll(async () => (await djibbPull(org.hush.token, givingId)).items.map(i => i.name), { timeout: 30_000 })
-        .toEqual([MUG]);
+        .poll(async () => (await namesOn(org, givingId))?.sort(), { timeout: 30_000 })
+        .toEqual([MUG, MUG, SCARF]);
 
     await openRyansList(page);
     await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
@@ -521,7 +604,7 @@ test('a Giving List someone else is on is left alone: the next Maybe goes to a f
     expect(Object.keys(root.authorization_rules?.authorized_accounts ?? {})).toEqual([b.hush.accountId]);
 
     // Ryan sees nothing new on the one he's on, and can't read the fresh one.
-    expect((await djibbPull(org.hush.token, givingId)).items.map(i => i.name)).toEqual([MUG]);
+    expect((await namesOn(org, givingId)).sort()).toEqual([MUG, MUG, SCARF]);
     const ryanReads = await djibbPull(org.hush.token, fresh).catch(() => ({ root: undefined, items: [] }));
     expect(ryanReads.root).toBeUndefined();
     expect(ryanReads.items).toEqual([]);

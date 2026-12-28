@@ -1,6 +1,6 @@
 # ADR 0005: The service draws names; each assignment is visible only to its giver
 
-- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build); the ✓ lock and Giving as built in S9 (GH #137); the ✓ lock's control redesigned as the Gifts button (GH #232)
+- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build); the ✓ lock and Giving as built in S9 (GH #137); the ✓ lock's control redesigned as the Gifts button (GH #232); the gift tracker's stages and rows (GH #226)
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change)
 - **Decided in:** GH #92 (map: GH #76). Builds on Hush ADR 0002 (the service owns hidden entities).
@@ -130,3 +130,14 @@ Rejected:
 - **A solid band above the tab bar**, with Prices and Help beside Gifts. About 67px on every such screen, always, where the slide track scrolled away. Prices and Help don't need thumb reach.
 - **A double tap to keep on.** Nothing on screen teaches it. The rail does.
 - **A button floating over the list.** It would cover the right-hand column of the gift tracker's grid.
+
+## Amendment: the gift tracker's stages (GH #226)
+
+Settles what the S9 amendment left open ("One row per item"), and replaces its "Rows match claims by Wishlist and item, not by claim row".
+
+- **A stage belongs to a claim, not an item.** Two jars of honey claimed at different times, or a standing list's item given again next year, each keep their own. It's one more row on the giver's Giving List, beside the Maybe's, which is left as it was: the same lines plus `Claim:` (the claim row's id) and `Stage:`. Unclaiming leaves the row, so claiming again brings the stage back with the claim.
+- **Its id is the claim row's id.** Creating an id that exists is a quiet no-op in djibb, so two devices staging one claim can't make two rows.
+- **Stages** are planned, bought, arrived, wrapped, given. They are private to the giver, and Claims(W) never changes: to everyone else the claim is still claimed until the occasion is over. The giver's own stage wins once set; until then a claim reads planned, then given after the date. So a gift marked Bought and not handed over stays under the person, past the date, until it's marked Given.
+- **Moving a Maybe past Planned asks first.** It opens the normal claim sheet, which says that marking it claims it and that other givers will see the claim. The stage is set only once it's claimed, and Undo takes back both.
+- **Written only when checked.** The dial moves at once, but a stage is saved under the same rule as a Maybe: the Giving List is checked private just before, so offline it isn't saved, and says so.
+- **Off-list gifts and people** (shapes and readers only; nothing makes them until the grid does). A gift from no Hush list has `Person:` (a Wishlist's id, or a person row's) and no item. A person is a row with `Kind: person`, and `Wishlist:` when Hush already knows them; the rows' order in the List is the giver's own order. Neither names an item, so an S9 client skips them.

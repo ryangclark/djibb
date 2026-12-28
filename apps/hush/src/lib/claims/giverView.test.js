@@ -817,6 +817,46 @@ describe('givingView (the Giving tab, GH #123)', () => {
 		expect(out.given.map((g) => [g.person, g.name, g.status])).toEqual([['Aunt May', 'Scarf', 'given']]);
 	});
 
+	it('my own stage decides what’s given, else the date does (GH #226)', () => {
+		const out = givingView({
+			sources: [
+				source({
+					items: [
+						item('i/scarf', { name: 'Scarf', price: '$20' }),
+						item('i/mug', { name: 'Mug', price: '$5' }),
+						item('i/lamp', { name: 'Lamp' })
+					],
+					claimRows: [
+						claim('early', 'i/scarf'),
+						claim('late', 'i/mug', { exchangeId: OTHER }),
+						claim('past', 'i/lamp', { exchangeId: OTHER })
+					],
+					mine: new Map([
+						['early', 1],
+						['late', 1],
+						['past', 1]
+					])
+				})
+			],
+			maybes: [maybe('g1', W1, 'i/mug', { name: 'Mug' })],
+			stages: new Map([
+				['early', 'given'],
+				['late', 'bought']
+			]),
+			...context,
+			now: NOW
+		});
+		expect(out.people.map((p) => [p.total.amount, p.claims.map((c) => [c.id, c.stage])])).toEqual([
+			[5, [['late', 'bought']]]
+		]);
+		expect(out.given.map((c) => [c.id, c.stage]).sort()).toEqual([
+			['early', 'given'],
+			['past', 'given']
+		]);
+		// Still to give, so its Maybe stays out of the way.
+		expect(out.maybes).toEqual([]);
+	});
+
 	it('names a claim on a removed item from its snapshot', () => {
 		const out = givingView({
 			sources: [
@@ -898,6 +938,10 @@ function emptyGivingRowLike() {
 		exchangeId: null,
 		link: '',
 		price: '',
+		claimId: null,
+		personId: null,
+		person: false,
+		stage: null,
 		extra: []
 	};
 }

@@ -19,6 +19,7 @@ import {
 	GIVING_NAME,
 	GIVING_NOTE,
 	rememberGivingList,
+	stageWrites,
 	verifyGivingList
 } from './givingList.js';
 
@@ -107,4 +108,18 @@ export async function givingListForWrite(subscriptions, accountId, current) {
 		return fresh;
 	}
 	return subscriptions.open(id);
+}
+
+/**
+ * Set a claim's stage on a Giving List from `givingListForWrite`.
+ *
+ * @param {EntityHandle} giving
+ * @param {import('./givingList.js').StagedClaim} claim
+ * @param {import('./stages.js').Stage | null} stage `null` clears it.
+ */
+export async function setClaimStage(giving, claim, stage) {
+	const w = stageWrites(giving.data, giving.entityId, claim, stage, new Date());
+	if (w.create) await giving.mutate.createListItem({ item: w.create });
+	if (w.restore) await giving.mutate.unarchiveListItem({ id: w.restore });
+	if (w.set) await giving.mutate.setItemFields(w.set);
 }

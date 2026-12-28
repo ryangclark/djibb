@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The giver's own Giving List (Hush ADR 0005 GH #123, S9): where their
- * Maybes live, and later their gift tracker (GH #226). It is theirs, not
+ * Maybes and their gift tracker's stages (GH #226) live. It is theirs, not
  * the service's: they own it, it is in no Workspace, it has no other
  * members, and Hush never shares it. So nothing in it reaches Claims(W),
  * another giver or a giftee, and a Maybe marks nothing as taken.
@@ -27,9 +27,10 @@
  */
 
 import { hushMarkerKinds } from '$lib/records/hushMarker.js';
-import { formatGivingRow, parseGivingRow } from '$lib/records/givingRow.js';
+import { emptyGivingRow, formatGivingRow, givingRowKind, parseGivingRow } from '$lib/records/givingRow.js';
 
 /** @typedef {import('$lib/records/givingRow.js').GivingRow} GivingRow */
+/** @typedef {import('./stages.js').Stage} Stage */
 
 export const GIVING_KIND = 'giving';
 /** The name a new Giving List gets, as djibb.com shows it to its owner. */
@@ -254,20 +255,19 @@ export async function findGivingList({
  * @typedef {object} GivingEntry One live row of the Giving List.
  * @property {string} id
  * @property {string} name The item's name when it was saved.
- * @property {GivingRow} record With `wishlistId` and `itemId` always set.
+ * @property {GivingRow} record
  */
 
 /**
- * The Giving List's live rows, oldest first, one per item (a second row
- * for the same item, made on another device, is ignored). Rows that name
- * no item (typed on djibb.com) are skipped. Rows are found by their parent,
- * like Claims rows (GH #206), so sections made on djibb.com don't hide them.
+ * The Giving List's live rows, oldest first. Rows are found by their
+ * parent, like Claims rows (GH #206), so sections made on djibb.com don't
+ * hide them.
  *
  * @param {Record<string, any>} data The List's key → value store.
  * @param {string} listId
  * @returns {GivingEntry[]}
  */
-export function givingRows(data, listId) {
+function liveRows(data, listId) {
 	const groups = new Set([listId]);
 	for (const el of Object.values(data)) {
 		if (el?.type === 'group' && !el.time_deleted) groups.add(el.id);
@@ -277,25 +277,133 @@ export function givingRows(data, listId) {
 	for (const el of Object.values(data)) {
 		if (!el || el.type !== 'item' || el.time_deleted) continue;
 		if (!groups.has(el.parent_element_ref)) continue;
-		const record = parseGivingRow(el.description);
-		if (!record.wishlistId || !record.itemId) continue;
 		rows.push({
 			id: el.id,
 			name: typeof el.name === 'string' ? el.name : '',
-			record,
+			record: parseGivingRow(el.description),
 			at: String(el.time_created ?? '')
 		});
 	}
 	rows.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+	return rows.map(({ at: _at, ...r }) => r);
+}
+
+/**
+ * The Maybes, oldest first, one per item (a second row for the same item,
+ * made on another device, is ignored).
+ *
+ * @param {Record<string, any>} data The List's key → value store.
+ * @param {string} listId
+ * @returns {GivingEntry[]} With `wishlistId` and `itemId` always set.
+ */
+export function givingRows(data, listId) {
 	const seen = new Set();
-	return rows
-		.filter((r) => {
-			const key = `${r.record.wishlistId} ${r.record.itemId}`;
-			if (seen.has(key)) return false;
-			seen.add(key);
-			return true;
-		})
-		.map(({ at: _at, ...r }) => r);
+	return liveRows(data, listId).filter((r) => {
+		if (givingRowKind(r.record) !== 'maybe') return false;
+		const key = `${r.record.wishlistId} ${r.record.itemId}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
+}
+
+/**
+ * The stage set on each of the giver's claims, by claim row id (GH #226).
+ *
+ * @param {Record<string, any>} data
+ * @param {string} listId
+ * @returns {Map<string, Stage>}
+ */
+export function claimStages(data, listId) {
+	/** @type {Map<string, Stage>} */
+	const stages = new Map();
+	for (const { record } of liveRows(data, listId)) {
+		if (givingRowKind(record) !== 'claim' || !record.claimId || !record.stage) continue;
+		if (!stages.has(record.claimId)) stages.set(record.claimId, record.stage);
+	}
+	return stages;
+}
+
+/**
+ * Gifts that come from no Hush list, oldest first (GH #226).
+ *
+ * @param {Record<string, any>} data
+ * @param {string} listId
+ * @returns {GivingEntry[]} With `personId` always set.
+ */
+export const offListGifts = (data, listId) =>
+	liveRows(data, listId).filter((r) => givingRowKind(r.record) === 'gift');
+
+/**
+ * The people the giver added or put in order, in the List's own order
+ * (GH #226). One in no Exchange has no `wishlistId`; their gifts name this
+ * row's id.
+ *
+ * @param {Record<string, any>} data
+ * @param {string} listId
+ * @returns {GivingEntry[]}
+ */
+export function trackerPeople(data, listId) {
+	/** @type {string[]} */
+	const refs = data[listId]?.child_element_refs ?? [];
+	const at = new Map(refs.map((id, i) => [id, i]));
+	/** @param {GivingEntry} r */
+	const place = (r) => at.get(r.id) ?? refs.length;
+	return liveRows(data, listId)
+		.filter((r) => givingRowKind(r.record) === 'person')
+		.sort((a, b) => place(a) - place(b));
+}
+
+/**
+ * The claim a stage is for, and what to remember of its gift.
+ *
+ * @typedef {object} StagedClaim
+ * @property {string} claimId
+ * @property {string} name
+ * @property {string} forName
+ * @property {string} wishlistId
+ * @property {string} itemId
+ * @property {string | null} exchangeId
+ * @property {string} price
+ */
+
+/**
+ * The writes that set a claim's stage; `null` clears it (Undo of a first
+ * one), so the date decides again.
+ *
+ * Its row's id **is** the claim row's id. Ids are per List in djibb, and
+ * creating one that exists is a quiet no-op, so two devices staging the
+ * same claim can't make two rows. For the same reason a row archived on
+ * djibb.com is brought back rather than made again.
+ *
+ * @param {Record<string, any>} data
+ * @param {string} listId
+ * @param {StagedClaim} claim
+ * @param {Stage | null} stage
+ * @param {Date} now
+ * @returns {{ create?: ReturnType<typeof newGivingItem>, restore?: string, set?: { id: string, fields: { description: string } } }}
+ */
+export function stageWrites(data, listId, claim, stage, now) {
+	const id = claim.claimId;
+	const el = data[id];
+	if (!el) {
+		if (!stage) return {};
+		const { name, ...rest } = claim;
+		const record = { ...emptyGivingRow(), ...rest, stage };
+		return { create: newGivingItem({ id, listId, name, record, now }) };
+	}
+	const record = parseGivingRow(el.description);
+	const description = formatGivingRow({
+		...record,
+		claimId: id,
+		stage,
+		// A stage Hush can't read gives way to the one just set.
+		extra: record.extra.filter((f) => f.key !== 'Stage')
+	});
+	return {
+		...(el.time_deleted ? { restore: id } : {}),
+		set: { id, fields: { description } }
+	};
 }
 
 /**

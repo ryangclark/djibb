@@ -1,6 +1,6 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
-import { emptyGivingRow, formatGivingRow, parseGivingRow } from './givingRow.js';
+import { emptyGivingRow, formatGivingRow, givingRowKind, parseGivingRow } from './givingRow.js';
 
 const W = 'l/WishlistAAAAAAAAAAAAA';
 const EX = 'l/ExchangeAAAAAAAAAAAAA';
@@ -50,11 +50,35 @@ describe('GivingRow', () => {
 		expect(row.exchangeId).toBe('l/ok_EX');
 	});
 
-	it('keeps a gift tracker’s `Stage:` line (GH #226) in place through a rewrite', () => {
-		const later = `Wrapped in the blue paper\n\nWishlist: ${W}\nItem id: i/x\nStage: wrapped`;
-		const row = parseGivingRow(later);
-		expect(row.notes).toBe('Wrapped in the blue paper');
-		expect(row.extra).toEqual([{ key: 'Stage', value: 'wrapped' }]);
-		expect(formatGivingRow(row)).toBe(later);
+	it('reads a claim’s stage (GH #226) and writes it back in place', () => {
+		const text = `Wrapped in the blue paper\n\nWishlist: ${W}\nItem id: i/x\nClaim: i/c1\nPrice: $5\nStage: wrapped`;
+		const row = parseGivingRow(text);
+		expect(row).toMatchObject({
+			notes: 'Wrapped in the blue paper',
+			claimId: 'i/c1',
+			stage: 'wrapped',
+			extra: []
+		});
+		expect(formatGivingRow(row)).toBe(text);
+	});
+
+	it('reads a stage in any case, and keeps one it doesn’t know', () => {
+		expect(parseGivingRow('Claim: i/c1\nStage: Bought').stage).toBe('bought');
+		const odd = 'Claim: i/c1\nStage: engraved';
+		expect(parseGivingRow(odd).stage).toBe(null);
+		expect(formatGivingRow(parseGivingRow(odd))).toBe(odd);
+	});
+
+	it('tells the kinds of row apart (GH #226)', () => {
+		/** @param {string} text */
+		const kind = (text) => givingRowKind(parseGivingRow(text));
+		expect(kind(`Wishlist: ${W}\nItem id: i/x`)).toBe('maybe');
+		expect(kind(`Wishlist: ${W}\nItem id: i/x\nClaim: i/c1`)).toBe('claim');
+		expect(kind(`Person: ${W}\nStage: bought`)).toBe('gift');
+		expect(kind('Person: i/partner')).toBe('gift');
+		expect(kind('Kind: person')).toBe('person');
+		expect(kind(`Kind: person\nWishlist: ${W}`)).toBe('person');
+		expect(kind('Milk')).toBe(null);
+		expect(kind(`Wishlist: ${W}`)).toBe(null);
 	});
 });

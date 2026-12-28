@@ -21,16 +21,28 @@
  * - `Link:` and `Price:` a snapshot, so the Giving tab can show and total it
  *   even when the list can't be read.
  *
- * One row per item. While the giver has no claim on that item it reads as a
- * **Maybe**; once they claim it, the same row is that claim's private
- * companion. The gift tracker (GH #226) adds a `Stage:` line here (kept,
- * in place, by every reader from this one on) and uses the notes as the
- * private per-gift note; nothing else changes, so it needs no migration.
+ * That is a **Maybe**: one row per item, shown while the giver has no live
+ * claim on it. The gift tracker (GH #226) keeps three more kinds of row on
+ * the same List, told apart by their lines (`givingRowKind`):
+ *
+ * - A **claim's stage**: the lines above plus `Claim: i/…` (the claim row in
+ *   Claims(W)) and `Stage: bought`. One per claim, so two claims on one
+ *   item, or the same item next year, each keep their own.
+ * - An **off-list gift**, on no Hush list: `Person:` says whose it is (a
+ *   Wishlist `l/…`, or a person row `i/…`), then `Stage:` and the rest.
+ * - A **person**: `Kind: person`, named by the row's `name`; with
+ *   `Wishlist:` when they're someone Hush already knows. Their order in the
+ *   List is the giver's own order.
+ *
+ * S9's reader skips the last two (they name no item).
  *
  * No trust rules: only the owner can write their own List.
  */
 
+import { isStage } from '$lib/giving/stages.js';
 import { readRecord, writeRecord } from './codec.js';
+
+/** @typedef {import('$lib/giving/stages.js').Stage} Stage */
 
 /**
  * @typedef {object} GivingRow
@@ -41,19 +53,26 @@ import { readRecord, writeRecord } from './codec.js';
  * @property {string | null} exchangeId
  * @property {string} link `''` for none.
  * @property {string} price As typed, `''` for none.
+ * @property {string | null} claimId The claim row this keeps the stage of.
+ * @property {string | null} personId Whose off-list gift this is.
+ * @property {boolean} person This row is a person, not a gift.
+ * @property {Stage | null} stage `null`: never set.
  * @property {{ key: string, value: string }[]} extra Recognised lines this
- *   reader doesn't use (a `Stage:`, a repeated key), written back unchanged.
+ *   reader can't use (an unknown stage, a repeated key), written back
+ *   unchanged.
  */
 
 /** @type {Record<string, string>} */
 const KEYS = {
+	kind: 'Kind',
 	for: 'For',
+	person: 'Person',
 	wishlist: 'Wishlist',
 	'item id': 'Item id',
+	claim: 'Claim',
 	exchange: 'Exchange',
 	link: 'Link',
 	price: 'Price',
-	// Reserved for the gift tracker (GH #226): kept, not read, today.
 	stage: 'Stage'
 };
 
@@ -62,6 +81,7 @@ const recognise = (key) => KEYS[key.toLowerCase().replace(/\s+/g, ' ')] ?? null;
 
 const LIST_RE = /^l\/[A-Za-z0-9_-]{1,64}$/;
 const ITEM_RE = /^i\/[A-Za-z0-9_-]{1,64}$/;
+const PERSON_RE = /^[li]\/[A-Za-z0-9_-]{1,64}$/;
 
 /** One line, trimmed. @param {string} v */
 const oneLine = (v) => v.replace(/\s*[\r\n]+\s*/g, ' ').trim();
@@ -76,6 +96,10 @@ export function emptyGivingRow() {
 		exchangeId: null,
 		link: '',
 		price: '',
+		claimId: null,
+		personId: null,
+		person: false,
+		stage: null,
 		extra: []
 	};
 }
@@ -91,7 +115,10 @@ export function parseGivingRow(description) {
 	/** @type {GivingRow['extra']} */
 	const extra = [];
 	for (const f of fields) {
-		if (f.key in first || f.key === 'Stage') extra.push(f);
+		const unusable =
+			(f.key === 'Stage' && !isStage(f.value.toLowerCase())) ||
+			(f.key === 'Kind' && f.value.toLowerCase() !== 'person');
+		if (f.key in first || unusable) extra.push(f);
 		else first[f.key] = f.value;
 	}
 	/** @param {string | undefined} v @param {RegExp} re */
@@ -104,6 +131,10 @@ export function parseGivingRow(description) {
 		exchangeId: id(first.Exchange, LIST_RE),
 		link: first.Link ?? '',
 		price: first.Price ?? '',
+		claimId: id(first.Claim, ITEM_RE),
+		personId: id(first.Person, PERSON_RE),
+		person: 'Kind' in first,
+		stage: /** @type {Stage | null} */ (first.Stage?.toLowerCase() ?? null),
 		extra
 	};
 }
@@ -120,12 +151,31 @@ export function formatGivingRow(row) {
 		const v = oneLine(value ?? '');
 		if (v) lines.push({ key, value: v });
 	};
+	add('Kind', row.person ? 'person' : null);
 	add('For', row.forName);
+	add('Person', row.personId);
 	add('Wishlist', row.wishlistId);
 	add('Item id', row.itemId);
+	add('Claim', row.claimId);
 	add('Exchange', row.exchangeId);
 	add('Link', row.link);
 	add('Price', row.price);
+	add('Stage', row.stage);
 	lines.push(...row.extra);
 	return writeRecord({ notes: row.notes, fields: lines }, recognise);
+}
+
+/**
+ * What a row is (see the header), or `null` for one Hush can't place, such
+ * as a line typed on djibb.com.
+ *
+ * @param {GivingRow} row
+ * @returns {'maybe' | 'claim' | 'gift' | 'person' | null}
+ */
+export function givingRowKind(row) {
+	if (row.person) return 'person';
+	if (row.claimId) return 'claim';
+	if (row.wishlistId && row.itemId) return 'maybe';
+	if (row.personId) return 'gift';
+	return null;
 }
