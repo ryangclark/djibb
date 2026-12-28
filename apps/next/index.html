@@ -1,0 +1,155 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Next · djibb</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;background:radial-gradient(ellipse at 48% 30%,#304759,#121c29 60%,#0a121f);color:#faf7ef;font:16px system-ui;display:grid;place-items:center}
+button{font:inherit;color:inherit;border:none;background:none;cursor:pointer;touch-action:manipulation;border-radius:16px;font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+button:enabled:hover{filter:brightness(1.16)}
+button:enabled:active{transform:scale(.97)}
+main{width:min(400px,100vw);padding:28px 0}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header,footer{padding:0 15px}
+header{margin-bottom:26px}
+strong{font-size:26px;letter-spacing:-1.4px}
+strong span{color:#a4ebd4;margin-right:7px}
+small{font:16px ui-monospace,monospace;color:#b4c6d4}
+#frame{position:relative;padding:16px;border-radius:74px;background:linear-gradient(130deg,#fbe0c4,#956f56 15%,#49362e 38%,#d4ab86 67%,#5c4033 90%,#c59e81);box-shadow:inset 0 1px 2px #ffe6c4,0 24px 48px #03081188,0 6px 10px #030811aa}
+#frame:after{content:"";position:absolute;top:98px;right:-5px;width:5px;height:55px;border-radius:0 4px 4px 0;background:linear-gradient(#876a54,#ebc6a3 12%,#83634e 85%,#3d2821)}
+article{isolation:isolate;height:448px;background:#080f1b;position:relative;overflow:hidden;border-radius:59px;box-shadow:0 0 0 9px #050810,0 0 0 10px #201814;display:flex;flex-direction:column;padding:0 24px 22px;text-align:center}
+canvas{position:absolute;inset:0;width:100%;height:172px;image-rendering:pixelated;z-index:-1;mask-image:linear-gradient(black 76%,transparent)}
+#title{margin:11px auto 0;font-size:18px;font-weight:600;text-shadow:0 1px 4px #000,0 0 8px #101731;max-width:90%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#path{margin:119px 0 5px;color:#a6ead8;font-size:18px;line-height:21px;font-weight:650;letter-spacing:1px;text-transform:uppercase;overflow:auto;max-height:42px;overflow-wrap:anywhere;flex-shrink:0}
+h1{font-size:32px;letter-spacing:-1px;line-height:1.1;margin:0;overflow:auto;overflow-wrap:anywhere;min-height:36px}
+#controls{margin:auto 0;flex-shrink:0;justify-content:center;gap:18px;padding:8px 0}
+#controls button{width:52px;height:49px;background:#202e42;border:1px solid #374658;font:26px system-ui;flex-shrink:0}
+#count{font-size:20px;max-height:50px;overflow:auto;overflow-wrap:anywhere;min-width:120px}
+#done,dialog .primary{background:#a5eed4;color:#062923;min-height:54px;font-size:20px}
+#done{margin-top:auto;flex-shrink:0}
+#controls:not([hidden])+#done{margin-top:0}
+#base{margin:12px 9px 0;font-size:18px;color:#b4c6d4;flex-shrink:0}
+progress{min-width:0;width:100%;height:5px;appearance:none;border:none;border-radius:8px;overflow:hidden;background:#283447}
+progress::-webkit-progress-bar{background:#283447}
+progress::-webkit-progress-value{background:#a5eed4}
+progress::-moz-progress-bar{background:#a5eed4}
+#left{white-space:nowrap}
+footer{margin-top:23px}
+footer button{font-size:16px;padding:12px 8px;color:#d6e3ed}
+#notice{display:block;text-align:center;min-height:20px;color:#ffdcb1;font-size:16px}
+dialog{background:#142235;border:1px solid #34445b;border-radius:24px;padding:22px;color:inherit;width:min(420px,95vw)}
+dialog::backdrop{background:#020812b8}
+textarea{background:#090f1b;color:white;border:1px solid #405063;width:100%;font:16px/1.5 ui-monospace,monospace;border-radius:12px;padding:12px;height:min(40vh,320px)}
+dialog p{color:#c2cede;font-size:16px}
+dialog .primary{padding:0 20px;font-size:16px}
+[hidden]{display:none!important}
+@media(max-width:415px){
+ main{width:min(100vw,368px);padding:0}
+ #frame{padding:0;background:none;box-shadow:none}
+ #frame:after{display:none}
+ article{border-radius:36px;box-shadow:none}
+ header,footer{margin:8px 0}
+}
+@media(max-height:500px) and (max-width:415px){
+ header,footer,#notice{display:none}
+ body{background:black}
+}
+</style>
+<main>
+<header><strong><span>»</span>next</strong><small id="status">Connecting…</small></header>
+<div id="frame">
+<article aria-live="polite">
+<canvas width="184" height="86" aria-hidden="true"></canvas>
+<div id="title"></div>
+<div id="path"></div>
+<h1></h1>
+<div id="controls" class="row" hidden>
+<button data-action="minus" aria-label="Decrease">−</button>
+<div id="count"></div>
+<button data-action="plus" aria-label="Increase">+</button>
+</div>
+<button id="done" data-action="done" disabled>✓ &nbsp; Done</button>
+<div class="row" id="base"><progress aria-label="Completed"></progress><span id="left"></span></div>
+</article>
+</div>
+<footer><button data-action="undo" disabled>↶ &nbsp; Undo</button><button id="edit">Edit list &nbsp; ☷</button></footer>
+<output id="notice"></output>
+</main>
+<dialog>
+<div class="row"><strong>Your list</strong><button id="cancel" aria-label="Close">✕</button></div>
+<p>Paste a djibb Markdown list or edit this one. Saving replaces the list on both screens and clears undo.</p>
+<textarea aria-label="Checklist Markdown" spellcheck="false"></textarea>
+<p id="error" role="alert"></p>
+<div class="row"><button id="copy">Copy Markdown</button><button class="primary" id="save">Save list</button></div>
+</dialog>
+<script type="module" src="/scene.js"></script>
+<script type="module">
+const $ = s => document.querySelector(s);
+let view, editing, busy = false;
+const stream = new EventSource('/events');
+stream.onmessage = e => {
+    view = JSON.parse(e.data);
+    $('#status').textContent = 'Local · 368 × 448';
+    render();
+};
+stream.onerror = () => {
+    $('#status').textContent = 'Reconnecting…';
+    if (view) render();
+};
+function render() {
+    const { item, path, remaining, total, title, canUndo } = view;
+    const q = item?.quantity;
+    if (item) $('h1').style.fontSize = item.name.length > 30 ? '21px' : item.name.length > 18 ? '26px' : '32px';
+    const disabled = busy || stream.readyState !== 1;
+    $('#title').textContent = title;
+    $('#path').textContent = item ? path.join(' / ') || 'Up next' : 'All done';
+    $('h1').textContent = item?.name || 'Enjoy the moment';
+    $('#controls').hidden = !q || q.unit === 'boolean';
+    if (q) $('#count').textContent = q.value + ' / ' + q.target_value + ' ' + q.unit;
+    $('#done').textContent = item ? '✓  Done' : '↶  Undo last';
+    $('progress').max = total;
+    $('progress').value = total - remaining;
+    $('#left').textContent = remaining ? remaining + ' left' : total + ' complete';
+    for (const b of document.querySelectorAll('[data-action]')) {
+        b.disabled = disabled || (b.dataset.action === 'undo' || !item) && !canUndo;
+    }
+    if (q?.value === 0) $('[data-action=minus]').disabled = true;
+    $('#edit').disabled = disabled;
+}
+async function send(action, revision, markdown) {
+    if (busy || !view) return;
+    busy = true;
+    render();
+    $('#notice').textContent = $('#error').textContent = '';
+    try {
+        const r = await fetch('/view', { method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({action,revision,markdown}) });
+        if (r.status === 409) throw Error('List changed. Reopen or try again.');
+        if (!r.ok) throw Error('Could not save. Check the list and include at least one item.');
+        if (action === 'load') $('dialog').close();
+        // Wait for the authoritative event before enabling another tap.
+        if (view.revision === revision) await new Promise(resolve => stream.addEventListener('message',resolve,{once:true}));
+    } catch (e) {
+        $(action === 'load' ? '#error' : '#notice').textContent = e.message;
+    } finally { busy = false; render(); }
+}
+for (const b of document.querySelectorAll('[data-action]')) {
+    let pressed;
+    b.onpointerdown = () => pressed = view.revision;
+    b.onclick = e => send(view.item ? b.dataset.action : 'undo', e.detail && pressed || view.revision);
+}
+$('#edit').disabled = true;
+$('#edit').onclick = () => {
+    editing = view.revision;
+    $('textarea').value = view.markdown;
+    $('#error').textContent = '';
+    $('dialog').showModal();
+};
+$('#cancel').onclick = () => $('dialog').close();
+$('#save').onclick = () => send('load',editing,$('textarea').value);
+$('#copy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('textarea').value); $('#error').textContent = 'Copied'; }
+    catch { $('textarea').select(); $('#error').textContent = 'Use your keyboard to copy.'; }
+};
+</script>

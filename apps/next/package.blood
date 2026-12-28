@@ -1,0 +1,5 @@
+Package {
+    name: "next"
+    version: "0.1.0"
+    entry: "next.main"
+}
