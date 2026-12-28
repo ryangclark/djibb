@@ -15,7 +15,10 @@
  * (404/403), never for a missing marker, and not even then while this
  * device still has unflushed work for it: a Wishlist created offline (or
  * just before a reload) 404s until its `initList` lands, and dropping it
- * would strand that queue and make a duplicate.
+ * would strand that queue and make a duplicate. That one comes back as
+ * `unsent`: "unflushed work" is staked before the `initList` is saved, so a
+ * reload in between leaves an id that exists nowhere (GH #203). The caller
+ * sends the `initList` again, for the same id, if its own copy is empty.
  *
  * Lists filed under a djibb.com Workspace (GH #204): their Workspace's
  * members hold roles Hush can't see, so claims on them can't be kept
@@ -71,7 +74,10 @@ export function rememberWishlist(storage, accountId, listId) {
  * can't leave a Workspace, so My List offers a new, unfiled Wishlist with
  * copies of its items (`copiedItems`).
  *
- * @typedef {{ id: string, adopt: boolean, filed?: true }} Found
+ * `unsent: true` (present only then): djibb hasn't confirmed it, and this
+ * device has unflushed work for it, perhaps its creation.
+ *
+ * @typedef {{ id: string, adopt: boolean, filed?: true, unsent?: true }} Found
  */
 
 /**
@@ -104,10 +110,12 @@ export async function findWishlist({
 		} catch {
 			// Offline: the remembered List is still the best answer, and its
 			// Replicache store already holds a local copy.
-			return { id: remembered, adopt: false };
+			return hasLocalWork(remembered)
+				? { id: remembered, adopt: false, unsent: true }
+				: { id: remembered, adopt: false };
 		}
 		if (read === null && hasLocalWork(remembered)) {
-			return { id: remembered, adopt: false };
+			return { id: remembered, adopt: false, unsent: true };
 		}
 		// Filed and unmarked (an earlier adoption of a djibb.com List): not
 		// one Hush can use; search again.
