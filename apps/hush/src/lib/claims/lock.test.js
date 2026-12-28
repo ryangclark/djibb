@@ -26,7 +26,7 @@ describe('the ✓ lock', () => {
 		expect(lockReducer(held, { type: 'release' }).mode).toBe('off');
 	});
 
-	it('hold and slide keeps it on, past letting go', () => {
+	it('sliding up keeps it on, past letting go', () => {
 		const kept = run([{ type: 'hold' }, { type: 'slide' }, { type: 'release' }], assigned);
 		expect(kept.mode).toBe('on');
 	});
@@ -42,6 +42,12 @@ describe('the ✓ lock', () => {
 		expect(tapped.mode).toBe('off');
 		expect(tapped.hint).toBe(true);
 		expect(lockReducer(tapped, { type: 'hold' }).hint).toBe(false);
+	});
+
+	it('a quick tap on the button is a flash, then the hint', () => {
+		const tapped = run([{ type: 'hold' }, { type: 'release' }, { type: 'tap' }], assigned);
+		expect(tapped.mode).toBe('off');
+		expect(tapped.hint).toBe(true);
 	});
 
 	it('the plain toggle (screen reader, Shift+M) turns it on and off', () => {

@@ -749,7 +749,7 @@
 		{/if}
 	{/if}
 	{#if visibleClaims}
-		<!-- The ✓ lock, in the list's header (ADR 0005 GH #115). -->
+		<!-- The ✓ lock: its Gifts button is beside the tabs (ADR 0005, GH #232). -->
 		<ClaimsLock />
 	{/if}
 	<SectionTitle title="Their list" count={rows.length} />

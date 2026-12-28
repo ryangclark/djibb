@@ -1,0 +1,91 @@
+<script>
+	/**
+	 * The ✓ lock's icon (Hush ADR 0005, GH #232): a padlock with an eye cut
+	 * out of it. The eye says whether gifts show, the padlock whether they
+	 * stay showing, so a peek is a locked padlock with an open eye.
+	 *
+	 * @type {{ mode: import('$lib/claims/lock.js').LockMode, size?: number }}
+	 */
+	let { mode, size = 29 } = $props();
+
+	/** The colour behind it, showing through the eye. */
+	const behind = $derived(
+		{
+			off: 'var(--color-card)',
+			peek: 'var(--color-sun)',
+			on: 'var(--color-ink)'
+		}[mode]
+	);
+</script>
+
+<svg
+	width={size}
+	height={size}
+	viewBox="0 0 28 28"
+	fill="none"
+	stroke="currentColor"
+	stroke-width="3"
+	stroke-linecap="round"
+	stroke-linejoin="round"
+	aria-hidden="true"
+	data-look={mode}
+>
+	<path
+		class="shackle"
+		class:up={mode === 'on'}
+		d="M7.5 13 V7.9 a6.5 6.5 0 0 1 13 0 V13"
+	/>
+	<rect
+		x="3"
+		y="11.5"
+		width="22"
+		height="16"
+		rx="3.6"
+		fill="currentColor"
+		stroke="none"
+	/>
+	<g class="open" class:shut={mode === 'off'} stroke="none">
+		<path d="M7 19.5 Q14 12.5 21 19.5 Q14 26.5 7 19.5 Z" fill={behind} />
+		<circle cx="14" cy="19.5" r="2.2" fill="currentColor" />
+	</g>
+	<g
+		class="lashes"
+		class:gone={mode !== 'off'}
+		stroke={behind}
+		stroke-width="2"
+	>
+		<path d="M8.8 18 Q14 22.6 19.2 18" />
+		<path d="M10.4 20.1 l-1 1.6 M14 20.6 v2 M17.6 20.1 l1 1.6" />
+	</g>
+</svg>
+
+<style>
+	svg {
+		overflow: visible;
+		flex: none;
+	}
+	.shackle {
+		transform-origin: 7.5px 13px;
+		transition: transform 0.22s cubic-bezier(0.2, 1.8, 0.4, 1);
+	}
+	.shackle.up {
+		transform: rotate(-26deg);
+	}
+	.open {
+		transform-origin: 14px 19.5px;
+		transition: transform 0.14s ease-out;
+	}
+	.open.shut {
+		transform: scaleY(0);
+		opacity: 0;
+	}
+	.lashes.gone {
+		opacity: 0;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.shackle,
+		.open {
+			transition: none;
+		}
+	}
+</style>

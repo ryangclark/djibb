@@ -4,6 +4,7 @@
 	import TabHeader from '$lib/components/TabHeader.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import ClaimsLock from '$lib/components/claims/ClaimsLock.svelte';
+	import LockedGift from './LockedGift.svelte';
 	import Avatar from '$lib/components/ui/Avatar.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import FoldButton from '$lib/components/ui/FoldButton.svelte';
@@ -194,6 +195,12 @@
 		tab.people.length === 0 && tab.maybes.length === 0 && tab.given.length === 0
 	);
 
+	/** Gifts have shown since the tab opened: the gift box has had its look. */
+	let looked = $state(false);
+	$effect(() => {
+		if (claimsLock.showing) looked = true;
+	});
+
 	let showGiven = $state(false);
 	/** The Maybe whose row is open (its Remove showing). */
 	let openMaybe = $state(/** @type {string | null} */ (null));
@@ -262,13 +269,10 @@
 
 <TabHeader title="Giving" colour="var(--color-mint)" />
 
-<ClaimsLock noun="your gifts" toggleLabel="Show your gifts" />
+<ClaimsLock toggleLabel="Show your gifts" />
 
 {#if !claimsLock.showing}
-	<EmptyState title="Only you can see this">
-		What you’re giving, for everyone in every exchange, and your Maybes. Hold
-		the lock to peek, or slide it to keep this open.
-	</EmptyState>
+	<LockedGift still={looked} />
 {:else if failed}
 	<EmptyState title="Can’t load what you’re giving">
 		Check your connection, then

@@ -9,7 +9,7 @@
 //   1. Ryan starts an *assigned* Exchange ("Draw names"), May joins, Ryan
 //      shares a scarf, a mug and a lamp.
 //   2. May claims the scarf: no ✓ and no "You're getting this" until she
-//      holds and slides the lock. Holding alone only peeks; M peeks while
+//      holds Gifts and slides it up. Holding alone only peeks; M peeks while
 //      held; Shift+M keeps it on. Leaving the Exchange locks it again.
 //   3. May saves the mug as a Maybe from the claim sheet: it goes to her
 //      own Giving List (marked `Hush: giving`, unfiled, only her), and never
@@ -84,19 +84,27 @@ async function openRyansList(page) {
     await expect(page.getByRole('heading', { name: 'Ryan' })).toBeVisible();
 }
 
-// "Show my claims" on a list, "Show your gifts" on Giving (matching its track).
+// "Show my claims" on a list, "Show your gifts" on Giving .
 const lockSwitch = page => page.getByRole('switch', { name: /^Show (my claims|your gifts)$/ });
 const itemRow = (page, name) => page.getByRole('listitem').filter({ hasText: name });
 
-/** Hold the lock's knob and slide it to the end of its track. */
-async function holdAndSlide(page) {
-    const track = page.locator('[data-claims-lock]');
-    await expect(track).toBeVisible();
-    const box = await track.boundingBox();
-    const y = box.y + box.height / 2;
-    await page.mouse.move(box.x + 25, y);
+const giftsButton = page => page.locator('[data-gifts-button]');
+
+/** Press the Gifts button and leave the mouse down; returns where. */
+async function pressGifts(page) {
+    await expect(giftsButton(page)).toBeVisible();
+    const box = await giftsButton(page).boundingBox();
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(at.x, at.y);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width - 5, y, { steps: 12 });
+    return at;
+}
+
+/** Hold Gifts and slide it up: kept on before the release, and after it. */
+async function holdAndSlide(page) {
+    const { x, y } = await pressGifts(page);
+    await page.mouse.move(x, y - 45, { steps: 6 });
+    await expect(giftsButton(page).locator('[data-look="on"]')).toBeVisible();
     await page.mouse.up();
     await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'true');
 }
@@ -192,18 +200,28 @@ test('assigned: no ✓ shows until hold-and-slide; a hold only peeks; M and Shif
     await expect(page.getByText('You’re getting this')).toHaveCount(0);
     await expect(page.locator('[data-my-check]')).toHaveCount(0);
 
-    // A tap only shows the hint.
-    await page.locator('[data-claims-lock]').click();
-    await expect(page.getByText('Hold to peek · slide to keep on')).toBeVisible();
+    // A quick tap is a flash, then the hint.
+    await giftsButton(page).click();
+    await expect(page.getByText('Hold to peek · slide up to keep on')).toBeVisible();
     await expect(page.locator('[data-my-check]')).toHaveCount(0);
 
-    // Hold: a peek, gone on letting go.
-    const box = await page.locator('[data-claims-lock]').boundingBox();
-    await page.mouse.move(box.x + 25, box.y + box.height / 2);
-    await page.mouse.down();
+    // Hold: a peek, gone on letting go. Sliding less than 40px is still a peek.
+    const { x, y } = await pressGifts(page);
     await expect(scarf.getByText('You’re getting this')).toBeVisible();
+    await page.mouse.move(x, y - 30, { steps: 4 });
+    await expect(giftsButton(page).locator('[data-look="peek"]')).toBeVisible();
     await page.mouse.up();
     await expect(page.getByText('You’re getting this')).toHaveCount(0);
+
+    // Leaving the window mid-press hides them, and the rest of that press
+    // can't bring them back.
+    await pressGifts(page);
+    await expect(page.locator('[data-my-check]')).toHaveCount(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
+    await page.mouse.move(x, y - 45, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.locator('[data-my-check]')).toHaveCount(0);
 
     // M held peeks; letting go hides.
     await page.keyboard.down('m');
@@ -219,11 +237,11 @@ test('assigned: no ✓ shows until hold-and-slide; a hold only peeks; M and Shif
     await expect(page.locator('[data-my-check]')).toHaveCount(0);
     await page.keyboard.up('m');
 
-    // Hold and slide: kept on, with the ✓. One tap turns it off.
+    // Hold and slide up: kept on, with the ✓. One press hides them.
     await holdAndSlide(page);
     await expect(scarf.getByText('You’re getting this')).toBeVisible();
     await expect(page.locator('[data-my-check]')).toHaveCount(1);
-    await page.locator('[data-claims-lock]').click();
+    await giftsButton(page).click();
     await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(page.locator('[data-my-check]')).toHaveCount(0);
 
@@ -251,6 +269,8 @@ test('leaving the Exchange locks it again', async () => {
     // Out of it (another tab), and back: locked.
     await page.getByRole('link', { name: 'My List' }).click();
     await page.waitForURL(u => u.pathname === '/my-list');
+    // No lock on this screen, so no button beside the tabs.
+    await expect(giftsButton(page)).toHaveCount(0);
     await page.goBack();
     await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
     await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
@@ -320,7 +340,7 @@ test('Giving: hidden until hold-and-slide, grouped by person with a total, and l
     const page = b.page;
     await page.getByRole('link', { name: 'Giving' }).click();
     await page.waitForURL(u => u.pathname === '/giving');
-    await expect(page.getByText('Only you can see this')).toBeVisible();
+    await expect(page.getByText('Your gifts are hidden')).toBeVisible();
     await expect(page.getByText(SCARF)).toHaveCount(0);
     await expect(page.getByText(MUG)).toHaveCount(0);
 
@@ -336,7 +356,7 @@ test('Giving: hidden until hold-and-slide, grouped by person with a total, and l
     await page.waitForURL(u => u.pathname === '/my-list');
     await page.getByRole('link', { name: 'Giving' }).click();
     await page.waitForURL(u => u.pathname === '/giving');
-    await expect(page.getByText('Only you can see this')).toBeVisible();
+    await expect(page.getByText('Your gifts are hidden')).toBeVisible();
     await expect(page.getByText(SCARF)).toHaveCount(0);
 });
 

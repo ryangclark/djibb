@@ -4,8 +4,8 @@
  * claims show on screen. A ✓ says *you* claimed it, which gives an
  * assignment away when a list is pulled up in front of family, so:
  *
- * - **hold** to peek; **hold and slide** to keep them on; **one tap** on the
- *   lit control turns them off. A tap while off only shows the hint.
+ * - **hold** to peek; **slide up** to keep them on; **one press** while
+ *   they're on hides them. A quick tap is a flash, then the hint.
  * - On a keyboard: hold `M` to peek, `Shift+M` to keep on (or off again).
  * - With a screen reader, a plain toggle (`toggle`).
  * - They start **off** in assigned Exchanges and on the Giving tab, **on**
@@ -16,8 +16,9 @@
  *   everything: one scope per Exchange, its people's lists included, and
  *   one for the Giving tab (`scopeOf`).
  *
- * Pure: the store (`lock.svelte.js`) holds the state, and the control
- * (`ClaimsLock.svelte`) turns pointer, key, idle and visibility into events.
+ * Pure: the store (`lock.svelte.js`) holds the state. The Gifts
+ * button (`GiftsButton.svelte`) turns presses into events, and
+ * `ClaimsLock.svelte` keys, idle and visibility.
  */
 
 /** @typedef {'off' | 'peek' | 'on'} LockMode */
@@ -30,7 +31,7 @@
  *   turns them off only where this is `off`.
  * @property {boolean} touched The giver has used the control in this scope,
  *   so a late `default` doesn't override them.
- * @property {boolean} hint Show "Hold to peek · slide to keep on".
+ * @property {boolean} hint Show "Hold to peek · slide up to keep on".
  */
 
 /**
@@ -46,12 +47,16 @@
  *   | { type: 'leave' }} LockEvent
  */
 
-/** How long a press must last before it peeks: a tap never flashes the ✓s. */
-export const HOLD_MS = 200;
+/** How far up the Gifts button can ride, in px. */
+export const RAIL = 52;
+/** How far up counts as sliding it: they stay on from here. */
+export const PIN_AT = 40;
+/** A press shorter than this was a tap, not a look: it shows the hint. */
+export const TAP_MS = 300;
 /** "A few minutes idle" with them kept on (or a peek stuck on) turns them off. */
 export const IDLE_MS = 3 * 60_000;
-/** How long the "Hold to peek · slide to keep on" hint stays. */
-export const HINT_MS = 4_000;
+/** How long the "Hold to peek · slide up to keep on" hint stays. */
+export const HINT_MS = 3_000;
 
 /** @type {LockState} */
 export const initialLock = Object.freeze({
