@@ -50,8 +50,8 @@ async function expectWorkingList(a, listId) {
         .toEqual([listId]);
 }
 
-test('a first visit whose create was lost makes the list on the next one', async ({ browser }) => {
-    const a = await newPerson(browser, 'lost');
+/** What a first visit cut short leaves behind: an id and a claim, no List. */
+async function loseTheCreate(a) {
     const listId = newId('list');
     await a.page.evaluate(
         ([acct, id, ledgerKey]) => {
@@ -60,6 +60,12 @@ test('a first visit whose create was lost makes the list on the next one', async
         },
         [a.hush.accountId, listId, `djibb.unflushed.${listId}`],
     );
+    return listId;
+}
+
+test('a first visit whose create was lost makes the list on the next one', async ({ browser }) => {
+    const a = await newPerson(browser, 'lost');
+    const listId = await loseTheCreate(a);
     await a.page.goto(`${stack().urls.hush}/my-list`);
     await expectWorkingList(a, listId);
 });
@@ -71,4 +77,21 @@ test('reloading as soon as the id is remembered still ends with one working list
     const listId = await remembered(a);
     await a.page.goto(`${stack().urls.hush}/my-list`);
     await expectWorkingList(a, listId);
+});
+
+test('when djibb can’t be asked, it offers another try rather than an empty list', async ({ browser }) => {
+    const a = await newPerson(browser, 'down');
+    const { page } = a;
+    await loseTheCreate(a);
+    const djibb = `${stack().urls.worker}/**`;
+    await page.route(djibb, route => route.abort());
+    await page.goto(`${stack().urls.hush}/my-list`);
+    await expect(page.getByText('Can’t open your list')).toBeVisible();
+    await expect(page.getByText('Your list is empty')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add an item' })).toHaveCount(0);
+
+    await page.unroute(djibb);
+    await page.getByRole('button', { name: 'try again' }).click();
+    await expect(page.getByRole('button', { name: 'Add an item' })).toBeVisible();
+    await expectWorkingList(a, await remembered(a));
 });

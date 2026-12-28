@@ -121,17 +121,17 @@ describe('findWishlist', () => {
 		const w = world({});
 		rememberWishlist(w.storage, 'a/me', 'l/b');
 		w.readDescription.mockRejectedValue(new TypeError('Failed to fetch'));
-		expect(await findWishlist(w)).toEqual({ id: 'l/b', adopt: false });
+		expect(await findWishlist(w)).toEqual({ id: 'l/b', adopt: false, unchecked: true });
 	});
 
-	it('says so when it is offline with work still queued here (GH #203)', async () => {
+	it('never calls it unsent when djibb could not be asked, queued work or not (GH #203)', async () => {
 		const w = world({}, [], ['l/queued']);
 		rememberWishlist(w.storage, 'a/me', 'l/queued');
 		w.readDescription.mockRejectedValue(new TypeError('Failed to fetch'));
 		expect(await findWishlist(w)).toEqual({
 			id: 'l/queued',
 			adopt: false,
-			unsent: true
+			unchecked: true
 		});
 	});
 

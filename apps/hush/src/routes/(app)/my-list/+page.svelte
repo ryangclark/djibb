@@ -85,6 +85,11 @@
 				if (found.unsent && (await opened.isEmpty()) && !destroyed) {
 					await create(opened);
 				}
+				// Nothing here, and djibb couldn't be asked: offer another try.
+				// If the List arrives by itself meanwhile, it shows instead.
+				if (found.unchecked && (await opened.isEmpty()) && !destroyed) {
+					failed = true;
+				}
 				return;
 			}
 			const listId = newId('list');
@@ -287,7 +292,7 @@
 	/>
 {/snippet}
 
-{#if failed}
+{#if failed && !loaded}
 	<EmptyState title="Can’t open your list">
 		Check your connection, then
 		<button type="button" class="font-bold text-ink underline" onclick={load}
