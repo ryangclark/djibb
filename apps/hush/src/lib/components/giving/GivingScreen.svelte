@@ -269,7 +269,7 @@
 
 <TabHeader title="Giving" colour="var(--color-mint)" />
 
-<ClaimsLock toggleLabel="Show your gifts" />
+<ClaimsLock />
 
 {#if !claimsLock.showing}
 	<LockedGift still={looked} />

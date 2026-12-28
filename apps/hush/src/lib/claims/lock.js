@@ -18,7 +18,8 @@
  *
  * Pure: the store (`lock.svelte.js`) holds the state. The Gifts
  * button (`GiftsButton.svelte`) turns presses into events, and
- * `ClaimsLock.svelte` keys, idle and visibility.
+ * `ClaimsLock.svelte` keys. `LockAutoOff.svelte`, in the app shell so it
+ * covers a scope's every screen, does idle and visibility.
  */
 
 /** @typedef {'off' | 'peek' | 'on'} LockMode */

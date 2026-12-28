@@ -117,7 +117,7 @@ The djibb client keeps a local copy of every List it has opened (claims, Maybes,
 
 ## Amendment: the ✓ lock as a Gifts button (GH #232)
 
-Decided in the gift tracker prototype (`prototype/hush-gift-tracker`) and tried on an iPhone. It replaces the slide track and its hint everywhere this ADR mentions a hold-and-slide; the lock's scope, auto-off, defaults, keyboard shortcuts and screen-reader switch don't change. The switch stays at the top of the screen it's for, not beside the button.
+Decided in the gift tracker prototype (`prototype/hush-gift-tracker`) and tried on an iPhone. It replaces the slide track and its hint everywhere this ADR mentions a hold-and-slide; the lock's scope, auto-off, defaults, keyboard shortcuts and screen-reader switch don't change. The switch stays at the top of the screen it's for, not beside the button; it reads "Show your gifts" on both screens, and the sentences below name it to a screen reader. Auto-off runs on every screen, not only those with the button: "kept on" covers a whole Exchange, whose own page has none.
 
 - **Beside the tabs.** A round "Gifts" button in the tab bar's own row, only on screens that have the lock (Giving, a person's list). It stays in thumb reach, since hiding has to be quick, and takes no extra height.
 - **Hold to peek, slide up to keep on, press to hide.** A press shows at once and raises a short "Keep on" rail; 40px up pins it. This drops the 200 ms delay, so a tap now flashes the ✓s and shows the hint. Still harder to turn on than off.

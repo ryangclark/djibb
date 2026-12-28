@@ -84,8 +84,7 @@ async function openRyansList(page) {
     await expect(page.getByRole('heading', { name: 'Ryan' })).toBeVisible();
 }
 
-// "Show my claims" on a list, "Show your gifts" on Giving .
-const lockSwitch = page => page.getByRole('switch', { name: /^Show (my claims|your gifts)$/ });
+const lockSwitch = page => page.getByRole('switch', { name: 'Show your gifts' });
 const itemRow = (page, name) => page.getByRole('listitem').filter({ hasText: name });
 
 const giftsButton = page => page.locator('[data-gifts-button]');
@@ -280,6 +279,101 @@ test('leaving the Exchange locks it again', async () => {
     await expect(page.locator('[data-my-check]')).toHaveCount(0);
 });
 
+/** Hush goes to the background (another app, the phone locked) and back. */
+async function switchAppsAndBack(page) {
+    await page.evaluate(() => {
+        for (const state of ['hidden', 'visible']) {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: state === 'hidden' });
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }
+        delete document.hidden;
+        delete document.visibilityState;
+    });
+}
+
+test('kept on, then the phone put down on the Exchange’s own page: the next list opens locked', async () => {
+    const page = b.page;
+    const back = async () => {
+        await page.getByRole('link', { name: 'Back to the exchange' }).click();
+        await page.waitForURL(u => u.pathname === exchangePath());
+        // Still in the Exchange, but with no lock on this screen.
+        await expect(page.getByRole('link', { name: 'See Ryan’s list' })).toBeVisible();
+        await expect(giftsButton(page)).toHaveCount(0);
+    };
+    const reopenLocked = async () => {
+        await page.getByRole('link', { name: 'See Ryan’s list' }).click();
+        await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
+        await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+        await openTaken(page);
+        await expect(itemRow(page, SCARF).getByText('Taken')).toBeVisible({ timeout: 30_000 });
+        await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
+        await expect(page.locator('[data-my-check]')).toHaveCount(0);
+    };
+
+    await holdAndSlide(page);
+    await back();
+    await switchAppsAndBack(page);
+    await reopenLocked();
+
+    // The same for a few minutes idle there.
+    await page.clock.install();
+    await holdAndSlide(page);
+    await back();
+    await page.clock.fastForward('03:01');
+    await page.clock.resume();
+    await reopenLocked();
+});
+
+test('by touch: tap, hold, slide, a cancelled press, a second finger, switching apps', async () => {
+    const page = b.page;
+    const checks = page.locator('[data-my-check]');
+    const box = await giftsButton(page).boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, ...points) =>
+        cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([px, py], id) => ({ x: px, y: py, id })) });
+
+    await touch('touchStart', [x, y]);
+    await touch('touchEnd');
+    await expect(page.getByText('Hold to peek · slide up to keep on')).toBeVisible();
+    await expect(checks).toHaveCount(0);
+
+    // The system takes the touch over (a notification, a gesture).
+    await touch('touchStart', [x, y]);
+    await expect(checks).toHaveCount(1);
+    await touch('touchCancel');
+    await expect(checks).toHaveCount(0);
+
+    // A second finger sliding up doesn't keep them on, or outlast the first.
+    await touch('touchStart', [x, y]);
+    await touch('touchStart', [x, y], [x + 8, y]);
+    await touch('touchMove', [x, y], [x + 8, y - 45]);
+    await expect(giftsButton(page).locator('[data-look="peek"]')).toBeVisible();
+    await touch('touchEnd');
+    await expect(checks).toHaveCount(0);
+
+    // Switching apps mid-press ends it, and the rest of the press is dead.
+    await touch('touchStart', [x, y]);
+    await expect(checks).toHaveCount(1);
+    await switchAppsAndBack(page);
+    await expect(checks).toHaveCount(0);
+    await touch('touchMove', [x, y - 45]);
+    await touch('touchEnd');
+    await expect(checks).toHaveCount(0);
+
+    // Kept on by a slide, then hidden by switching apps.
+    await touch('touchStart', [x, y]);
+    await touch('touchMove', [x, y - 45]);
+    await touch('touchEnd');
+    await expect(checks).toHaveCount(1);
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await switchAppsAndBack(page);
+    await expect(checks).toHaveCount(0);
+    await expect(lockSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    await cdp.detach();
+});
+
 test('a Maybe goes to May’s own Giving List and never into Claims(W)', async () => {
     const page = b.page;
     const before = (await hushClaims(wishlistId)).items.map(i => i.id).sort();
@@ -314,7 +408,7 @@ test('a Maybe goes to May’s own Giving List and never into Claims(W)', async (
 
     // Locked, the claim sheet doesn't say so: it reads the same for any item.
     await page.getByRole('button', { name: `Claim ${MUG}` }).click();
-    await expect(sheet.getByText(/Your claims are hidden right now.*hold Gifts to check/s)).toBeVisible();
+    await expect(sheet.getByText(/Your claims are hidden right now.*hold Gifts.*to check/s)).toBeVisible();
     await expect(sheet.getByText('It’s one of your Maybes.')).toHaveCount(0);
     await expect(sheet.getByRole('button', { name: 'Not sure yet? Save as a Maybe' })).toBeVisible();
     await sheet.getByRole('button', { name: 'Close' }).click();

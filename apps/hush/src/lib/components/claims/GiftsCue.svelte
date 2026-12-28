@@ -2,7 +2,8 @@
 	/**
 	 * The Gifts button, named in a sentence: "hold [padlock] Gifts to peek".
 	 * The padlock is `LockEye`'s outline without the eye, which is too fine to
-	 * read at text size.
+	 * read at text size. The button is for pointers only, so a screen reader
+	 * also hears the name of the switch it can use (`ClaimsLock`).
 	 */
 </script>
 
@@ -26,4 +27,4 @@
 			stroke="none"
 		/></svg
 	>Gifts</b
->
+><span class="sr-only">{' (or use the “Show your gifts” switch)'}</span>

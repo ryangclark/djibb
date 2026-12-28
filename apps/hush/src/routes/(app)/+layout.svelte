@@ -12,6 +12,7 @@
 		createEntitySubscriptions,
 		setEntitySubscriptions
 	} from '$lib/entities/EntitySubscriptions.svelte.js';
+	import LockAutoOff from '$lib/components/claims/LockAutoOff.svelte';
 	import TabBar from '$lib/components/TabBar.svelte';
 	import RenewBanner from '$lib/components/RenewBanner.svelte';
 
@@ -66,4 +67,5 @@
 		{@render children()}
 	</div>
 	<TabBar />
+	<LockAutoOff />
 {/if}
