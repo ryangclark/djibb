@@ -1,4 +1,6 @@
 <script>
+	import GiftsCue from '$lib/components/claims/GiftsCue.svelte';
+
 	/**
 	 * The Giving tab while gifts are hidden (Hush ADR 0005, GH #232). It
 	 * replaces the list rather than masking it: even masked, a list shows who
@@ -55,7 +57,7 @@
 		Your gifts are hidden
 	</h2>
 	<p class="mt-1.5 max-w-64 text-[15px] font-medium text-soft">
-		Hold <b class="text-ink">Gifts</b> to peek. Slide it up to keep them showing.
+		Hold <GiftsCue /> to peek. Slide it up to keep them showing.
 	</p>
 </div>
 

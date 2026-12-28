@@ -314,7 +314,7 @@ test('a Maybe goes to May’s own Giving List and never into Claims(W)', async (
 
     // Locked, the claim sheet doesn't say so: it reads the same for any item.
     await page.getByRole('button', { name: `Claim ${MUG}` }).click();
-    await expect(sheet.getByText(/Your claims are hidden right now/)).toBeVisible();
+    await expect(sheet.getByText(/Your claims are hidden right now.*hold Gifts to check/s)).toBeVisible();
     await expect(sheet.getByText('It’s one of your Maybes.')).toHaveCount(0);
     await expect(sheet.getByRole('button', { name: 'Not sure yet? Save as a Maybe' })).toBeVisible();
     await sheet.getByRole('button', { name: 'Close' }).click();

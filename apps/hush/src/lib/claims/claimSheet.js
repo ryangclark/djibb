@@ -52,7 +52,3 @@ export function claimSheetCopy({ locked, yours, addsToYours, taken, maybe }) {
 		offerMaybe: !maybe
 	};
 }
-
-/** The lock reminder the sheet shows while your claims are hidden. */
-export const LOCKED_SHEET_NOTE =
-	'Your claims are hidden right now. If you might have claimed this already, close this and hold the lock to check.';

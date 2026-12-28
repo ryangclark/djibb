@@ -1,10 +1,11 @@
 <script>
 	import IconMinus from '@tabler/icons-svelte/icons/minus';
 	import IconPlus from '@tabler/icons-svelte/icons/plus';
+	import GiftsCue from '$lib/components/claims/GiftsCue.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
-	import { claimSheetCopy, LOCKED_SHEET_NOTE } from '$lib/claims/claimSheet.js';
+	import { claimSheetCopy } from '$lib/claims/claimSheet.js';
 
 	/**
 	 * The claim bottom sheet (Hush ADR 0003, GH #90): the item, how many
@@ -135,7 +136,10 @@
 		<Note role="status">It’s one of your Maybes.</Note>
 	{/if}
 	{#if copy.lockNote}
-		<Note role="status">{LOCKED_SHEET_NOTE}</Note>
+		<Note role="status">
+			Your claims are hidden right now. If you might have claimed this already,
+			close this and hold <GiftsCue /> to check.
+		</Note>
 	{/if}
 
 	{#if want !== null && want > 1}

@@ -123,6 +123,7 @@ Decided in the gift tracker prototype (`prototype/hush-gift-tracker`) and tried 
 - **Hold to peek, slide up to keep on, press to hide.** A press shows at once and raises a short "Keep on" rail; 40px up pins it. This drops the 200 ms delay, so a tap now flashes the ✓s and shows the hint. Still harder to turn on than off.
 - **The icon** is a padlock with an eye in it. The eye says whether gifts show, the padlock whether they stay showing, so a peek is a locked padlock with an open eye.
 - **The locked Giving tab** says "Your gifts are hidden" and how to show them, rather than masking each row: a masked list still shows who you're giving to and how far along you are.
+- **Pointing at it.** Where a sentence sends someone to the button (the locked Giving tab, the locked claim sheet), it shows a small plain padlock before the word "Gifts". The eye is left out: it's too fine at text size.
 
 Rejected:
 
