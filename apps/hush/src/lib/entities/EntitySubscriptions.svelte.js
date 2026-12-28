@@ -30,6 +30,8 @@ import { keepSocketFresh } from '$lib/reconnect.js';
  * @property {ReturnType<typeof initList>['syncStatus']} syncStatus
  * @property {() => Promise<boolean>} isEmpty Whether this device's copy has
  *   nothing in it, queued work included. Resolves once the copy has opened.
+ * @property {() => void} sendNow Send queued work at once, without waiting out
+ *   the growing pause that follows failed sends.
  * @property {() => void} release Drop this holder's reference; the entity
  *   closes when the last holder releases it.
  */
@@ -93,6 +95,10 @@ export function createEntitySubscriptions({ accountId }) {
 			mutate: held.list.mutate,
 			syncStatus: held.list.syncStatus,
 			isEmpty: () => held.list.client.query((tx) => tx.isEmpty()),
+			sendNow() {
+				// A failure is Replicache's to retry, as for any other push.
+				held.list.client.push({ now: true }).catch(() => {});
+			},
 			release() {
 				if (released) return;
 				released = true;

@@ -20,7 +20,8 @@
 	import { hushService } from '$lib/service/browser.js';
 	import { HushServiceError } from '$lib/service/HushServiceClient.js';
 	import { shareMyWishlist } from '$lib/exchange/browser.js';
-	import { findMyWishlist } from '$lib/wishlist/browser.js';
+	import { findMyWishlist, saveMyWishlist } from '$lib/wishlist/browser.js';
+	import { WishlistNotSavedError } from '$lib/wishlist/saveWishlist.js';
 	import {
 		joinUrl,
 		newSlotItem,
@@ -69,6 +70,9 @@
 	function explain(err) {
 		if (err instanceof HushServiceError) {
 			return refusalMessage(err.reason, err.detail, {});
+		}
+		if (err instanceof WishlistNotSavedError) {
+			return 'Your list hasn’t been saved yet. Check your connection and try again.';
 		}
 		return refusalMessage(null, {}, {});
 	}
@@ -204,6 +208,18 @@
 	let shareError = $state(null);
 	/** Set when there's no Wishlist to share yet. */
 	let needsList = $state(false);
+	/**
+	 * Your Wishlist, open from the first share until you leave: anything this
+	 * device still has queued for it is only sent while it's open (GH #197).
+	 *
+	 * @type {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle | null}
+	 */
+	let wishlist = null;
+	let gone = false;
+	onDestroy(() => {
+		gone = true;
+		wishlist?.release();
+	});
 	const canShareMine = $derived(Boolean(view?.mySlotId) && !view?.myList);
 
 	async function shareMine() {
@@ -220,6 +236,12 @@
 				mineOpen = true;
 				return;
 			}
+			if (gone) return;
+			const opened = subscriptions.open(found.id);
+			wishlist?.release();
+			wishlist = opened;
+			await saveMyWishlist(found, opened);
+			if (gone) return;
 			const result = await shareMyWishlist(listId, found.id);
 			notice = result.visible
 				? 'Your list is shared. Everyone here can see it.'

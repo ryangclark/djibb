@@ -16,11 +16,10 @@
 	import Sheet from '$lib/components/ui/Sheet.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { tokenStore, localStore } from '$lib/auth/browser.js';
-	import { findMyWishlist } from '$lib/wishlist/browser.js';
+	import { createWishlist, findMyWishlist } from '$lib/wishlist/browser.js';
 	import {
 		rememberWishlist,
-		WISHLIST_KIND,
-		WISHLIST_NAME
+		WISHLIST_KIND
 	} from '$lib/wishlist/findWishlist.js';
 	import {
 		wishlistRows,
@@ -42,8 +41,6 @@
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 */
 
-	const WISHLIST_NOTE = 'Kept by Hush (hush.gifts). Edit it there or here.';
-
 	const subscriptions = getEntitySubscriptions();
 	const accountId = tokenStore.read()?.accountId ?? null;
 
@@ -54,16 +51,6 @@
 	let adopting = false;
 	/** Filed in a djibb.com Workspace: it can't be shared to an Exchange (GH #204). */
 	let filed = $state(false);
-
-	/** Make `opened`'s List the Wishlist: unfiled and marked. @param {EntityHandle} opened */
-	function create(opened) {
-		return opened.mutate.initList({
-			listId: opened.entityId,
-			workspaceId: null,
-			name: WISHLIST_NAME,
-			description: withHushMarker(WISHLIST_NOTE, WISHLIST_KIND)
-		});
-	}
 
 	async function load() {
 		failed = false;
@@ -83,7 +70,7 @@
 				// ever arrive here (GH #203). Send it again for the same id:
 				// djibb ignores it if the first one landed after all.
 				if (found.unsent && (await opened.isEmpty()) && !destroyed) {
-					await create(opened);
+					await createWishlist(opened);
 				}
 				// Nothing here, and djibb couldn't be asked: offer another try.
 				// If the List arrives by itself meanwhile, it shows instead.
@@ -96,7 +83,7 @@
 			rememberWishlist(localStore, accountId, listId);
 			const opened = subscriptions.open(listId);
 			handle = opened;
-			await create(opened);
+			await createWishlist(opened);
 		} catch (err) {
 			if (destroyed) return;
 			console.error('Could not open My List', err);
@@ -124,7 +111,7 @@
 		try {
 			const listId = newId('list');
 			const opened = subscriptions.open(listId);
-			await create(opened);
+			await createWishlist(opened);
 			for (const item of copiedItems(copies, {
 				listId,
 				makeId: () => newId('item'),
