@@ -7,6 +7,11 @@ Living glossary of djibb's domain language. Terms here are the canonical names â
 ### djibb uses itself
 Wherever it's reasonable, internal mechanisms are built out of djibb's own primitives rather than parallel infrastructure. The Seed Pool is a real djibb List, not a SQL table. A Workspace is a DjibbList-shaped DO, not a foreign aggregate. Pending invitations live inside the resource's own DO (filtered out of non-owner pulls) rather than in a separate invitations table. This constraint occasionally bends the design â€” when it does, the resulting bend is usually generative (it forces unification of concepts that would otherwise sprawl), but it's not absolute. When self-hosting an internal mechanism would meaningfully degrade UX or correctness, fall back to a dedicated mechanism. Default to self-host; deviate consciously.
 
+### Lists should be cheap to create, compose, and leave alone
+Build clients people want to use first. When a smaller List makes a client simpler or more useful, we should be able to make one freely. As we touch the backend, look for work we can defer until something changes, especially work that repeats for every idle List. Preserve the guarantees that work provides.
+
+Today the Cloudflare backend gives each List its own Durable Object. Keep that choice open. A client should be able to rely on a List's identity, permissions, and sync behavior regardless of how the backend groups Lists for storage or execution.
+
 ## Core concepts
 
 ### List
