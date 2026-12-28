@@ -35,7 +35,7 @@
 	import {
 		givingListForWrite,
 		openGivingList,
-		setClaimStage
+		saveClaimStage
 	} from '$lib/giving/browser.js';
 	import { isStage, STAGE_LABEL } from '$lib/giving/stages.js';
 	import { emptyGivingRow } from '$lib/records/givingRow.js';
@@ -465,25 +465,11 @@
 			.catch(() => {});
 	}
 	const maybes = $derived(giving ? givingRows(giving.data, giving.entityId) : []);
-
-	/**
-	 * My Giving List to write to, checked private to me just now, every
-	 * time (a List someone handed me with themselves still on it is left
-	 * for a fresh one). `null` when this screen closed meanwhile.
-	 *
-	 * @param {string} account
-	 */
-	async function givingToWrite(account) {
-		const h = await givingListForWrite(subscriptions, account, giving);
-		if (h === giving) return h;
-		if (gone) {
-			h.release();
-			return null;
-		}
-		giving?.release();
-		giving = h;
-		return h;
-	}
+	const claimStage = $derived(
+		giving ? claimStages(giving.data, giving.entityId) : null
+	);
+	/** Past Planned in my tracker (GH #226). @param {string} claimId */
+	const underway = (claimId) => (claimStage?.get(claimId) ?? 'planned') !== 'planned';
 
 	/**
 	 * Save an item as a Maybe: one row on my own Giving List (made the first
@@ -500,8 +486,17 @@
 		const wishlistId = visibleClaims.wishlistId;
 		const message = `Saved “${item.name}” as a Maybe.`;
 		try {
-			const h = await givingToWrite(accountId);
-			if (!h) return null;
+			// Checked private to me just now, every time (a List someone
+			// handed me with themselves still on it is left for a fresh one).
+			const h = await givingListForWrite(subscriptions, accountId, giving);
+			if (h !== giving) {
+				if (gone) {
+					h.release();
+					return null;
+				}
+				giving?.release();
+				giving = h;
+			}
 			if (maybeFor(givingRows(h.data, h.entityId), wishlistId, item.id)) {
 				// Already saved: say so, the same words either way.
 				undo = null;
@@ -557,7 +552,7 @@
 	 * giver can't delete a row, only set its count. A Maybe's Undo archives
 	 * it (S9).
 	 *
-	 * @type {{ key: number, message: string, run: () => Promise<unknown> } | null}
+	 * @type {{ key: number, message: string, hidden?: string, run: () => Promise<unknown> } | null}
 	 */
 	let undo = $state.raw(null);
 
@@ -634,7 +629,7 @@
 			return 'This list isn’t ready for claims yet. Try again in a moment.';
 		}
 		const message = `Claimed “${item.name}”.`;
-		const target = raiseTarget(item, note, exchangeId);
+		const target = raiseTarget(item, note, exchangeId, underway);
 		if (target) {
 			try {
 				await setCounts([{ id: target.id, count: target.count + count }]);
@@ -644,7 +639,7 @@
 			}
 			toast = null;
 			undo = { key: ++toastKey, message, run: () => setCounts([target]) };
-			if (stage) await stageClaim(item, target.id, stage);
+			if (stage) stageClaim(item, target.id, stage);
 			return null;
 		}
 		const id = newId('item');
@@ -680,22 +675,24 @@
 		}
 		toast = null;
 		undo = { key: ++toastKey, message, run: () => setCounts([{ id, count: 0 }]) };
-		if (stage) await stageClaim(item, id, stage);
+		if (stage) stageClaim(item, id, stage);
 		return null;
 	}
 
 	/**
 	 * Give a claim just made the stage its Maybe was moved to (GH #226), on
-	 * my own Giving List; Undo takes back both. The claim stands either
-	 * way, so a failure here only says so.
+	 * my own Giving List. The claim stands either way and its Undo is up
+	 * already, so nothing waits on this: the toast says how it went, and
+	 * Undo takes back both.
 	 *
 	 * @param {ItemState} item
 	 * @param {string} claimId
 	 * @param {import('$lib/giving/stages.js').Stage} stage
 	 */
-	async function stageClaim(item, claimId, stage) {
-		if (!accountId || !visibleClaims || !item.row) return;
+	function stageClaim(item, claimId, stage) {
 		const claimed = undo;
+		if (!accountId || !visibleClaims || !item.row || !claimed) return;
+		const account = accountId;
 		const gift = {
 			claimId,
 			name: item.row.name,
@@ -705,29 +702,33 @@
 			exchangeId,
 			price: item.row.fields.price
 		};
-		try {
-			const h = await givingToWrite(accountId);
-			if (!h) return;
-			const before = claimStages(h.data, h.entityId).get(claimId) ?? null;
-			await setClaimStage(h, gift, stage);
-			if (!claimed || undo !== claimed) return;
-			undo = {
-				...claimed,
-				message: `Claimed “${item.name}”: ${STAGE_LABEL[stage]}.`,
-				run: async () => {
-					await claimed.run();
-					await setClaimStage(h, gift, before);
+		const saving = saveClaimStage(subscriptions, account, giving, gift, stage);
+		const run = async () => {
+			await claimed.run();
+			const saved = await saving.catch(() => null);
+			if (saved) await saveClaimStage(subscriptions, account, giving, gift, saved.before);
+		};
+		undo = { ...claimed, run };
+		/** Same key: the toast's ten seconds carry on. @param {string} message @param {string} [hidden] */
+		const say = (message, hidden) => {
+			if (undo?.key === claimed.key) undo = { ...undo, message, hidden };
+		};
+		saving.then(
+			({ listId }) => {
+				if (!gone && giving?.entityId !== listId) {
+					giving?.release();
+					giving = subscriptions.open(listId);
 				}
-			};
-		} catch (err) {
-			console.error('Could not save the stage', err);
-			undo = null;
-			toast = {
-				key: ++toastKey,
-				message: `Claimed “${item.name}”, but couldn’t mark it ${STAGE_LABEL[stage]}. You can do that in Giving.`,
-				hidden: LOCKED_TOAST
-			};
-		}
+				say(`Claimed “${item.name}”: ${STAGE_LABEL[stage]}.`);
+			},
+			(err) => {
+				console.error('Could not save the stage', err);
+				say(
+					`Claimed “${item.name}”, but couldn’t mark it ${STAGE_LABEL[stage]}.`,
+					'Claimed, but couldn’t save its stage.'
+				);
+			}
+		);
 	}
 </script>
 
@@ -747,7 +748,12 @@
 {#snippet itemRow(/** @type {ItemState & { row: import('$lib/wishlist/items.js').Row }} */ s)}
 	<TheirItemRow
 		item={s}
-		onclaim={canClaim ? () => (claimingId = s.id) : undefined}
+		onclaim={canClaim
+			? () => {
+					claimingStage = null;
+					claimingId = s.id;
+				}
+			: undefined}
 		onunclaim={canClaim ? (m) => unclaim([m], s.name) : undefined}
 	/>
 {/snippet}
@@ -883,7 +889,7 @@
 			<div class="max-w-full">
 				<!-- Every Undo names an item (claimed, unclaimed, a Maybe): neutral while locked. -->
 				<UndoToast
-					message={claimsLock.showing ? undo.message : LOCKED_TOAST}
+					message={claimsLock.showing ? undo.message : (undo.hidden ?? LOCKED_TOAST)}
 					onundo={undoLast}
 					ondismiss={() => (undo = null)}
 				/>
@@ -931,7 +937,7 @@
 			giftee={person?.name || 'them'}
 			stage={claimingStage}
 			onclaim={(input) => claim(item, input, claimingStage)}
-			raises={(note) => raiseTarget(item, note, exchangeId) !== null}
+			raises={(note) => raiseTarget(item, note, exchangeId, underway) !== null}
 			locked={!claimsLock.showing}
 			maybe={Boolean(
 				visibleClaims && maybeFor(maybes, visibleClaims.wishlistId, item.id)

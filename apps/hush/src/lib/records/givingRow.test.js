@@ -69,6 +69,12 @@ describe('GivingRow', () => {
 		expect(formatGivingRow(parseGivingRow(odd))).toBe(odd);
 	});
 
+	it('never drops a giver’s own words that look like a line it knows', () => {
+		const row = parseGivingRow('Person: ask Joe at the shop\nClaim: i/c1\nStage: bought');
+		expect(row).toMatchObject({ personId: null, claimId: 'i/c1', stage: 'bought' });
+		expect(formatGivingRow({ ...row, stage: 'arrived' })).toContain('Person: ask Joe at the shop');
+	});
+
 	it('tells the kinds of row apart (GH #226)', () => {
 		/** @param {string} text */
 		const kind = (text) => givingRowKind(parseGivingRow(text));

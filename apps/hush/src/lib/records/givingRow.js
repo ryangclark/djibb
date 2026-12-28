@@ -58,7 +58,7 @@ import { readRecord, writeRecord } from './codec.js';
  * @property {boolean} person This row is a person, not a gift.
  * @property {Stage | null} stage `null`: never set.
  * @property {{ key: string, value: string }[]} extra Recognised lines this
- *   reader can't use (an unknown stage, a repeated key), written back
+ *   reader can't use (an unknown stage, `Person: ask Joe`, a repeated key), written back
  *   unchanged.
  */
 
@@ -82,6 +82,14 @@ const recognise = (key) => KEYS[key.toLowerCase().replace(/\s+/g, ' ')] ?? null;
 const LIST_RE = /^l\/[A-Za-z0-9_-]{1,64}$/;
 const ITEM_RE = /^i\/[A-Za-z0-9_-]{1,64}$/;
 const PERSON_RE = /^[li]\/[A-Za-z0-9_-]{1,64}$/;
+/** Lines that hold an id. One that doesn't is the giver's own words. @type {Record<string, RegExp>} */
+const IDS = {
+	Wishlist: LIST_RE,
+	'Item id': ITEM_RE,
+	Exchange: LIST_RE,
+	Claim: ITEM_RE,
+	Person: PERSON_RE
+};
 
 /** One line, trimmed. @param {string} v */
 const oneLine = (v) => v.replace(/\s*[\r\n]+\s*/g, ' ').trim();
@@ -117,22 +125,21 @@ export function parseGivingRow(description) {
 	for (const f of fields) {
 		const unusable =
 			(f.key === 'Stage' && !isStage(f.value.toLowerCase())) ||
-			(f.key === 'Kind' && f.value.toLowerCase() !== 'person');
+			(f.key === 'Kind' && f.value.toLowerCase() !== 'person') ||
+			(f.key in IDS && !IDS[f.key].test(f.value));
 		if (f.key in first || unusable) extra.push(f);
 		else first[f.key] = f.value;
 	}
-	/** @param {string | undefined} v @param {RegExp} re */
-	const id = (v, re) => (v && re.test(v) ? v : null);
 	return {
 		notes,
 		forName: first.For ?? '',
-		wishlistId: id(first.Wishlist, LIST_RE),
-		itemId: id(first['Item id'], ITEM_RE),
-		exchangeId: id(first.Exchange, LIST_RE),
+		wishlistId: first.Wishlist ?? null,
+		itemId: first['Item id'] ?? null,
+		exchangeId: first.Exchange ?? null,
 		link: first.Link ?? '',
 		price: first.Price ?? '',
-		claimId: id(first.Claim, ITEM_RE),
-		personId: id(first.Person, PERSON_RE),
+		claimId: first.Claim ?? null,
+		personId: first.Person ?? null,
 		person: 'Kind' in first,
 		stage: /** @type {Stage | null} */ (first.Stage?.toLowerCase() ?? null),
 		extra

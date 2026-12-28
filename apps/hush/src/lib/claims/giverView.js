@@ -384,19 +384,22 @@ export function giverView(
  * the item, else one they retracted, made in this Exchange with the same
  * note, whose snapshot still matches the item. A different note, another
  * Exchange's claim, or a changed item makes a new row (a row's text can't
- * be edited, so the new note or snapshot needs one). `null`: a new row.
+ * be edited, so the new note or snapshot needs one). So does a live claim
+ * already past Planned in the giver's tracker (`underway`, GH #226): one
+ * more isn't bought or given yet. `null`: a new row.
  *
  * @param {ItemState} s
  * @param {string} note The note the giver typed (trimmed).
  * @param {string} exchangeId The viewer's own Exchange.
+ * @param {(claimId: string) => boolean} [underway]
  * @returns {{ id: string, count: number } | null} The row and the count
  *   it reads now (0 for a retracted one).
  */
-export function raiseTarget(s, note, exchangeId) {
+export function raiseTarget(s, note, exchangeId, underway = () => false) {
 	if (!s.row) return null;
 	const fits = (/** @type {MyClaim} */ m) =>
 		m.exchangeId === exchangeId && m.note.trim() === note && !m.changed;
-	const live = s.mine.find((m) => m.status === 'claimed' && fits(m));
+	const live = s.mine.find((m) => m.status === 'claimed' && fits(m) && !underway(m.id));
 	if (live) return { id: live.id, count: live.count };
 	const back = s.myRetracted.find(fits);
 	return back ? { id: back.id, count: 0 } : null;

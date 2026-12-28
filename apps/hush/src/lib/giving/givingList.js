@@ -373,36 +373,34 @@ export function trackerPeople(data, listId) {
  *
  * Its row's id **is** the claim row's id. Ids are per List in djibb, and
  * creating one that exists is a quiet no-op, so two devices staging the
- * same claim can't make two rows. For the same reason a row archived on
- * djibb.com is brought back rather than made again.
+ * same claim can't make two rows. That also means a row this device can't
+ * see may exist: made on another device a moment ago, or archived on
+ * djibb.com. So the write is always create, bring back, then set.
  *
  * @param {Record<string, any>} data
  * @param {string} listId
  * @param {StagedClaim} claim
  * @param {Stage | null} stage
  * @param {Date} now
- * @returns {{ create?: ReturnType<typeof newGivingItem>, restore?: string, set?: { id: string, fields: { description: string } } }}
+ * @returns {{ create: ReturnType<typeof newGivingItem>, set: { id: string, fields: { description: string } } } | null}
+ *   `null`: nothing to clear.
  */
 export function stageWrites(data, listId, claim, stage, now) {
 	const id = claim.claimId;
 	const el = data[id];
-	if (!el) {
-		if (!stage) return {};
-		const { name, ...rest } = claim;
-		const record = { ...emptyGivingRow(), ...rest, stage };
-		return { create: newGivingItem({ id, listId, name, record, now }) };
-	}
-	const record = parseGivingRow(el.description);
-	const description = formatGivingRow({
+	if (!el && !stage) return null;
+	const { name, ...rest } = claim;
+	const record = el ? parseGivingRow(el.description) : { ...emptyGivingRow(), ...rest };
+	const next = {
 		...record,
 		claimId: id,
 		stage,
 		// A stage Hush can't read gives way to the one just set.
 		extra: record.extra.filter((f) => f.key !== 'Stage')
-	});
+	};
 	return {
-		...(el.time_deleted ? { restore: id } : {}),
-		set: { id, fields: { description } }
+		create: newGivingItem({ id, listId, name, record: next, now }),
+		set: { id, fields: { description: formatGivingRow(next) } }
 	};
 }
 

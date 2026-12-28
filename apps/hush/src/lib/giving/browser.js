@@ -19,9 +19,9 @@ import {
 	GIVING_NAME,
 	GIVING_NOTE,
 	rememberGivingList,
-	stageWrites,
 	verifyGivingList
 } from './givingList.js';
+import { stageSaver } from './stageSaver.js';
 
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntitySubscriptions} EntitySubscriptions */
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle */
@@ -110,16 +110,35 @@ export async function givingListForWrite(subscriptions, accountId, current) {
 	return subscriptions.open(id);
 }
 
+const saver = stageSaver({
+	hasUnsent: (id) => unflushedLedger.accountsFor(id).length > 0
+});
+
 /**
- * Set a claim's stage on a Giving List from `givingListForWrite`.
+ * Save a claim's stage on my Giving List, checked private to me just now
+ * (`givingListForWrite`). Safe to leave the screen meanwhile (`stageSaver`).
  *
- * @param {EntityHandle} giving
+ * @param {EntitySubscriptions} subscriptions
+ * @param {string} accountId
+ * @param {EntityHandle | null} current The caller's own handle; it keeps it.
  * @param {import('./givingList.js').StagedClaim} claim
  * @param {import('./stages.js').Stage | null} stage `null` clears it.
+ * @returns {Promise<{ listId: string, before: import('./stages.js').Stage | null }>}
  */
-export async function setClaimStage(giving, claim, stage) {
-	const w = stageWrites(giving.data, giving.entityId, claim, stage, new Date());
-	if (w.create) await giving.mutate.createListItem({ item: w.create });
-	if (w.restore) await giving.mutate.unarchiveListItem({ id: w.restore });
-	if (w.set) await giving.mutate.setItemFields(w.set);
+export function saveClaimStage(subscriptions, accountId, current, claim, stage) {
+	const hold = current ? subscriptions.open(current.entityId) : null;
+	return saver.save(
+		async () => {
+			try {
+				const list = await givingListForWrite(subscriptions, accountId, hold);
+				if (list !== hold) hold?.release();
+				return list;
+			} catch (err) {
+				hold?.release();
+				throw err;
+			}
+		},
+		claim,
+		stage
+	);
 }

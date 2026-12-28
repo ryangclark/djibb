@@ -596,6 +596,12 @@ describe('raiseTarget: claiming again raises your own row (GH #118)', () => {
 		expect(raiseTarget(s, note, EX)).toEqual({ id: 'c1', count: 1 });
 	});
 
+	it('leaves a live claim already past Planned alone: one more is its own (GH #226)', () => {
+		const s = view([claim('c1', 'i/a'), claim('c2', 'i/a')], new Map([['c1', 1], ['c2', 1]]));
+		expect(raiseTarget(s, '', EX, (id) => id === 'c1')).toEqual({ id: 'c2', count: 1 });
+		expect(raiseTarget(s, '', EX, () => true)).toBeNull();
+	});
+
 	it('brings back a claim the viewer retracted, from 0', () => {
 		const s = view([claim('c1', 'i/a', { count: 0 })], new Map([['c1', 0]]));
 		expect(raiseTarget(s, '', EX)).toEqual({ id: 'c1', count: 0 });

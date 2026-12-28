@@ -42,11 +42,9 @@ const row = (id, description, o) => ({
  */
 function apply(data, claim, stage) {
 	const w = stageWrites(data, L, claim, stage, NOW);
-	const next = { ...data };
-	if (w.create && !next[w.create.id]) next[w.create.id] = w.create;
-	if (w.restore) next[w.restore] = { ...next[w.restore], time_deleted: null };
-	if (w.set) next[w.set.id] = { ...next[w.set.id], ...w.set.fields };
-	return next;
+	if (!w) return data;
+	const row = data[w.set.id] ?? w.create;
+	return { ...data, [w.set.id]: { ...row, ...w.set.fields } };
 }
 
 describe('a claim’s stage (GH #226)', () => {
@@ -59,7 +57,7 @@ describe('a claim’s stage (GH #226)', () => {
 		expect(claimStages(data, L)).toEqual(new Map([['i/claim1', 'arrived']]));
 		data = apply(data, honey, null);
 		expect(claimStages(data, L)).toEqual(new Map());
-		expect(stageWrites(store(), L, honey, null, NOW)).toEqual({});
+		expect(stageWrites(store(), L, honey, null, NOW)).toBeNull();
 	});
 
 	it('is per claim: two on one item don’t share', () => {
@@ -80,15 +78,6 @@ describe('a claim’s stage (GH #226)', () => {
 			'given'
 		);
 		expect(data['i/claim1'].description).toBe('In the attic\n\nClaim: i/claim1\nStage: given');
-	});
-
-	it('brings back a row archived on djibb.com', () => {
-		const data = apply(
-			store(row('i/claim1', 'Claim: i/claim1\nStage: bought', { time_deleted: NOW.toISOString() })),
-			honey,
-			'arrived'
-		);
-		expect(claimStages(data, L)).toEqual(new Map([['i/claim1', 'arrived']]));
 	});
 
 	it('never reads as a Maybe, nor hides one', () => {

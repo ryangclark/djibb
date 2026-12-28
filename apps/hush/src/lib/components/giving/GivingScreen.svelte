@@ -26,9 +26,8 @@
 	import { givingSources } from '$lib/giving/givingSources.js';
 	import { claimStages, givingRows } from '$lib/giving/givingList.js';
 	import {
-		givingListForWrite,
 		openGivingList,
-		setClaimStage
+		saveClaimStage
 	} from '$lib/giving/browser.js';
 	import { nextStage, STAGE_LABEL } from '$lib/giving/stages.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
@@ -59,6 +58,8 @@
 
 	/** How long after every reconcile answers to wait on lists still loading. */
 	const SETTLE_MS = 5_000;
+	/** Between tries at finding the Giving List. */
+	const RETRY_MS = 5_000;
 
 	const subscriptions = getEntitySubscriptions();
 	const accountId = tokenStore.read()?.accountId ?? null;
@@ -97,15 +98,25 @@
 
 	let giving = $state.raw(/** @type {EntityHandle | null} */ (null));
 	let givingFound = $state(false);
-	if (accountId) {
-		openGivingList(subscriptions, accountId)
-			.then((h) => {
+	/** Until it's found (or known not to exist), no dial can be trusted. */
+	async function findGiving() {
+		if (!accountId) return;
+		while (!destroyed) {
+			try {
+				const h = await openGivingList(subscriptions, accountId);
 				if (destroyed) h?.release();
-				else giving = h;
-			})
-			.catch(() => {})
-			.finally(() => (givingFound = true));
+				else {
+					giving = h;
+					givingFound = true;
+				}
+				return;
+			} catch {
+				await new Promise((r) => setTimeout(r, RETRY_MS));
+			}
+		}
 	}
+	findGiving();
+
 
 	// Every entity the tab reads: each Exchange (for names), and each list
 	// and Claims(W) its answer hands over. Opened as they're needed and
@@ -280,71 +291,51 @@
 		};
 	}
 
-	/** Stage writes run one at a time, so quick taps land in order. */
-	let writing = Promise.resolve();
 	let taps = 0;
 	/** Each claim's latest tap. @type {Map<string, number>} */
 	const latest = new Map();
 
 	/**
-	 * Set a claim's stage: on screen at once, then on my own Giving List,
-	 * checked private to me just now (`givingListForWrite`).
+	 * Set a claim's stage: on screen at once, then on my own Giving List.
 	 *
 	 * @param {GivingClaim} c
 	 * @param {Stage | null} stage
 	 */
-	function setStage(c, stage) {
-		if (!accountId) return Promise.resolve();
+	async function setStage(c, stage) {
+		if (!accountId) return;
 		const tap = ++taps;
 		latest.set(c.id, tap);
 		moving = new Map(moving).set(c.id, stage);
-		// Its own hold on the List, so leaving the tab part-way still saves it.
-		const hold = giving ? subscriptions.open(giving.entityId) : null;
-		const write = writing.then(async () => {
-			try {
-				const h = await givingListForWrite(subscriptions, accountId, hold);
-				const fresh = h !== hold;
-				const kept = fresh && !destroyed;
-				if (kept) {
-					giving?.release();
-					giving = h;
-				}
-				try {
-					await setClaimStage(
-						h,
-						{
-							claimId: c.id,
-							name: c.name,
-							forName: c.person,
-							wishlistId: c.wishlistId,
-							itemId: c.itemId,
-							exchangeId: c.exchangeId,
-							price: c.price
-						},
-						stage
-					);
-				} finally {
-					if (fresh && !kept) h.release();
-				}
-			} finally {
-				hold?.release();
-				// Unless a later tap on it is still waiting its turn.
-				if (latest.get(c.id) === tap) {
-					const rest = new Map(moving);
-					rest.delete(c.id);
-					moving = rest;
-				}
+		const claim = {
+			claimId: c.id,
+			name: c.name,
+			forName: c.person,
+			wishlistId: c.wishlistId,
+			itemId: c.itemId,
+			exchangeId: c.exchangeId,
+			price: c.price
+		};
+		try {
+			const { listId } = await saveClaimStage(subscriptions, accountId, giving, claim, stage);
+			// Made just now, or the old one is no longer private to me.
+			if (!destroyed && giving?.entityId !== listId) {
+				giving?.release();
+				giving = subscriptions.open(listId);
 			}
-		});
-		writing = write.catch(() => {});
-		return write;
+		} finally {
+			// Unless a later tap on it is still waiting its turn.
+			if (latest.get(c.id) === tap) {
+				const rest = new Map(moving);
+				rest.delete(c.id);
+				moving = rest;
+			}
+		}
 	}
 
 	/** @param {GivingClaim} c */
 	async function moveOn(c) {
 		const before = stages.get(c.id) ?? null;
 		const stage = nextStage(c.stage);
-		toast = null;
 		const key = ++toastKey;
 		undo = {
 			key,
@@ -396,7 +387,9 @@
 		type="button"
 		class="grid size-11 flex-none place-items-center disabled:opacity-40"
 		disabled={!stagesKnown}
-		aria-label="{c.name}: {STAGE_LABEL[c.stage]}. Move to {STAGE_LABEL[nextStage(c.stage)]}"
+		aria-label={stagesKnown
+			? `${c.name}: ${STAGE_LABEL[c.stage]}. Move to ${STAGE_LABEL[nextStage(c.stage)]}`
+			: `${c.name}: finding its stage`}
 		onclick={() => moveOn(c)}><StageDial stage={c.stage} /></button
 	>
 {/snippet}
@@ -562,7 +555,8 @@
 				/>
 			</div>
 		{/key}
-	{:else if toast}
+	{/if}
+	{#if toast}
 		{#key toast.key}
 			<div class="max-w-full"><Toast message={toast.message} /></div>
 		{/key}

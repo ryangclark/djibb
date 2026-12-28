@@ -501,6 +501,44 @@ test('a stage dial moves a claim on, with Undo, on May’s own list only (#226)'
     expect(await stageRows()).toEqual([[SCARF, 'wrapped']]);
 });
 
+test('a stage survives leaving at once, and its row being archived on djibb.com (#226)', async () => {
+    const page = b.page;
+    const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
+    const dial = (now, next) => ryan.getByRole('button', { name: `${SCARF}: ${now}. Move to ${next}` });
+    const reopen = async () => {
+        await page.goto(`${stack().urls.hush}/giving`);
+        await holdAndSlide(page);
+    };
+
+    // Archived on djibb.com, the stage is forgotten; a tap brings the row back.
+    const row = (await djibbPull(b.hush.token, givingId)).items.find(i => /^Claim: /m.test(i.description ?? ''));
+    await djibbPush(b.hush, givingId, 'archiveListItem', { id: row.id });
+    await reopen();
+    await expect(dial('Planned', 'Bought')).toBeEnabled({ timeout: 30_000 });
+    await dial('Planned', 'Bought').click();
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'bought']]);
+
+    // The privacy check held up, and the tab left before it answers.
+    let letGo;
+    const held = new Promise(resolve => (letGo = resolve));
+    const url = u => u.href.includes(givingId.slice(2)) && u.pathname.endsWith('/pull');
+    await page.route(url, async route => {
+        await held;
+        await route.continue();
+    });
+    await dial('Bought', 'Arrived').click();
+    await page.getByRole('link', { name: 'My List' }).click();
+    await page.waitForURL(u => u.pathname === '/my-list');
+    expect(await stageRows()).toEqual([[SCARF, 'bought']]);
+    letGo();
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'arrived']]);
+    await page.unroute(url);
+
+    await reopen();
+    await dial('Arrived', 'Wrapped').click({ timeout: 30_000 });
+    await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'wrapped']]);
+});
+
 test('moving a Maybe to Bought asks to claim it first; Undo takes back both (#226)', async () => {
     const page = b.page;
     const askForMug = async () => {
@@ -522,6 +560,18 @@ test('moving a Maybe to Bought asks to claim it first; Undo takes back both (#22
     await expect(sheet).toBeHidden();
     expect(await rowsFor(MUG)).toEqual([]);
     expect(await stageRows()).toEqual([[SCARF, 'wrapped']]);
+
+    // The stage can't be saved: the claim stands, it says so, and Undo is still there.
+    await askForMug();
+    const giving = u => u.href.includes(givingId.slice(2));
+    await page.route(giving, route => route.abort());
+    await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByText('Claimed, but couldn’t save its stage.')).toBeVisible();
+    await expect.poll(async () => (await rowsFor(MUG)).map(r => r.value.value), { timeout: 30_000 }).toEqual([1]);
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(async () => (await rowsFor(MUG)).map(r => r.value.value), { timeout: 30_000 }).toEqual([0]);
+    await page.unroute(giving);
 
     await askForMug();
     await sheet.getByRole('button', { name: 'Claim', exact: true }).click();
