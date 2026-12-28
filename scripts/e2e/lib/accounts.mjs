@@ -41,11 +41,16 @@ export async function newAccount(browser, label) {
     // djibb caps magic-link requests at 20 per client IP per hour, and every
     // local request comes from ::1. `wrangler dev` takes CF-Connecting-IP
     // from the request, so each test account sends its own made-up IP on its
-    // magic-link requests: the per-IP cap never trips across reruns, the
-    // per-email caps still apply, and server-cf is unchanged. (In production
+    // magic-link requests, and on Hush's token exchange (20 per IP per
+    // minute): the per-IP caps never trip across reruns, the per-email caps
+    // still apply, and server-cf is unchanged. (In production
     // Cloudflare's edge sets this header; nothing here reaches production.)
     const clientIp = `10.${rand255()}.${rand255()}.${(seq % 254) + 1}`;
     const context = await browser.newContext();
+    // On the context, so a suite's own page.route on this URL goes first.
+    await context.route(`${urls.worker}/auth/connect/token`, route =>
+        route.continue({ headers: { ...route.request().headers(), 'cf-connecting-ip': clientIp } })
+    );
     // Hush's link sheet reads the clipboard only on "Copy"; grant it so a
     // suite can use either the shown URL or the copied text.
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: urls.hush });

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
 	beginConnect,
 	takePending,
+	keepPending,
+	dropPending,
 	googleConnectUrl,
 	magicLinkRequestBody,
 	safeReturnTo,
@@ -31,6 +33,26 @@ describe('the pending ceremony', () => {
 		await beginConnect({ storage, sharedDevice: false, now: NOW });
 		expect(takePending({ storage, now: NOW })).not.toBeNull();
 		expect(takePending({ storage, now: NOW })).toBeNull();
+	});
+
+	it('can be kept through a wait, then dropped', async () => {
+		await beginConnect({ storage, sharedDevice: true, returnTo: '/inbox', now: NOW });
+		const pending = /** @type {any} */ (takePending({ storage, now: NOW }));
+		keepPending({ storage, pending });
+		expect(takePending({ storage, now: NOW })).toEqual(pending);
+		keepPending({ storage, pending });
+		dropPending({ storage, pending });
+		expect(storage.getItem(PENDING_KEY)).toBeNull();
+	});
+
+	it('never overwrites or drops a newer ceremony', async () => {
+		await beginConnect({ storage, sharedDevice: false, now: NOW });
+		const older = /** @type {any} */ (takePending({ storage, now: NOW }));
+		await beginConnect({ storage, sharedDevice: false, now: NOW + 1 });
+		const newer = storage.getItem(PENDING_KEY);
+		keepPending({ storage, pending: older });
+		dropPending({ storage, pending: older });
+		expect(storage.getItem(PENDING_KEY)).toBe(newer);
 	});
 
 	it('is missing on another device (empty storage)', () => {

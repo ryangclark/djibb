@@ -25,6 +25,12 @@ export const PENDING_KEY = 'hush.connect.pending';
 export const PENDING_MAX_AGE_MS = 30 * 60 * 1000;
 
 /**
+ * How long djibb honors the code it sends back (server-cf
+ * `CODE_TTL_SECONDS`). Past this, retrying the exchange is pointless.
+ */
+export const CODE_MAX_AGE_MS = 5 * 60 * 1000;
+
+/**
  * @typedef {object} PendingConnect
  * @property {string} verifier
  * @property {boolean} sharedDevice The sign-in screen's checkbox, carried
@@ -79,6 +85,27 @@ export function takePending({ storage, now = Date.now() }) {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Puts a taken ceremony back while its exchange waits out a rate limit, so
+ * reloading the page can still finish it. A newer ceremony is left alone.
+ *
+ * @param {{ storage: Pick<Storage, 'getItem' | 'setItem'>, pending: PendingConnect }} input
+ */
+export function keepPending({ storage, pending }) {
+	if (storage.getItem(PENDING_KEY) === null) {
+		storage.setItem(PENDING_KEY, JSON.stringify(pending));
+	}
+}
+
+/**
+ * Removes a ceremony `keepPending` put back, and only that one.
+ *
+ * @param {{ storage: Pick<Storage, 'getItem' | 'removeItem'>, pending: PendingConnect }} input
+ */
+export function dropPending({ storage, pending }) {
+	if (storage.getItem(PENDING_KEY) === JSON.stringify(pending)) storage.removeItem(PENDING_KEY);
 }
 
 /**

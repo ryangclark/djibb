@@ -1,7 +1,7 @@
 // @ts-check
 
 /**
- * How long a 429 from `/auth/magic/request` says to wait. The JSON body's
+ * How long a 429 from a ceremony call says to wait. The JSON body's
  * `retry_after_seconds` wins; otherwise the `Retry-After` header, whether
  * or not the body parsed; otherwise a minute.
  *

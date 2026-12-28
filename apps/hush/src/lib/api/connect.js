@@ -14,7 +14,7 @@ const ceremonyApi = () =>
 		credential: anonymous({ origin: globalThis.location?.origin ?? '' })
 	});
 
-/** Thrown on a 429 from `/auth/magic/request`. */
+/** Thrown on a 429 from either ceremony call. */
 export class TooManyRequestsError extends Error {
 	/** @param {number} retryAfterSeconds */
 	constructor(retryAfterSeconds) {
@@ -23,6 +23,16 @@ export class TooManyRequestsError extends Error {
 		this.retryAfterSeconds = retryAfterSeconds;
 	}
 }
+
+/**
+ * A 429 as a `TooManyRequestsError`; anything else unchanged.
+ *
+ * @param {unknown} err
+ */
+const named = (err) =>
+	err instanceof DjibbHttpError && err.status === 429
+		? new TooManyRequestsError(retryAfterSeconds(err))
+		: err;
 
 /**
  * Ask djibb to email a connect-ceremony link. The server answers 200
@@ -38,10 +48,7 @@ export async function requestMagicLink({ email, challenge }) {
 			parse: 'none'
 		});
 	} catch (err) {
-		if (err instanceof DjibbHttpError && err.status === 429) {
-			throw new TooManyRequestsError(retryAfterSeconds(err));
-		}
-		throw err;
+		throw named(err);
 	}
 }
 
@@ -55,16 +62,23 @@ export async function requestMagicLink({ email, challenge }) {
 /**
  * Exchange the returned code and the stored verifier for a Bearer token.
  * The token is returned exactly once. A 400 `invalid_grant` means the code
- * was used, expired, or doesn't match the verifier.
+ * was used, expired, or doesn't match the verifier. A 429
+ * (`TooManyRequestsError`) comes before djibb looks at the code, so the same
+ * code still works once the wait is over.
  *
  * @param {{ code: string, verifier: string }} input
  * @returns {Promise<MintedCredential>}
  */
 export async function exchangeCode({ code, verifier }) {
 	/** @type {{ access_token: string, account_id: string, credential_id?: string }} */
-	const body = await ceremonyApi().post('/auth/connect/token', {
-		json: { code, code_verifier: verifier }
-	});
+	let body;
+	try {
+		body = await ceremonyApi().post('/auth/connect/token', {
+			json: { code, code_verifier: verifier }
+		});
+	} catch (err) {
+		throw named(err);
+	}
 	return {
 		token: body.access_token,
 		accountId: body.account_id,

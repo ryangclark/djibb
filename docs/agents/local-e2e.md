@@ -187,6 +187,10 @@ across reruns on one stack (32 sign-ins on one stack were checked).
 server-cf is unchanged, and in production Cloudflare's edge sets that
 header itself.
 
+Hush's token exchange (`POST /auth/connect/token`, 20 per IP per minute)
+goes out with the same made-up IP, so a full run can sign in as often as it
+needs to.
+
 The per-email limits still apply. Sign each account in at most once a
 minute, and make a new `newAccount` rather than signing one out and in
 again. If you call `/auth/magic/request` yourself, send a
