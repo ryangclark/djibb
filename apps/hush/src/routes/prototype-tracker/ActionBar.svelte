@@ -4,14 +4,17 @@
 	// peek and twice to keep them on; hold Prices or Help to preview. It stands in for
 	// ClaimsLock here, so it carries the same keys, auto-off and idle rules.
 	import { onDestroy } from 'svelte';
-	import IconLock from '@tabler/icons-svelte/icons/lock';
-	import IconLockOpen from '@tabler/icons-svelte/icons/lock-open';
 	import IconCurrencyDollar from '@tabler/icons-svelte/icons/currency-dollar';
 	import IconHelp from '@tabler/icons-svelte/icons/help-circle';
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { HINT_MS, IDLE_MS, isField, keyEvent } from '$lib/claims/lock.js';
 	import HoldButton from './HoldButton.svelte';
+	import LockEye from './LockEye.svelte';
+	import PinButton from './PinButton.svelte';
 	import { tracker } from './tracker.svelte.js';
+
+	/** Round 7: only Gifts, beside the tabs. @type {{ side?: boolean }} */
+	let { side = false } = $props();
 
 	const lock = $derived(claimsLock.state);
 	/** Prices was pressed with nothing showing to price. */
@@ -80,7 +83,7 @@
 <svelte:document onvisibilitychange={() => document.hidden && claimsLock.send({ type: 'auto-off' })} />
 
 <!-- Icons only; Help puts the words back. -->
-<div class="pointer-events-auto relative mb-2 flex justify-center gap-3">
+<div class={['pointer-events-auto relative flex', side ? 'flex-none' : 'mb-2 justify-center gap-3']}>
 	{#if hint}
 		<p
 			class="pointer-events-none absolute bottom-full left-0 z-30 mb-2 rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-bold text-sun"
@@ -95,27 +98,40 @@
 		type="button"
 		role="switch"
 		aria-checked={lock.mode !== 'off'}
-		class="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:bottom-full focus-visible:mb-2 focus-visible:rounded-full focus-visible:edge-bold focus-visible:bg-card focus-visible:px-4 focus-visible:py-2 focus-visible:text-sm focus-visible:font-bold"
+		class="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:right-0 focus-visible:whitespace-nowrap focus-visible:bottom-full focus-visible:mb-2 focus-visible:rounded-full focus-visible:edge-bold focus-visible:bg-card focus-visible:px-4 focus-visible:py-2 focus-visible:text-sm focus-visible:font-bold"
 		onclick={() => claimsLock.send({ type: 'toggle' })}>Show your gifts</button
 	>
-	<div class={['relative flex', tracker.showHelp && 'flex-1']}>
+	<div class={['relative flex', !side && tracker.showHelp && 'flex-1']}>
 		{#if tracker.coach === 'due'}
 			<!-- Round 6: the first-time teach, pointing at the button. -->
 			<span class="coach-ring pointer-events-none absolute inset-0 rounded-full" aria-hidden="true"></span>
 			<p
-				class="pointer-events-none absolute bottom-full -left-1 z-30 mb-3 rounded-2xl edge-bold bg-sun px-3.5 py-2 text-[14px] leading-tight font-extrabold whitespace-nowrap shadow-pop-sm"
+				class={[
+					'pointer-events-none absolute bottom-full z-30 mb-3 rounded-2xl edge-bold bg-sun px-3.5 py-2 text-[14px] leading-tight font-extrabold whitespace-nowrap shadow-pop-sm',
+					side ? 'right-0' : '-left-1'
+				]}
 				role="status"
 			>
-				Hold to peek · double-tap to keep on
-				<span class="absolute -bottom-[7px] left-7 size-3 rotate-45 border-r-2 border-b-2 border-ink bg-sun" aria-hidden="true"></span>
+				Hold to peek · {side && tracker.keep === 'swipe' ? 'slide up' : 'double-tap'} to keep on
+				<span class={['absolute -bottom-[7px]', side ? 'right-6' : 'left-7', 'size-3 rotate-45 border-r-2 border-b-2 border-ink bg-sun']} aria-hidden="true"></span>
 			</p>
 		{/if}
+		{#if side && tracker.keep === 'swipe'}
+			<PinButton
+				mode={lock.mode}
+				onhold={() => claimsLock.send({ type: 'hold' })}
+				onrelease={release}
+				ontap={() => claimsLock.send({ type: 'tap' })}
+				onpin={() => claimsLock.send({ type: 'slide' })}
+			/>
+		{:else}
 		<HoldButton
 			label="Gifts"
-			Icon={lock.mode === 'off' ? IconLock : IconLockOpen}
+			Icon={LockEye}
 			mode={lock.mode}
 			words={tracker.showHelp}
 			instant
+			tab={side}
 			aria-hidden="true"
 			tabindex={-1}
 			data-action="gifts"
@@ -124,7 +140,9 @@
 			ontap={() => claimsLock.send({ type: 'tap' })}
 			onkeep={() => claimsLock.send({ type: 'slide' })}
 		/>
+		{/if}
 	</div>
+	{#if !side}
 	<HoldButton
 		label="Prices"
 		Icon={IconCurrencyDollar}
@@ -149,6 +167,7 @@
 		onrelease={() => (tracker.helpPeek = false)}
 		ontap={() => (tracker.help = !tracker.help)}
 	/>
+	{/if}
 </div>
 
 <style>

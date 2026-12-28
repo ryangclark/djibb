@@ -2,6 +2,8 @@
 import { dev } from '$app/environment';
 import { error } from '@sveltejs/kit';
 
-export function load() {
+/** @param {{ data: { lan: string | null } }} event */
+export function load({ data }) {
 	if (!dev) error(404, 'Not found');
+	return data;
 }

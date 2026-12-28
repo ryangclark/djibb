@@ -25,6 +25,13 @@
   list, your gifts), Gifts shows on press, the bar is icons until Help, and
   the splash has a little gift checking over its shoulder.
 
+  Round 7 (GH #232), E only: does Gifts need a band of its own? ?bar=side
+  (the default) puts it beside the tabs, no extra height, with Prices and
+  Help in the views menu; ?bar=band is round 6. 
+  Round 8 (GH #232), E only: Gifts stays beside the tabs. Press to peek,
+  slide up a little to keep on (?keep=double, or the strip, for the double
+  tap); a padlock-and-eye icon; and a locked screen that says what's hidden.
+
   The black strip at the top is prototype chrome: the knobs for the open
   questions (Maybes as Planned? what shows under the ✓ lock?) and the live
   state. ?lock=on starts with the ✓ lock unlocked.
@@ -56,6 +63,10 @@
 	import HomeMock from './HomeMock.svelte';
 	import Splash from './Splash.svelte';
 	import { tracker } from './tracker.svelte.js';
+	import PhoneQr from './PhoneQr.svelte';
+
+	/** @type {{ data: { lan: string | null } }} */
+	let { data } = $props();
 
 	const variants = [
 		{ key: 'A', name: 'Stage chips' },
@@ -71,6 +82,7 @@
 	});
 
 	const isE = $derived(current === 'E');
+	const side = $derived(isE && tracker.bar === 'side');
 	/** E's two extra screens. */
 	let home = $state(page.url.searchParams.get('screen') === 'home');
 	let splash = $state(page.url.searchParams.get('splash') === 'on');
@@ -83,6 +95,8 @@
 
 	claimsLock.send({ type: 'enter', scope: 'giving' });
 	onMount(() => {
+		if (page.url.searchParams.get('keep') === 'double') tracker.keep = 'double';
+		if (page.url.searchParams.get('bar') === 'band') tracker.bar = 'band';
 		if (page.url.searchParams.get('help') === 'on') tracker.help = true;
 		if (page.url.searchParams.get('lock') === 'on' && !claimsLock.showing) {
 			claimsLock.send({ type: 'toggle' });
@@ -103,12 +117,14 @@
 
 <svelte:head><title>PROTOTYPE · Gift tracker ({current})</title></svelte:head>
 
+<PhoneQr lan={data.lan} />
+
 <!-- --proto-bottom: what the fixed bottom area (lock + tab bar) takes. -->
 <div
 	class="mx-auto min-h-svh max-w-md bg-paper"
 	style:padding-bottom="calc(var(--proto-bottom) + {isE && tracker.showHelp ? '7.5rem' : '1.5rem'})"
 	style:--proto-top="38px"
-	style:--proto-bottom="calc({isE ? 8.5 : 9}rem + env(safe-area-inset-bottom))"
+	style:--proto-bottom="calc({side ? 5.25 : isE ? 8.5 : 9}rem + env(safe-area-inset-bottom))"
 >
 	<Switcher {variants} {current} />
 	<StateStrip
@@ -162,11 +178,12 @@
 		'pointer-events-none fixed inset-x-0 bottom-0 z-10 mx-auto max-w-md px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]',
 		// E: a solid band, so a list's end scrolls clear of the buttons
 		// instead of sitting behind them.
-		isE ? 'border-t border-hair bg-paper pt-2.5' : 'bg-linear-to-t from-paper from-80% to-transparent pt-1'
+		// Round 7, beside the tabs: nothing behind it, like the real tab bar.
+		side ? 'flex gap-2' : isE ? 'border-t border-hair bg-paper pt-2.5' : 'bg-linear-to-t from-paper from-80% to-transparent pt-1'
 	]}
 >
 	{#if isE}
-		{#if !home}<ActionBar />{/if}
+		{#if !home && !side}<ActionBar />{/if}
 	{:else}
 	<div class="pointer-events-auto mb-2 flex items-end gap-2">
 		<!-- The shorter track needs the label's empty right side back. -->
@@ -186,7 +203,7 @@
 		>
 	</div>
 	{/if}
-	<nav aria-label="Main (mock)">
+	<nav aria-label="Main (mock)" class="min-w-0 flex-1">
 	<ul class="pointer-events-auto flex rounded-full bg-ink p-1.5">
 		{#each tabs as { label, Icon } (label)}
 			{@const look = [
@@ -209,4 +226,5 @@
 		{/each}
 	</ul>
 	</nav>
+	{#if side && !home}<ActionBar side />{/if}
 </div>

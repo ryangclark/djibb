@@ -7,7 +7,7 @@
 	import { tick } from 'svelte';
 	import IconChevronLeft from '@tabler/icons-svelte/icons/chevron-left';
 	import IconExternalLink from '@tabler/icons-svelte/icons/external-link';
-	import IconLock from '@tabler/icons-svelte/icons/lock';
+	import LockEye from './LockEye.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import StageMark from './StageMark.svelte';
 	import {
@@ -171,7 +171,7 @@
 	     whose list you're reading can be the secret. -->
 	{#if tracker.masked}
 		<p class="mx-1 mt-6 flex items-center gap-2 text-[15px] font-semibold text-soft">
-			<IconLock size={18} stroke={2.25} aria-hidden="true" /> Their list is hidden while gifts are.
+			<LockEye size={22} cut="var(--color-paper)" /> Their list is hidden while gifts are.
 		</p>
 	{:else}
 		<h3 class="mx-1 mt-6 mb-1.5 text-[15px] font-extrabold">

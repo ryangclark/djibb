@@ -29,6 +29,9 @@
 		{#if onsplash}
 			<button type="button" onclick={onsplash}>splash</button>
 			<button type="button" onclick={onhome}>exchanges</button>
+			<button type="button" onclick={() => (tracker.keep = tracker.keep === 'swipe' ? 'double' : 'swipe')}
+				>{tracker.keep} ⇄</button
+			>
 		{:else}
 			<b>PROTOTYPE #226</b>
 			<span>v={variant}</span>

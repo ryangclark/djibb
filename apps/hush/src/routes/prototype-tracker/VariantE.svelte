@@ -20,7 +20,6 @@
 	import IconAdjustments from '@tabler/icons-svelte/icons/adjustments-horizontal';
 	import IconCheck from '@tabler/icons-svelte/icons/check';
 	import IconChevronDown from '@tabler/icons-svelte/icons/chevron-down';
-	import IconLock from '@tabler/icons-svelte/icons/lock';
 	import IconArrowDown from '@tabler/icons-svelte/icons/arrow-down';
 	import IconArrowUp from '@tabler/icons-svelte/icons/arrow-up';
 	import IconExternalLink from '@tabler/icons-svelte/icons/external-link';
@@ -32,6 +31,7 @@
 	import UndoToast from '$lib/components/ui/UndoToast.svelte';
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import StageMark from './StageMark.svelte';
+	import LockedGift from './LockedGift.svelte';
 	import VariantB from './VariantB.svelte';
 	import {
 		tracker,
@@ -383,6 +383,12 @@
 				{/each}
 				<button type="button" role="menuitem" class="block w-full px-4 py-3 text-left font-semibold" onclick={() => choose(() => (ordering = true))}>Reorder</button>
 				<button type="button" role="menuitem" class="block w-full px-4 py-3 text-left font-semibold" onclick={() => choose(() => (adding = true))}>Add a person</button>
+				{#if tracker.bar === 'side'}
+					<!-- Round 7: off the bottom bar, so plain on/off here. -->
+					<div class="mx-4 border-t border-hair" role="separator"></div>
+					<button type="button" role="menuitemcheckbox" aria-checked={tracker.prices} disabled={tracker.masked} class="flex w-full items-center justify-between px-4 py-3 text-left font-semibold disabled:text-soft" onclick={() => choose(() => (tracker.prices = !tracker.prices))}>Prices{#if tracker.prices}<IconCheck size={18} stroke={3} aria-hidden="true" />{/if}</button>
+					<button type="button" role="menuitemcheckbox" aria-checked={tracker.help} class="flex w-full items-center justify-between px-4 py-3 text-left font-semibold" onclick={() => choose(() => (tracker.help = !tracker.help))}>Help{#if tracker.help}<IconCheck size={18} stroke={3} aria-hidden="true" />{/if}</button>
+				{/if}
 			</Menu>
 		{/if}
 	</div>
@@ -398,10 +404,7 @@
 		<PersonPage person={zoom.person} gift={zoom.gift} add={zoom.add} onback={() => history.back()} />
 	{/key}
 {:else if hidden}
-	<div class="flex flex-col items-center gap-2 pt-40 text-center">
-		<IconLock size={40} stroke={2} aria-hidden="true" />
-		<h2 class="text-lg font-extrabold">Only you can see this</h2>
-	</div>
+	<LockedGift />
 {:else if by === 'stage'}
 	<!-- B's own sticky strip stops under the row above. -->
 	<div class="relative" style:--proto-top="86px">
@@ -546,7 +549,7 @@
 			<p class="font-semibold">Swipe for each stage. → moves a gift on.</p>
 		{/if}
 		<p class="font-semibold">
-			{claimsLock.state.mode === 'on' ? 'Gifts: tap to hide.' : 'Gifts: press to peek, twice to keep on.'}
+			{claimsLock.state.mode === 'on' ? 'Gifts: tap to hide.' : tracker.bar === 'side' && tracker.keep === 'swipe' ? 'Gifts: hold to peek, slide up to keep on.' : 'Gifts: press to peek, twice to keep on.'}
 		</p>
 	</div>
 {/if}

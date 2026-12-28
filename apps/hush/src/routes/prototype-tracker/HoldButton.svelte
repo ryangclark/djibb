@@ -20,11 +20,12 @@
 	/**
 	 * @type {{
 	 *   label: string,
-	 *   Icon: typeof import('@tabler/icons-svelte/icons/lock').default,
+	 *   Icon: import('svelte').Component<any> | typeof import('@tabler/icons-svelte/icons/lock').default,
 	 *   mode: 'off' | 'peek' | 'on',
 	 *   words?: boolean,
 	 *   dim?: boolean,
 	 *   instant?: boolean,
+	 *   tab?: boolean,
 	 *   onhold: () => void,
 	 *   onrelease: () => void,
 	 *   ontap: () => void,
@@ -39,6 +40,7 @@
 		words = false,
 		dim = false,
 		instant = false,
+		tab = false,
 		onhold,
 		onrelease,
 		ontap,
@@ -130,8 +132,10 @@
 	type="button"
 	aria-label={label}
 	class={[
-		'flex h-12 items-center justify-center gap-1.5 rounded-full edge-bold text-[14px] font-extrabold select-none',
-		words ? 'flex-1 px-3' : 'w-16',
+		'flex items-center justify-center rounded-full edge-bold select-none',
+		tab
+			? 'w-16 flex-col gap-px text-[11px] font-bold'
+			: ['h-12 gap-1.5 text-[14px] font-extrabold', words ? 'flex-1 px-3' : 'w-16'],
 		mode === 'on' ? 'bg-ink text-sun' : mode === 'peek' ? 'bg-sun text-ink' : 'bg-card text-ink',
 		dim && mode === 'off' && 'text-soft'
 	]}
@@ -146,6 +150,6 @@
 	onclick={click}
 	{...rest}
 >
-	<Icon size={22} stroke={2.4} aria-hidden="true" />
-	{#if words}<span aria-hidden="true">{label}</span>{/if}
+	<Icon size={tab ? 29 : 22} stroke={2.4} aria-hidden="true" />
+	{#if words || tab}<span aria-hidden="true">{label}</span>{/if}
 </button>

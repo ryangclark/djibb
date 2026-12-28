@@ -310,6 +310,17 @@ class Tracker {
 	 * 'due' until they first peek or keep gifts on, then 'done' for good.
 	 */
 	coach = $state(/** @type {'none' | 'due' | 'done'} */ ('none'));
+	/**
+	 * Round 7 (GH #232), E only: where Gifts sits. `side`: a round button
+	 * beside the tabs, taking no height, with Prices and Help in the views
+	 * menu. `band`: round 6's row of three above the tabs.
+	 */
+	bar = $state(/** @type {'side' | 'band'} */ ('side'));
+	/**
+	 * Round 8 (GH #232): how Gifts is kept on, beside the tabs. `swipe`:
+	 * press, then slide up a little. `double`: round 5's second press.
+	 */
+	keep = $state(/** @type {'swipe' | 'double'} */ ('swipe'));
 	/** E's Help: the stage key and a few hints. */
 	help = $state(false);
 	helpPeek = $state(false);
