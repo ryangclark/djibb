@@ -129,8 +129,12 @@ export const client: ClientMutator<Args> = async (tx, { item }) => {
     await Promise.all([
         tx.set(parentElement.id, toStoredValue(parentElement)),
         tx.set(item.id, toStoredValue(item)),
-        incrementListVersion(tx),
     ]);
+    // Only after those land: the parent is usually the entity itself, and
+    // this reads it back. Run alongside them, it read the old copy and wrote
+    // that over the new child ref, so the item stayed hidden until the
+    // server's pull.
+    await incrementListVersion(tx);
 };
 
 async function incrementListVersion(tx: Parameters<ClientMutator<Args>>[0]) {

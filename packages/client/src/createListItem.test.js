@@ -6,6 +6,7 @@ import { client as createListItem } from '@djibb/protocol/list/mutators/createLi
 /**
  * A minimal in-memory stand-in for a Replicache `WriteTransaction`: just
  * the `get` / `has` / `set` / `scan` surface `createListItem.client` uses.
+ * As in Replicache, a write is only readable once its promise settles.
  *
  * @param {Record<string, any>} initial
  */
@@ -17,7 +18,11 @@ function fakeTx(initial) {
 		/** @param {string} key */
 		has: async (key) => store.has(key),
 		/** @param {string} key @param {any} value */
-		set: async (key, value) => void store.set(key, structuredClone(value)),
+		set: async (key, value) => {
+			const copy = structuredClone(value);
+			await new Promise((resolve) => setTimeout(resolve));
+			store.set(key, copy);
+		},
 		/** @param {{ prefix: string }} opts */
 		scan: ({ prefix }) => ({
 			async *[Symbol.asyncIterator]() {
@@ -107,6 +112,21 @@ describe('createListItem client mutator on an existing id (matches the server)',
 		);
 
 		expect(store.get(GROUP).child_element_refs).toEqual([NEW]);
+		expect(store.get(NEW)?.name).toBe('original');
+		expect(store.get(LIST).version).toBe(4);
+	});
+
+	it('keeps a new item on the list itself while bumping the same list’s version', async () => {
+		const NEW = `i/${'n'.repeat(21)}`;
+		const { tx, store } = fakeTx({ [LIST]: list });
+
+		await createListItem(
+			tx,
+			{ item: { ...item, id: NEW, parent_element_ref: LIST } },
+			{ accountId: null, timestamp_client: null }
+		);
+
+		expect(store.get(LIST)).toMatchObject({ child_element_refs: [ITEM, NEW], version: 4 });
 		expect(store.get(NEW)?.name).toBe('original');
 	});
 });

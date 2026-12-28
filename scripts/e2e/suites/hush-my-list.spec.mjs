@@ -95,3 +95,17 @@ test('when djibb can’t be asked, it offers another try rather than an empty li
     await expect(page.getByRole('button', { name: 'Add an item' })).toBeVisible();
     await expectWorkingList(a, await remembered(a));
 });
+
+test('an item added while nothing gets through shows straight away', async ({ browser }) => {
+    const a = await newPerson(browser, 'offline');
+    const { page } = a;
+    const pushes = /\/push(\?|$)/;
+    await page.route(pushes, route => route.abort());
+    await page.goto(`${stack().urls.hush}/my-list`);
+    await page.getByRole('button', { name: 'Add an item' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Add an item' });
+    await sheet.getByLabel('Name', { exact: true }).fill('A drum');
+    await sheet.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'My List' }).getByText('A drum')).toBeVisible();
+    await page.unroute(pushes);
+});
