@@ -1348,7 +1348,14 @@ export class DjibbList extends DurableObject {
                 // an email or arm a clock.
                 intent = foldCommittedMutation(intent, mutation, listId);
             }
-            if (ackedMutationId !== null) {
+            // Only ever forward. An id from the past is one the client sent
+            // again: going back to it would run what followed it a second
+            // time, and leave this client's next mutation reading as from
+            // the future, refused for good.
+            if (
+                ackedMutationId !== null &&
+                ackedMutationId > replicacheClient.lastMutationId
+            ) {
                 replicacheClient.lastMutationId = ackedMutationId;
                 replicacheClient.lastModifiedVersion = listVersion;
             }
