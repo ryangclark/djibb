@@ -21,6 +21,7 @@ import {
 	rememberGivingList,
 	verifyGivingList
 } from './givingList.js';
+import { stageSaver } from './stageSaver.js';
 
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntitySubscriptions} EntitySubscriptions */
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle */
@@ -107,4 +108,37 @@ export async function givingListForWrite(subscriptions, accountId, current) {
 		return fresh;
 	}
 	return subscriptions.open(id);
+}
+
+const saver = stageSaver({
+	hasUnsent: (id) => unflushedLedger.accountsFor(id).length > 0
+});
+
+/**
+ * Save a claim's stage on my Giving List, checked private to me just now
+ * (`givingListForWrite`). Safe to leave the screen meanwhile (`stageSaver`).
+ *
+ * @param {EntitySubscriptions} subscriptions
+ * @param {string} accountId
+ * @param {EntityHandle | null} current The caller's own handle; it keeps it.
+ * @param {import('./givingList.js').StagedClaim} claim
+ * @param {import('./stages.js').Stage | null} stage `null` clears it.
+ * @returns {Promise<{ listId: string, before: import('./stages.js').Stage | null }>}
+ */
+export function saveClaimStage(subscriptions, accountId, current, claim, stage) {
+	const hold = current ? subscriptions.open(current.entityId) : null;
+	return saver.save(
+		async () => {
+			try {
+				const list = await givingListForWrite(subscriptions, accountId, hold);
+				if (list !== hold) hold?.release();
+				return list;
+			} catch (err) {
+				hold?.release();
+				throw err;
+			}
+		},
+		claim,
+		stage
+	);
 }

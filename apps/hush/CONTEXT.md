@@ -109,6 +109,14 @@ _Avoid_: reservation, purchase, bought (fine in UI copy)
 The states of a claim, which follow from the Exchange, never set by the giver. A claim is claimed until the occasion date is over (in the Exchange's time zone), then given. One taken back is retracted, and hidden from everyone.
 _Avoid_: purchased, delivered, done
 
+**Stage**:
+Where a giver's own gift has got to: planned, bought, arrived, wrapped or given. Each claim has its own, private to its giver, and it changes nothing about the claim: other givers still see only claimed or given.
+_Avoid_: status, progress
+
+**Off-list gift**:
+A gift a giver tracks that comes from no Hush list. Private to them, and never a claim.
+_Avoid_: custom gift, manual item
+
 **Unclaim**:
 A giver taking back their own claim, which makes it retracted. Claiming the same item again brings that claim back rather than adding another.
 _Avoid_: cancel, delete (a claim is never deleted)

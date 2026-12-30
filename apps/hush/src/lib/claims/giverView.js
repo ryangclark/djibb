@@ -59,6 +59,8 @@
  *   ("Marked received").
  */
 
+import { stageOf } from '$lib/giving/stages.js';
+
 /** @typedef {import('$lib/wishlist/items.js').Row} Row */
 /** @typedef {import('$lib/records/claimRecord.js').ClaimRecord} ClaimRecord */
 /** @typedef {import('$lib/records/claimRecord.js').ClaimSnapshot} ClaimSnapshot */
@@ -382,19 +384,22 @@ export function giverView(
  * the item, else one they retracted, made in this Exchange with the same
  * note, whose snapshot still matches the item. A different note, another
  * Exchange's claim, or a changed item makes a new row (a row's text can't
- * be edited, so the new note or snapshot needs one). `null`: a new row.
+ * be edited, so the new note or snapshot needs one). So does a live claim
+ * already past Planned in the giver's tracker (`underway`, GH #226): one
+ * more isn't bought or given yet. `null`: a new row.
  *
  * @param {ItemState} s
  * @param {string} note The note the giver typed (trimmed).
  * @param {string} exchangeId The viewer's own Exchange.
+ * @param {(claimId: string) => boolean} [underway]
  * @returns {{ id: string, count: number } | null} The row and the count
  *   it reads now (0 for a retracted one).
  */
-export function raiseTarget(s, note, exchangeId) {
+export function raiseTarget(s, note, exchangeId, underway = () => false) {
 	if (!s.row) return null;
 	const fits = (/** @type {MyClaim} */ m) =>
 		m.exchangeId === exchangeId && m.note.trim() === note && !m.changed;
-	const live = s.mine.find((m) => m.status === 'claimed' && fits(m));
+	const live = s.mine.find((m) => m.status === 'claimed' && fits(m) && !underway(m.id));
 	if (live) return { id: live.id, count: live.count };
 	const back = s.myRetracted.find(fits);
 	return back ? { id: back.id, count: 0 } : null;
@@ -633,8 +638,10 @@ export function totalLine(t) {
  * @property {number} count
  * @property {string} note
  * @property {ClaimStatus} status `claimed` or `given`.
+ * @property {import('$lib/giving/stages.js').Stage} stage The giver's own.
  * @property {boolean} removed The item is gone from their list.
  * @property {string | null} exchangeId
+ * @property {string} wishlistId
  * @property {string} person
  * @property {string | null} href
  */
@@ -644,7 +651,7 @@ export function totalLine(t) {
  * @property {string} wishlistId
  * @property {string} person
  * @property {string | null} href
- * @property {GivingClaim[]} claims My live claims for them.
+ * @property {GivingClaim[]} claims My claims for them not yet at Given.
  * @property {ApproxTotal} total
  */
 
@@ -670,7 +677,9 @@ export function totalLine(t) {
  * - **People**: my claimed (live) claims, one group per W, alphabetical.
  *   Claims(W) is shared by every Exchange that brings W, so each claim is
  *   listed once however many Exchanges I share with them.
- * - **Given**: my given claims, apart and out of the totals.
+ * - **Stage** (GH #226): the one I set, else from the claim's own state
+ *   (`stageOf`). It alone says what's under People and what's under Given.
+ * - **Given**: my gifts at Given, apart and out of the totals.
  * - **Maybes**: rows of my own Giving List whose item I have no live
  *   (claimed) claim on. Someone else's claim doesn't hide one, nor does my
  *   given one from another year, and a Maybe changes nothing for anyone
@@ -681,6 +690,7 @@ export function totalLine(t) {
  * @param {{
  *   sources: GivingSource[],
  *   maybes: import('$lib/giving/givingList.js').GivingEntry[],
+ *   stages?: ReadonlyMap<string, import('$lib/giving/stages.js').Stage>,
  *   dates: Record<string, string | null>,
  *   timeZones: Record<string, string | null>,
  *   timeZone?: string,
@@ -688,12 +698,12 @@ export function totalLine(t) {
  * }} input
  * @returns {{ people: GivingPerson[], given: GivingClaim[], maybes: GivingMaybe[] }}
  */
-export function givingView({ sources, maybes, dates, timeZones, timeZone, now }) {
+export function givingView({ sources, maybes, stages = new Map(), dates, timeZones, timeZone, now }) {
 	/** @type {GivingPerson[]} */
 	const people = [];
 	/** @type {GivingClaim[]} */
 	const given = [];
-	/** Items I have a live claim on: `<W> <item>`. */
+	/** Items I have a claim still to give on: `<W> <item>`. */
 	const claimedItems = new Set();
 	const seen = new Set();
 	for (const src of sources) {
@@ -710,7 +720,8 @@ export function givingView({ sources, maybes, dates, timeZones, timeZone, now })
 		const live = [];
 		for (const s of states) {
 			for (const m of s.mine) {
-				if (m.status === 'claimed') claimedItems.add(`${src.wishlistId} ${s.id}`);
+				const stage = stageOf(stages.get(m.id), m.status);
+				if (m.status === 'claimed' || stage !== 'given') claimedItems.add(`${src.wishlistId} ${s.id}`);
 				const claim = {
 					id: m.id,
 					itemId: s.id,
@@ -719,12 +730,14 @@ export function givingView({ sources, maybes, dates, timeZones, timeZone, now })
 					count: m.count,
 					note: m.note,
 					status: m.status,
+					stage,
 					removed: s.removed,
 					exchangeId: m.exchangeId,
+					wishlistId: src.wishlistId,
 					person: src.person,
 					href: src.href
 				};
-				(m.status === 'claimed' ? live : given).push(claim);
+				(stage === 'given' ? given : live).push(claim);
 			}
 		}
 		if (live.length) {

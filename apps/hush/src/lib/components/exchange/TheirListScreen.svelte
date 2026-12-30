@@ -31,8 +31,13 @@
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
 	import { giverView, lockedView, raiseTarget } from '$lib/claims/giverView.js';
-	import { givingRows, maybeFor, newGivingItem } from '$lib/giving/givingList.js';
-	import { givingListForWrite, openGivingList } from '$lib/giving/browser.js';
+	import { claimStages, givingRows, maybeFor, newGivingItem } from '$lib/giving/givingList.js';
+	import {
+		givingListForWrite,
+		openGivingList,
+		saveClaimStage
+	} from '$lib/giving/browser.js';
+	import { isStage, STAGE_LABEL } from '$lib/giving/stages.js';
 	import { emptyGivingRow } from '$lib/records/givingRow.js';
 	import {
 		claimQuantity,
@@ -87,7 +92,8 @@
 	 * open one. The claim sheet still says "You’re already getting this",
 	 * and offers "Save as a Maybe": a row on your own Giving List, never in
 	 * Claims(W). `?claim=<item>` (from a Maybe on the Giving tab) opens the
-	 * claim sheet for that item.
+	 * claim sheet for that item; with `&stage=bought` (its stage dial, GH
+	 * #226) the sheet says what claiming does, and the claim gets that stage.
 	 *
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 * @typedef {import('$lib/claims/giverView.js').ItemState} ItemState
@@ -108,6 +114,11 @@
 	claimsLock.send({ type: 'enter', scope: `exchange:${suffix}` });
 	/** The item a Maybe's "Claim" (Giving tab) asked for, once. */
 	let claimAsked = $state(page.url.searchParams.get('claim'));
+	const askedStage = page.url.searchParams.get('stage');
+	/** The stage the open claim sheet was asked for, if any (GH #226). */
+	let claimingStage = $state(
+		/** @type {import('$lib/giving/stages.js').Stage | null} */ (null)
+	);
 
 	/** A toast while the ✓ lock is off: it never names the item (S9). */
 	const LOCKED_TOAST = 'Done.';
@@ -420,6 +431,7 @@
 		if (!to?.url.searchParams.has('claim')) return;
 		const url = new URL(to.url);
 		url.searchParams.delete('claim');
+		url.searchParams.delete('stage');
 		try {
 			replaceState(url, page.state);
 		} catch (err) {
@@ -429,7 +441,10 @@
 	$effect(() => {
 		if (!claimAsked || !canClaim || !loaded) return;
 		const asked = all.find((s) => s.id === claimAsked && s.row);
-		if (asked && !asked.mine.some((m) => m.status === 'claimed')) claimingId = asked.id;
+		if (asked && !asked.mine.some((m) => m.status === 'claimed')) {
+			claimingId = asked.id;
+			claimingStage = isStage(askedStage) ? askedStage : null;
+		}
 		claimAsked = null;
 	});
 
@@ -450,6 +465,11 @@
 			.catch(() => {});
 	}
 	const maybes = $derived(giving ? givingRows(giving.data, giving.entityId) : []);
+	const claimStage = $derived(
+		giving ? claimStages(giving.data, giving.entityId) : null
+	);
+	/** Past Planned in my tracker (GH #226). @param {string} claimId */
+	const underway = (claimId) => (claimStage?.get(claimId) ?? 'planned') !== 'planned';
 
 	/**
 	 * Save an item as a Maybe: one row on my own Giving List (made the first
@@ -532,7 +552,7 @@
 	 * giver can't delete a row, only set its count. A Maybe's Undo archives
 	 * it (S9).
 	 *
-	 * @type {{ key: number, message: string, run: () => Promise<unknown> } | null}
+	 * @type {{ key: number, message: string, hidden?: string, run: () => Promise<unknown> } | null}
 	 */
 	let undo = $state.raw(null);
 
@@ -600,14 +620,16 @@
 	 *
 	 * @param {ItemState} item
 	 * @param {{ count: number, note: string }} input
+	 * @param {import('$lib/giving/stages.js').Stage | null} stage Set on my
+	 *   Giving List once it's claimed (GH #226).
 	 * @returns {Promise<string | null>}
 	 */
-	async function claim(item, { count, note }) {
+	async function claim(item, { count, note }, stage) {
 		if (!claims || !section || !visibleClaims || !item.row || !settings) {
 			return 'This list isn’t ready for claims yet. Try again in a moment.';
 		}
 		const message = `Claimed “${item.name}”.`;
-		const target = raiseTarget(item, note, exchangeId);
+		const target = raiseTarget(item, note, exchangeId, underway);
 		if (target) {
 			try {
 				await setCounts([{ id: target.id, count: target.count + count }]);
@@ -617,6 +639,7 @@
 			}
 			toast = null;
 			undo = { key: ++toastKey, message, run: () => setCounts([target]) };
+			if (stage) stageClaim(item, target.id, stage);
 			return null;
 		}
 		const id = newId('item');
@@ -652,7 +675,60 @@
 		}
 		toast = null;
 		undo = { key: ++toastKey, message, run: () => setCounts([{ id, count: 0 }]) };
+		if (stage) stageClaim(item, id, stage);
 		return null;
+	}
+
+	/**
+	 * Give a claim just made the stage its Maybe was moved to (GH #226), on
+	 * my own Giving List. The claim stands either way and its Undo is up
+	 * already, so nothing waits on this: the toast says how it went, and
+	 * Undo takes back both.
+	 *
+	 * @param {ItemState} item
+	 * @param {string} claimId
+	 * @param {import('$lib/giving/stages.js').Stage} stage
+	 */
+	function stageClaim(item, claimId, stage) {
+		const claimed = undo;
+		if (!accountId || !visibleClaims || !item.row || !claimed) return;
+		const account = accountId;
+		const gift = {
+			claimId,
+			name: item.row.name,
+			forName: person?.name ?? '',
+			wishlistId: visibleClaims.wishlistId,
+			itemId: item.id,
+			exchangeId,
+			price: item.row.fields.price
+		};
+		const saving = saveClaimStage(subscriptions, account, giving, gift, stage);
+		const run = async () => {
+			await claimed.run();
+			const saved = await saving.catch(() => null);
+			if (saved) await saveClaimStage(subscriptions, account, giving, gift, saved.before);
+		};
+		undo = { ...claimed, run };
+		/** Same key: the toast's ten seconds carry on. @param {string} message @param {string} [hidden] */
+		const say = (message, hidden) => {
+			if (undo?.key === claimed.key) undo = { ...undo, message, hidden };
+		};
+		saving.then(
+			({ listId }) => {
+				if (!gone && giving?.entityId !== listId) {
+					giving?.release();
+					giving = subscriptions.open(listId);
+				}
+				say(`Claimed “${item.name}”: ${STAGE_LABEL[stage]}.`);
+			},
+			(err) => {
+				console.error('Could not save the stage', err);
+				say(
+					`Claimed “${item.name}”, but couldn’t mark it ${STAGE_LABEL[stage]}.`,
+					'Claimed, but couldn’t save its stage.'
+				);
+			}
+		);
 	}
 </script>
 
@@ -672,7 +748,12 @@
 {#snippet itemRow(/** @type {ItemState & { row: import('$lib/wishlist/items.js').Row }} */ s)}
 	<TheirItemRow
 		item={s}
-		onclaim={canClaim ? () => (claimingId = s.id) : undefined}
+		onclaim={canClaim
+			? () => {
+					claimingStage = null;
+					claimingId = s.id;
+				}
+			: undefined}
 		onunclaim={canClaim ? (m) => unclaim([m], s.name) : undefined}
 	/>
 {/snippet}
@@ -808,7 +889,7 @@
 			<div class="max-w-full">
 				<!-- Every Undo names an item (claimed, unclaimed, a Maybe): neutral while locked. -->
 				<UndoToast
-					message={claimsLock.showing ? undo.message : LOCKED_TOAST}
+					message={claimsLock.showing ? undo.message : (undo.hidden ?? LOCKED_TOAST)}
 					onundo={undoLast}
 					ondismiss={() => (undo = null)}
 				/>
@@ -854,14 +935,18 @@
 		<ClaimSheet
 			{item}
 			giftee={person?.name || 'them'}
-			onclaim={(input) => claim(item, input)}
-			raises={(note) => raiseTarget(item, note, exchangeId) !== null}
+			stage={claimingStage}
+			onclaim={(input) => claim(item, input, claimingStage)}
+			raises={(note) => raiseTarget(item, note, exchangeId, underway) !== null}
 			locked={!claimsLock.showing}
 			maybe={Boolean(
 				visibleClaims && maybeFor(maybes, visibleClaims.wishlistId, item.id)
 			)}
 			onmaybe={() => saveMaybe(item)}
-			onclose={() => (claimingId = null)}
+			onclose={() => {
+				claimingId = null;
+				claimingStage = null;
+			}}
 		/>
 	{/key}
 {/if}

@@ -5,6 +5,7 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import Note from '$lib/components/ui/Note.svelte';
 	import Sheet from '$lib/components/ui/Sheet.svelte';
+	import { STAGE_LABEL } from '$lib/giving/stages.js';
 	import { claimSheetCopy } from '$lib/claims/claimSheet.js';
 
 	/**
@@ -30,6 +31,9 @@
 	 * the same for an item that's yours, a Maybe, or neither, and reminds
 	 * you to check the lock before claiming again (`claimSheetCopy`).
 	 *
+	 * Opened by moving a Maybe on in the gift tracker (`stage`, GH #226), it
+	 * says first that this claims it, which other givers can see.
+	 *
 	 * @type {{
 	 *   item: import('$lib/claims/giverView.js').ItemState,
 	 *   giftee: string,
@@ -37,6 +41,7 @@
 	 *   raises?: (note: string) => boolean,
 	 *   locked?: boolean,
 	 *   maybe?: boolean,
+	 *   stage?: import('$lib/giving/stages.js').Stage | null,
 	 *   onmaybe?: () => Promise<string | null>,
 	 *   onclose: () => void
 	 * }}
@@ -48,6 +53,7 @@
 		raises = () => false,
 		locked = false,
 		maybe = false,
+		stage = null,
 		onmaybe,
 		onclose
 	} = $props();
@@ -127,6 +133,12 @@
 		{/if}
 	</div>
 
+	{#if stage}
+		<Note role="status">
+			Marking it {STAGE_LABEL[stage]} claims it too. Other givers will see the
+			claim; only you see the stage.
+		</Note>
+	{/if}
 	{#if copy.status}
 		<Note tone={copy.status.tone === 'warn' ? 'warn' : undefined} role="status">
 			{copy.status.text}

@@ -5,6 +5,7 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import ClaimsLock from '$lib/components/claims/ClaimsLock.svelte';
 	import LockedGift from './LockedGift.svelte';
+	import StageDial from './StageDial.svelte';
 	import Avatar from '$lib/components/ui/Avatar.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import FoldButton from '$lib/components/ui/FoldButton.svelte';
@@ -23,8 +24,12 @@
 	import { claimRows } from '$lib/claims/claims.js';
 	import { givingView, totalLine } from '$lib/claims/giverView.js';
 	import { givingSources } from '$lib/giving/givingSources.js';
-	import { givingRows } from '$lib/giving/givingList.js';
-	import { openGivingList } from '$lib/giving/browser.js';
+	import { claimStages, givingRows } from '$lib/giving/givingList.js';
+	import {
+		openGivingList,
+		saveClaimStage
+	} from '$lib/giving/browser.js';
+	import { nextStage, STAGE_LABEL } from '$lib/giving/stages.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
 
 	/**
@@ -39,13 +44,22 @@
 	 * opens their list, where Unclaim lives. A Maybe's Claim opens the
 	 * normal claim sheet there.
 	 *
+	 * Each claim has a stage dial (GH #226): a tap moves it on one stage,
+	 * with Undo. Stages live on the giver's own Giving List and nobody else
+	 * sees them. A Maybe's dial goes to its claim sheet, which asks first:
+	 * past Planned it's a claim, and other givers see those.
+	 *
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 * @typedef {import('$lib/service/HushServiceClient.js').ExchangeView} ExchangeView
 	 * @typedef {import('$lib/exchange/exchange.js').FoundExchange} FoundExchange
+	 * @typedef {import('$lib/giving/stages.js').Stage} Stage
+	 * @typedef {import('$lib/claims/giverView.js').GivingClaim} GivingClaim
 	 */
 
 	/** How long after every reconcile answers to wait on lists still loading. */
 	const SETTLE_MS = 5_000;
+	/** Between tries at finding the Giving List. */
+	const RETRY_MS = 5_000;
 
 	const subscriptions = getEntitySubscriptions();
 	const accountId = tokenStore.read()?.accountId ?? null;
@@ -83,14 +97,26 @@
 	load();
 
 	let giving = $state.raw(/** @type {EntityHandle | null} */ (null));
-	if (accountId) {
-		openGivingList(subscriptions, accountId)
-			.then((h) => {
+	let givingFound = $state(false);
+	/** Until it's found (or known not to exist), no dial can be trusted. */
+	async function findGiving() {
+		if (!accountId) return;
+		while (!destroyed) {
+			try {
+				const h = await openGivingList(subscriptions, accountId);
 				if (destroyed) h?.release();
-				else giving = h;
-			})
-			.catch(() => {});
+				else {
+					giving = h;
+					givingFound = true;
+				}
+				return;
+			} catch {
+				await new Promise((r) => setTimeout(r, RETRY_MS));
+			}
+		}
 	}
+	findGiving();
+
 
 	// Every entity the tab reads: each Exchange (for names), and each list
 	// and Claims(W) its answer hands over. Opened as they're needed and
@@ -181,8 +207,32 @@
 	});
 
 	const maybeRows = $derived(giving ? givingRows(giving.data, giving.entityId) : []);
+	const savedStages = $derived(
+		giving
+			? claimStages(giving.data, giving.entityId)
+			: /** @type {Map<string, Stage>} */ (new Map())
+	);
+	/** The saved stages are in, so a dial shows (and moves on from) the real one. */
+	const stagesKnown = $derived(
+		givingFound && (!giving || Boolean(giving.data[giving.entityId]))
+	);
+	/**
+	 * Stages tapped but not written yet: the check that the Giving List is
+	 * still private asks djibb first, and the dial shouldn't wait for it.
+	 * `null`: cleared.
+	 */
+	let moving = $state.raw(/** @type {Map<string, Stage | null>} */ (new Map()));
+	const stages = $derived.by(() => {
+		const all = new Map(savedStages);
+		for (const [id, stage] of moving) {
+			if (stage) all.set(id, stage);
+			else all.delete(id);
+		}
+		return all;
+	});
 	const tab = $derived(
 		givingView({
+			stages,
 			sources: gathered.sources,
 			maybes: maybeRows,
 			dates: gathered.dates,
@@ -241,6 +291,70 @@
 		};
 	}
 
+	let taps = 0;
+	/** Each claim's latest tap. @type {Map<string, number>} */
+	const latest = new Map();
+
+	/**
+	 * Set a claim's stage: on screen at once, then on my own Giving List.
+	 *
+	 * @param {GivingClaim} c
+	 * @param {Stage | null} stage
+	 */
+	async function setStage(c, stage) {
+		if (!accountId) return;
+		const tap = ++taps;
+		latest.set(c.id, tap);
+		moving = new Map(moving).set(c.id, stage);
+		const claim = {
+			claimId: c.id,
+			name: c.name,
+			forName: c.person,
+			wishlistId: c.wishlistId,
+			itemId: c.itemId,
+			exchangeId: c.exchangeId,
+			price: c.price
+		};
+		try {
+			const { listId } = await saveClaimStage(subscriptions, accountId, giving, claim, stage);
+			// Made just now, or the old one is no longer private to me.
+			if (!destroyed && giving?.entityId !== listId) {
+				giving?.release();
+				giving = subscriptions.open(listId);
+			}
+		} finally {
+			// Unless a later tap on it is still waiting its turn.
+			if (latest.get(c.id) === tap) {
+				const rest = new Map(moving);
+				rest.delete(c.id);
+				moving = rest;
+			}
+		}
+	}
+
+	/** @param {GivingClaim} c */
+	async function moveOn(c) {
+		const before = stages.get(c.id) ?? null;
+		const stage = nextStage(c.stage);
+		const key = ++toastKey;
+		undo = {
+			key,
+			message: `“${c.name}”: ${STAGE_LABEL[stage]}.`,
+			hidden: 'Done.',
+			run: () => setStage(c, before)
+		};
+		try {
+			await setStage(c, stage);
+		} catch (err) {
+			console.error('Could not save the stage', err);
+			if (undo?.key === key) undo = null;
+			toast = {
+				key: ++toastKey,
+				message: 'Couldn’t save that. Check your connection and try again.'
+			};
+		}
+	}
+
 	async function undoLast() {
 		const last = undo;
 		undo = null;
@@ -263,9 +377,22 @@
 			.filter(Boolean)
 			.join(' · ');
 
-	/** @param {string} href @param {string} itemId */
-	const claimHref = (href, itemId) => `${href}?claim=${encodeURIComponent(itemId)}`;
+	/** @param {string} href @param {string} itemId @param {Stage} [stage] */
+	const claimHref = (href, itemId, stage) =>
+		`${href}?claim=${encodeURIComponent(itemId)}${stage ? `&stage=${stage}` : ''}`;
 </script>
+
+{#snippet dial(/** @type {GivingClaim} */ c)}
+	<button
+		type="button"
+		class="grid size-11 flex-none place-items-center disabled:opacity-40"
+		disabled={!stagesKnown}
+		aria-label={stagesKnown
+			? `${c.name}: ${STAGE_LABEL[c.stage]}. Move to ${STAGE_LABEL[nextStage(c.stage)]}`
+			: `${c.name}: finding its stage`}
+		onclick={() => moveOn(c)}><StageDial stage={c.stage} /></button
+	>
+{/snippet}
 
 <TabHeader title="Giving" colour="var(--color-mint)" />
 
@@ -303,16 +430,20 @@
 			</div>
 			<ListCard label="Giving to {p.person}">
 				{#each p.claims as c (c.id)}
-					<li>
+					<li class="flex items-center pl-1.5">
+						{@render dial(c)}
 						{#if c.href}
-							<a href={c.href} class="flex items-center gap-2 py-2.5 pr-3 pl-4">
+							<a
+								href={c.href}
+								class="flex min-w-0 flex-1 items-center gap-2 py-2.5 pr-3 pl-1"
+							>
 								<span class="min-w-0 flex-1">
 									<ListRowText name={c.name} meta={claimMeta(c)} />
 								</span>
 								<IconChevronRight size={18} stroke={2.5} class="flex-none" aria-hidden="true" />
 							</a>
 						{:else}
-							<div class="py-2.5 pr-3 pl-4">
+							<div class="min-w-0 flex-1 py-2.5 pr-3 pl-1">
 								<ListRowText name={c.name} meta={claimMeta(c)} />
 							</div>
 						{/if}
@@ -327,10 +458,22 @@
 		<ListCard label="Maybe">
 			{#each tab.maybes as m (m.id)}
 				<li>
-					<div class="flex items-center gap-2 pr-3">
+					<div class="flex items-center pr-3 pl-1.5">
+						{#if m.href && m.onList}
+							<a
+								class="grid size-11 flex-none place-items-center"
+								href={claimHref(m.href, m.itemId, 'bought')}
+								aria-label="{m.name}: a Maybe. Claim it and mark it Bought"
+								><StageDial stage={null} /></a
+							>
+						{:else}
+							<span class="grid size-11 flex-none place-items-center"
+								><StageDial stage={null} /></span
+							>
+						{/if}
 						<button
 							type="button"
-							class="min-w-0 flex-1 py-2.5 pl-4 text-left"
+							class="min-w-0 flex-1 py-2.5 pr-2 pl-1 text-left"
 							aria-expanded={openMaybe === m.id}
 							onclick={() => (openMaybe = openMaybe === m.id ? null : m.id)}
 						>
@@ -380,13 +523,16 @@
 		{#if showGiven}
 			<ListCard label="Given">
 				{#each tab.given as c (c.id)}
-					<li class="py-2.5 pr-3 pl-4">
-						<ListRowText
-							name={c.name}
-							meta={[`for ${c.person}`, c.count > 1 ? `×${c.count}` : '']
-								.filter(Boolean)
-								.join(' · ')}
-						/>
+					<li class="flex items-center pr-3 pl-1.5">
+						{@render dial(c)}
+						<div class="min-w-0 flex-1 py-2.5 pl-1">
+							<ListRowText
+								name={c.name}
+								meta={[`for ${c.person}`, c.count > 1 ? `×${c.count}` : '']
+									.filter(Boolean)
+									.join(' · ')}
+							/>
+						</div>
 					</li>
 				{/each}
 			</ListCard>
@@ -409,7 +555,8 @@
 				/>
 			</div>
 		{/key}
-	{:else if toast}
+	{/if}
+	{#if toast}
 		{#key toast.key}
 			<div class="max-w-full"><Toast message={toast.message} /></div>
 		{/key}
