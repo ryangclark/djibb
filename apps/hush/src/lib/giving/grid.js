@@ -235,6 +235,25 @@ export const giftLabel = (g) =>
 	`${g.name}${g.count > 1 ? ` ×${g.count}` : ''}${g.stage ? '' : '?'}`;
 
 /**
+ * The Exchange a gift typed for someone is for: the one the grid is narrowed
+ * to, else their next, else none. A Secret Santa counts only when there's
+ * already a gift for them in it: they may be someone else's to give to.
+ *
+ * @param {Pick<TrackerColumn, 'exchangeIds' | 'gifts'>} column
+ * @param {{ id: string, mode: import('$lib/records/exchangeSettings.js').ExchangeMode }[]} dates
+ *   What's still to come, soonest first.
+ * @param {string | null} only
+ */
+export const exchangeFor = (column, dates, only) =>
+	only ??
+	dates.find(
+		(d) =>
+			column.exchangeIds.includes(d.id) &&
+			(d.mode === 'open' || column.gifts.some((g) => g.exchangeId === d.id))
+	)?.id ??
+	null;
+
+/**
  * A gift as typed: "Hat" is a plan, "Hat?" isn't sure yet.
  *
  * @param {string} typed

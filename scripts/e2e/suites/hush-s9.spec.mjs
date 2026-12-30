@@ -683,38 +683,50 @@ test('the grid: off-list gifts, and a person in no Exchange (#226)', async () =>
 
     // Typed just as the network goes, with the last one still on its way:
     // both are kept, and sent once it's back.
-    const push = u => u.href.includes(givingId.slice(2)) && u.pathname.endsWith('/push');
+    // (Only djibb is cut off: Vite reloads the page when it's back online.)
+    const djibb = u => u.href.includes(givingId.slice(2));
+    const push = u => djibb(u) && u.pathname.endsWith('/push');
+    const cutOff = () => page.route(djibb, route => route.abort());
+    const backOnline = () => page.unroute(djibb);
     await page.route(push, route => route.abort());
     await column(page, 'Robin').getByRole('button', { name: 'Add a gift for Robin' }).click();
     await page.keyboard.type('Tea');
     await page.keyboard.press('Enter');
     await expect.poll(() => unsent(page)).toBe(true);
-    await page.context().setOffline(true);
+    await cutOff();
     await page.keyboard.type('Cake');
     await page.keyboard.press('Enter');
     await expect(robin.getByText('Added “Cake”')).toBeVisible();
     await page.keyboard.press('Escape');
     await page.unroute(push);
-    await page.context().setOffline(false);
+    await backOnline();
     await expect
         .poll(trackerRows, { timeout: 30_000 })
         .toEqual(['Cake planned', 'Coffee set planned', 'Hat -', 'Robin (person) -', 'Socks planned', 'Tea planned']);
 
-    // Offline with nothing on its way: it says so, and what was typed is still there.
-    // (The browser may think something is until its next sync, so it reloads.)
-    await page.reload();
-    await holdAndSlide(page);
-    await expect(column(page, 'Robin').getByText('Cake')).toBeVisible({ timeout: 30_000 });
+    // Offline with nothing on its way: it names each one, to try again.
     await expect.poll(() => unsent(page), { timeout: 30_000 }).toBe(false);
-    await page.context().setOffline(true);
+    await cutOff();
     await column(page, 'Robin').getByRole('button', { name: 'Add a gift for Robin' }).click();
-    await page.keyboard.type('Lost');
-    await page.keyboard.press('Enter');
-    await expect(robin.getByRole('alert')).toBeVisible();
-    await expect(robin.getByRole('textbox')).toHaveValue('Lost');
-    await page.context().setOffline(false);
+    for (const name of ['Lost', 'Found?']) {
+        await page.keyboard.type(name);
+        await page.keyboard.press('Enter');
+    }
+    await expect(robin.getByRole('alert')).toContainText('“Lost”, “Found?”');
+    expect(await trackerRows()).not.toContain('Lost planned');
+    await backOnline();
+    await robin.getByRole('button', { name: 'Try again' }).click();
+    await expect(robin.getByRole('alert')).toHaveCount(0);
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(expect.arrayContaining(['Found -', 'Lost planned']));
     await page.keyboard.press('Escape');
-    await expect(column(page, 'Robin').getByText('Lost')).toHaveCount(0);
+
+    // A stage picked in a gift's sheet closes it, so Undo is in reach.
+    await page.getByRole('button', { name: 'Lost', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Lost' }).getByRole('button', { name: 'Wrapped' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(trackerRows, { timeout: 30_000 }).toContain('Lost wrapped');
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(trackerRows, { timeout: 30_000 }).toContain('Lost planned');
 });
 
 test('the grid: my own order, one Exchange, and by stage (#226)', async () => {
@@ -744,7 +756,7 @@ test('the grid: my own order, one Exchange, and by stage (#226)', async () => {
     // By stage, the same gifts; an arrow moves one on.
     await fromMenu(page, 'menuitemradio', 'By stage');
     const lane = name => page.getByRole('list', { name, exact: true });
-    await expect(lane('Not sure').getByRole('listitem')).toHaveCount(1);
+    await expect(lane('Not sure').getByRole('listitem')).toHaveCount(2);
     await expect(lane('Wrapped').getByText(SCARF)).toBeVisible();
     await lane('Planned').getByRole('button', { name: 'Move Socks to Bought' }).click();
     await expect(lane('Bought').getByText('Socks')).toBeVisible();

@@ -1,7 +1,7 @@
 // @ts-check
 import { describe, expect, it, vi } from 'vitest';
 import { claimStages, newOffListGift, newPersonRow, offListGifts, trackerPeople } from './givingList.js';
-import { claimStageWrite, giftStageWrite, givingSaver, newRowWrite, orderWrite, removeWrite } from './givingSaver.js';
+import { claimStageWrite, giftStageWrite, givingSaver, newRowWrite, orderWrite, removeWrite, restoreWrite } from './givingSaver.js';
 
 const L = 'l/Giving';
 const claim = {
@@ -160,7 +160,9 @@ describe('the grid’s writes (GH #226)', () => {
 		await run(removeWrite(['i/hat']));
 		expect(gifts()).toEqual([]);
 		await expect(run(giftStageWrite('i/hat', 'bought'))).rejects.toThrow('any more');
-		await run(removeWrite(['i/hat'], true));
+		await expect(run(removeWrite(['i/other']))).rejects.toThrow('Not in this');
+		await expect(run(restoreWrite(['i/hat'], 'l/Another'))).rejects.toThrow('another');
+		await run(restoreWrite(['i/hat'], L));
 		expect(gifts()).toEqual([['Hat', 'l/W', null]]);
 	});
 

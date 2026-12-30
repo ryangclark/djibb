@@ -1,7 +1,7 @@
 // @ts-check
 import { describe, expect, it } from 'vitest';
 import { emptyGivingRow } from '$lib/records/givingRow.js';
-import { giftLabel, readTyped, trackerGrid } from './grid.js';
+import { exchangeFor, giftLabel, readTyped, trackerGrid } from './grid.js';
 
 const NOW = new Date('2027-12-10T12:00:00Z');
 const XMAS = 'l/xmas';
@@ -178,6 +178,19 @@ describe('trackerGrid (GH #226)', () => {
 			maybes: [maybe('Lamp', 'Dad')]
 		}).columns;
 		expect(dad.total).toMatchObject({ amount: 28, unpriced: 1 });
+	});
+});
+
+describe('exchangeFor', () => {
+	it('is their next, but a Secret Santa only once there’s a gift for them in it', () => {
+		const dates = /** @type {const} */ ([{ id: SANTA, mode: 'assigned' }, { id: XMAS, mode: 'open' }]);
+		const sources = [source('Dad', [SANTA, XMAS])];
+		const [dad] = grid({ sources }).columns;
+		expect(exchangeFor(dad, [...dates], null)).toBe(XMAS);
+		expect(exchangeFor(dad, [...dates], SANTA)).toBe(SANTA);
+		const [mine] = grid({ sources, claims: [claim('Plant', 'Dad', { exchangeId: SANTA })] }).columns;
+		expect(exchangeFor(mine, [...dates], null)).toBe(SANTA);
+		expect(exchangeFor({ exchangeIds: [], gifts: [] }, [...dates], null)).toBe(null);
 	});
 });
 

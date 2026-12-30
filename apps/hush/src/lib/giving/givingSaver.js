@@ -153,18 +153,32 @@ export const giftStageWrite =
 	};
 
 /**
- * Rows taken away, or (`back`) put back.
+ * Rows taken away. All or none: one that isn't here (this is a fresh List,
+ * the old one no longer being private) must not read as removed.
  *
  * @param {string[]} ids
- * @param {boolean} [back]
  */
 export const removeWrite =
-	(ids, back = false) =>
+	(ids) =>
 	/** @param {WritableList} list */
 	async (list) => {
-		for (const id of ids) {
-			await (back ? list.mutate.unarchiveListItem({ id }) : list.mutate.archiveListItem({ id }));
-		}
+		if (ids.some((id) => !list.data[id])) throw new Error('Not in this Giving List');
+		for (const id of ids) await list.mutate.archiveListItem({ id });
+	};
+
+/**
+ * Removed rows put back, in the List they were removed from. This device may
+ * no longer see them there, so it can't check for the rows themselves.
+ *
+ * @param {string[]} ids
+ * @param {string} listId
+ */
+export const restoreWrite =
+	(ids, listId) =>
+	/** @param {WritableList} list */
+	async (list) => {
+		if (list.entityId !== listId) throw new Error('Removed from another Giving List');
+		for (const id of ids) await list.mutate.unarchiveListItem({ id });
 	};
 
 /**

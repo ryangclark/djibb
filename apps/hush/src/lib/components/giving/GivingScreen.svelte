@@ -29,7 +29,7 @@
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { claimRows } from '$lib/claims/claims.js';
 	import { givingView } from '$lib/claims/giverView.js';
-	import { giftLabel, trackerGrid } from '$lib/giving/grid.js';
+	import { exchangeFor, giftLabel, trackerGrid } from '$lib/giving/grid.js';
 	import { gridPrefs } from '$lib/giving/gridPrefs.svelte.js';
 	import { givingSources } from '$lib/giving/givingSources.js';
 	import {
@@ -45,7 +45,8 @@
 		giftStageWrite,
 		newRowWrite,
 		orderWrite,
-		removeWrite
+		removeWrite,
+		restoreWrite
 	} from '$lib/giving/givingSaver.js';
 	import { openGivingList, saveToGivingList } from '$lib/giving/browser.js';
 	import { nextStage, STAGE_LABEL } from '$lib/giving/stages.js';
@@ -124,7 +125,8 @@
 		while (!destroyed) {
 			try {
 				const h = await openGivingList(subscriptions, accountId);
-				if (destroyed) h?.release();
+				// A save got there first (it may have made the List).
+				if (destroyed || giving) h?.release();
 				else {
 					giving = h;
 					givingFound = true;
@@ -298,10 +300,11 @@
 	const empty = $derived(everyone.columns.length === 0 && everyone.past.length === 0);
 	/**
 	 * Still finding things. Without the Giving List there's no order to put
-	 * people in, so it waits for that too, up to a point.
+	 * people in, so it waits for that too, up to a point; but it never says
+	 * there's nothing here before it has looked there.
 	 */
 	const loading = $derived(
-		!failed && ((!stagesKnown && !settled) || (empty && !(answered && settled)))
+		!failed && ((!stagesKnown && (empty || !settled)) || (empty && !(answered && settled)))
 	);
 
 	/** Gifts have shown since the tab opened: the gift box has had its look. */
@@ -323,6 +326,15 @@
 	const addingColumn = $derived(everyone.columns.find((c) => c.key === addingTo) ?? null);
 	let namingPerson = $state(false);
 	let ordering = $state(false);
+	/** Everyone's here, so an order made now is of everyone. */
+	const canReorder = $derived(
+		stagesKnown &&
+			answered &&
+			(settled ||
+				(!gathered.waiting &&
+					myExchanges.every((e) => !views.get(e.id) || dataOf(e.id)))) &&
+			everyone.columns.length > 1
+	);
 
 	// Hiding the gifts closes whatever names them, for good.
 	$effect(() => {
@@ -374,6 +386,7 @@
 			giving = subscriptions.open(listId);
 			givingFound = true;
 		}
+		return listId;
 	}
 
 	let taps = 0;
@@ -437,6 +450,7 @@
 	/** @param {TrackerColumn} column @param {{ name: string, sure: boolean }} typed */
 	async function addGift(column, { name, sure }) {
 		const id = newId('item');
+		const exchangeId = exchangeFor(column, dates, only?.id ?? null);
 		/** @param {string} listId @param {Date} now */
 		const row = (listId, now) =>
 			newOffListGift({
@@ -445,9 +459,7 @@
 				name,
 				personId: column.key,
 				forName: column.name,
-				// The one it's narrowed to, or their next.
-				exchangeId:
-					only?.id ?? dates.find((d) => column.exchangeIds.includes(d.id))?.id ?? null,
+				exchangeId,
 				stage: sure ? 'planned' : null,
 				now
 			});
@@ -483,6 +495,8 @@
 			);
 		} catch (err) {
 			console.error('Could not add the person', err);
+			// The sheet says so, unless hiding the gifts closed it.
+			if (!namingPerson) complain('Couldn’t add that person. Please try again.');
 			return CANT_SAVE;
 		}
 		if (!namingPerson) return null;
@@ -497,14 +511,15 @@
 	async function remove(ids, message, hidden) {
 		openId = null;
 		addingTo = null;
+		let from = '';
 		try {
-			await save(removeWrite(ids));
+			from = await save(removeWrite(ids));
 		} catch (err) {
 			console.error('Could not remove it', err);
 			complain('Couldn’t remove that. Please try again.');
 			return;
 		}
-		offerUndo(message, hidden, () => save(removeWrite(ids, true)));
+		offerUndo(message, hidden, () => save(restoreWrite(ids, from)));
 	}
 	/** @param {TrackerGift} g */
 	const removeGift = (g) =>
@@ -514,18 +529,35 @@
 	/** Someone I added, and what I had down for them. @param {TrackerColumn} c */
 	const removePerson = (c) =>
 		remove(
-			[c.key, ...offList.filter((g) => g.record.personId === c.key).map((g) => g.id)],
+			[
+				...(c.rowId ? [c.rowId] : []),
+				...offList.filter((g) => g.record.personId === c.key).map((g) => g.id)
+			],
 			`Removed ${c.name}.`,
 			'Removed.'
 		);
+
+	/** Whose order it is: whoever turns up while it's open isn't put last. */
+	let orderBefore = '';
+	function startOrder() {
+		order = everyone.columns.map((c) => c.key);
+		orderBefore = order.join();
+		ordering = true;
+	}
+	/** The people being put in order, as they stand. */
+	const inOrder = $derived(everyone.columns.filter((c) => order?.includes(c.key)));
 
 	/** Once, as the sheet closes: moving someone five places is one save. */
 	async function saveOrder() {
 		ordering = false;
 		const mine = order;
 		if (!mine) return;
+		if (mine.join() === orderBefore) {
+			order = null;
+			return;
+		}
 		try {
-			await save(orderWrite(everyone.columns));
+			await save(orderWrite(inOrder));
 		} catch (err) {
 			console.error('Could not save the order', err);
 			complain();
@@ -551,8 +583,8 @@
 <GivingTopRow
 	{dates}
 	hidden={!claimsLock.showing}
-	canReorder={everyone.columns.length > 1}
-	onreorder={() => (ordering = true)}
+	{canReorder}
+	onreorder={startOrder}
 	onaddperson={() => (namingPerson = true)}
 />
 
@@ -643,7 +675,11 @@
 		gift={g}
 		exchange={myExchanges.find((e) => e.id === g.exchangeId)?.name ?? ''}
 		ready={stagesKnown}
-		onstage={(stage) => moveTo(g, stage)}
+		onstage={(stage) => {
+			moveTo(g, stage);
+			// Closed, so the Undo under it can be reached. Last: `g` goes with it.
+			openId = null;
+		}}
 		onremove={() => removeGift(g)}
 		onclose={() => (openId = null)}
 	/>
@@ -665,7 +701,7 @@
 {/if}
 {#if ordering}
 	<ReorderSheet
-		people={everyone.columns}
+		people={inOrder}
 		onorder={(keys) => (order = keys)}
 		onclose={saveOrder}
 	/>
