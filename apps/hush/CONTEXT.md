@@ -114,7 +114,7 @@ Where a giver's own gift has got to: planned, bought, arrived, wrapped or given.
 _Avoid_: status, progress
 
 **Off-list gift**:
-A gift a giver tracks that comes from no Hush list. Private to them, and never a claim.
+A gift a giver tracks that comes from no Hush list. Private to them, and never a claim. It has a stage once it’s a plan; until then it shows with a “?”, as a Maybe does.
 _Avoid_: custom gift, manual item
 
 **Unclaim**:

@@ -706,7 +706,7 @@
 		const run = async () => {
 			await claimed.run();
 			const saved = await saving.catch(() => null);
-			if (saved) await saveClaimStage(subscriptions, account, giving, gift, saved.before);
+			if (saved) await saveClaimStage(subscriptions, account, giving, gift, saved.value);
 		};
 		undo = { ...claimed, run };
 		/** Same key: the toast's ten seconds carry on. @param {string} message @param {string} [hidden] */

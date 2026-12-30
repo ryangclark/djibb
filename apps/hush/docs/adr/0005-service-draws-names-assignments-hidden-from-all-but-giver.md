@@ -1,6 +1,6 @@
 # ADR 0005: The service draws names; each assignment is visible only to its giver
 
-- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build); the ✓ lock and Giving as built in S9 (GH #137); the ✓ lock's control redesigned as the Gifts button (GH #232); the gift tracker's stages and rows (GH #226)
+- **Status:** Accepted; amended by GH #95, GH #112 and GH #115 (#112 and #115 provisional, revisit at build); the ✓ lock and Giving as built in S9 (GH #137); the ✓ lock's control redesigned as the Gifts button (GH #232); the gift tracker's stages and rows, then its grid (GH #226)
 - **Date:** 2026-11-15
 - **Layer:** Hush client (no protocol change)
 - **Decided in:** GH #92 (map: GH #76). Builds on Hush ADR 0002 (the service owns hidden entities).
@@ -141,3 +141,17 @@ Settles what the S9 amendment left open ("One row per item"), and replaces its "
 - **Moving a Maybe past Planned asks first.** It opens the normal claim sheet, which says that marking it claims it and that other givers will see the claim. The stage is set only once it's claimed, and Undo takes back both.
 - **Written only when checked.** The dial moves at once, but a stage is saved under the same rule as a Maybe: the Giving List is checked private just before, so offline it isn't saved, and says so.
 - **Off-list gifts and people** (shapes and readers only; nothing makes them until the grid does). A gift from no Hush list has `Person:` (a Wishlist's id, or a person row's) and no item. A person is a row with `Kind: person`, and `Wishlist:` when Hush already knows them; the rows' order in the List is the giver's own order. Neither names an item, so an S9 client skips them.
+
+## Amendment: the gift tracker's grid (GH #226)
+
+The Giving tab's body is now a grid: a column per person, three across, a plain list of gifts under each name. **By stage** shows the same gifts as a board. It replaces the per-person cards, the Maybe section and the Given fold.
+
+- **Who gets a column.** People the giver added; everyone with a list in an open Exchange still to come; and anyone with a gift. In an assigned Exchange, someone shows only once there's a gift for them, because the giver gives to one person there, not to all. Someone who hasn't shared a list yet has no Wishlist to hang gifts on, so they show once they share one.
+- **"?" means not sure yet.** Maybes show it, and so does an off-list gift with no `Stage:`. One tap makes an off-list one a plan. A Maybe still goes to its claim sheet, which asks first.
+- **Order.** Reordering gives everyone on the grid a person row and moves those rows to the front of the List. For someone Hush knows, the row's id comes from their Wishlist's id, so two devices can't make two.
+- **Given, once the occasion is over,** moves to a "Given before" list under the grid. An off-list gift for no Exchange has no date, so it stays until it's removed.
+- **An off-list gift's Exchange** is the one the grid is narrowed to, else that person's next, else none.
+- **While gifts are hidden,** the countdown line and the menu stay, but Reorder, Add a person and Prices are off, and any open sheet closes for good.
+- **Until the person's page is built,** a name opens their list in the Exchange, a gift opens a small sheet, and + opens a sheet to type in.
+- **Every write to the Giving List** goes through one queue (`givingSaver.js`): checked private first, held open until djibb has it.
+- **No header block on this tab.** The grid gets the height; Settings is on the other three tabs.

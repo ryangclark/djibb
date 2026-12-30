@@ -1,59 +1,80 @@
 <script>
-	import { onDestroy } from 'svelte';
-	import IconChevronRight from '@tabler/icons-svelte/icons/chevron-right';
-	import TabHeader from '$lib/components/TabHeader.svelte';
+	import { onDestroy, untrack } from 'svelte';
+	import { newId } from '@djibb/protocol/id';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import ClaimsLock from '$lib/components/claims/ClaimsLock.svelte';
+	import AddGiftSheet from './AddGiftSheet.svelte';
+	import DialButton from './DialButton.svelte';
+	import GiftSheet from './GiftSheet.svelte';
+	import GivingBoard from './GivingBoard.svelte';
+	import GivingGrid from './GivingGrid.svelte';
+	import GivingTopRow from './GivingTopRow.svelte';
 	import LockedGift from './LockedGift.svelte';
-	import StageDial from './StageDial.svelte';
-	import Avatar from '$lib/components/ui/Avatar.svelte';
+	import NewPersonSheet from './NewPersonSheet.svelte';
+	import ReorderSheet from './ReorderSheet.svelte';
+	import StageKey from './StageKey.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import FoldButton from '$lib/components/ui/FoldButton.svelte';
 	import ListCard from '$lib/components/ui/ListCard.svelte';
 	import ListRowText from '$lib/components/ui/ListRowText.svelte';
-	import SectionTitle from '$lib/components/ui/SectionTitle.svelte';
 	import Toast from '$lib/components/ui/Toast.svelte';
 	import UndoToast from '$lib/components/ui/UndoToast.svelte';
 	import { getEntitySubscriptions } from '$lib/entities/EntitySubscriptions.svelte.js';
 	import { localStore, tokenStore } from '$lib/auth/browser.js';
 	import { hushService } from '$lib/service/browser.js';
 	import { findMyExchanges } from '$lib/exchange/browser.js';
+	import { upcoming } from '$lib/exchange/countdown.js';
 	import { peopleCards } from '$lib/exchange/exchange.js';
 	import { parseExchangeSettings } from '$lib/records/exchangeSettings.js';
 	import { claimsLock } from '$lib/claims/lock.svelte.js';
 	import { claimRows } from '$lib/claims/claims.js';
-	import { givingView, totalLine } from '$lib/claims/giverView.js';
+	import { givingView } from '$lib/claims/giverView.js';
+	import { exchangeFor, giftLabel, trackerGrid } from '$lib/giving/grid.js';
+	import { gridPrefs } from '$lib/giving/gridPrefs.svelte.js';
 	import { givingSources } from '$lib/giving/givingSources.js';
-	import { claimStages, givingRows } from '$lib/giving/givingList.js';
 	import {
-		openGivingList,
-		saveClaimStage
-	} from '$lib/giving/browser.js';
+		claimStages,
+		givingRows,
+		newOffListGift,
+		newPersonRow,
+		offListGifts,
+		trackerPeople
+	} from '$lib/giving/givingList.js';
+	import {
+		claimStageWrite,
+		giftStageWrite,
+		newRowWrite,
+		orderWrite,
+		removeWrite,
+		restoreWrite
+	} from '$lib/giving/givingSaver.js';
+	import { openGivingList, saveToGivingList } from '$lib/giving/browser.js';
 	import { nextStage, STAGE_LABEL } from '$lib/giving/stages.js';
+	import { parseGivingRow } from '$lib/records/givingRow.js';
 	import { wishlistRows } from '$lib/wishlist/items.js';
 
 	/**
-	 * Giving (Hush ADR 0005 GH #123, S9): everything you've claimed, for
-	 * everyone, in every Exchange, grouped by person with a rough total; then
-	 * your Maybes. All of it behind the ✓ lock, which starts off here and
-	 * locks again when you leave the tab.
+	 * Giving (Hush ADR 0005 GH #123, S9): the giver's own gift tracker (GH
+	 * #226), for everyone in every Exchange and people in none. A grid with a
+	 * column per person, or the same gifts by stage. All of it behind the ✓
+	 * lock, which starts off here and locks again when you leave the tab.
 	 *
 	 * It reconciles each of your Exchanges for the Claims it may read
 	 * (`visible`), opens those and the lists they belong to, and reads your
-	 * own Giving List; `givingSources` and `givingView` do the rest. A claim
-	 * opens their list, where Unclaim lives. A Maybe's Claim opens the
-	 * normal claim sheet there.
-	 *
-	 * Each claim has a stage dial (GH #226): a tap moves it on one stage,
-	 * with Undo. Stages live on the giver's own Giving List and nobody else
-	 * sees them. A Maybe's dial goes to its claim sheet, which asks first:
-	 * past Planned it's a claim, and other givers see those.
+	 * own Giving List; `givingSources`, `givingView` and `trackerGrid` do the
+	 * rest. Everything written here goes to the Giving List, which nobody
+	 * else sees: stages, off-list gifts, people and their order. Claiming and
+	 * unclaiming stay on that person's list. A Maybe's dial goes to its claim
+	 * sheet there, which asks first: past Planned it's a claim, and other
+	 * givers see those.
 	 *
 	 * @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle
 	 * @typedef {import('$lib/service/HushServiceClient.js').ExchangeView} ExchangeView
 	 * @typedef {import('$lib/exchange/exchange.js').FoundExchange} FoundExchange
 	 * @typedef {import('$lib/giving/stages.js').Stage} Stage
-	 * @typedef {import('$lib/claims/giverView.js').GivingClaim} GivingClaim
+	 * @typedef {import('$lib/giving/givingList.js').GivingEntry} GivingEntry
+	 * @typedef {import('$lib/giving/grid.js').TrackerGift} TrackerGift
+	 * @typedef {import('$lib/giving/grid.js').TrackerColumn} TrackerColumn
 	 */
 
 	/** How long after every reconcile answers to wait on lists still loading. */
@@ -104,7 +125,8 @@
 		while (!destroyed) {
 			try {
 				const h = await openGivingList(subscriptions, accountId);
-				if (destroyed) h?.release();
+				// A save got there first (it may have made the List).
+				if (destroyed || giving) h?.release();
 				else {
 					giving = h;
 					givingFound = true;
@@ -116,7 +138,6 @@
 		}
 	}
 	findGiving();
-
 
 	// Every entity the tab reads: each Exchange (for names), and each list
 	// and Claims(W) its answer hands over. Opened as they're needed and
@@ -151,6 +172,8 @@
 	});
 	onDestroy(() => {
 		destroyed = true;
+		// Before the Giving List is let go.
+		if (ordering) saveOrder();
 		for (const h of held.values()) h.release();
 		giving?.release();
 	});
@@ -174,14 +197,17 @@
 		return () => clearTimeout(timer);
 	});
 
+	const myExchanges = $derived(
+		(exchanges ?? []).map((e) => {
+			const { date, timeZone, mode } = parseExchangeSettings(e.description);
+			return { id: e.id, name: e.name, date, timeZone, mode };
+		})
+	);
 	const gathered = $derived.by(() => {
-		const list = (exchanges ?? []).map((e) => {
-			const settings = parseExchangeSettings(e.description);
+		const list = myExchanges.map((e) => {
 			const data = dataOf(e.id);
 			return {
-				id: e.id,
-				date: settings.date,
-				timeZone: settings.timeZone,
+				...e,
 				people: data
 					? peopleCards(data, e.id, { mySlotId: views.get(e.id)?.mySlotId ?? null, slots: null })
 					: [],
@@ -230,7 +256,7 @@
 		}
 		return all;
 	});
-	const tab = $derived(
+	const claimed = $derived(
 		givingView({
 			stages,
 			sources: gathered.sources,
@@ -240,9 +266,45 @@
 			now: new Date()
 		})
 	);
-	const ready = $derived(answered);
-	const empty = $derived(
-		tab.people.length === 0 && tab.maybes.length === 0 && tab.given.length === 0
+
+	/** Off-list gifts typed but not written yet. @type {Map<string, GivingEntry>} */
+	let adding = $state.raw(new Map());
+	const offList = $derived.by(() => {
+		const saved = giving ? offListGifts(giving.data, giving.entityId) : [];
+		const have = new Set(saved.map((g) => g.id));
+		return [...saved, ...[...adding.values()].filter((g) => !have.has(g.id))].map((g) =>
+			moving.has(g.id)
+				? { ...g, record: { ...g.record, stage: moving.get(g.id) ?? null } }
+				: g
+		);
+	});
+	const people = $derived(giving ? trackerPeople(giving.data, giving.entityId) : []);
+	/** The order on screen until it's saved, by column. */
+	let order = $state.raw(/** @type {string[] | null} */ (null));
+
+	const dates = $derived(upcoming(myExchanges, new Date()));
+	const only = $derived(dates.find((d) => d.id === gridPrefs.only) ?? null);
+	const layout = $derived({
+		sources: gathered.sources,
+		claims: claimed.claims,
+		maybes: claimed.maybes,
+		gifts: offList,
+		people,
+		exchanges: myExchanges,
+		now: new Date(),
+		order
+	});
+	const everyone = $derived(trackerGrid(layout));
+	const grid = $derived(only ? trackerGrid({ ...layout, only: only.id }) : everyone);
+
+	const empty = $derived(everyone.columns.length === 0 && everyone.past.length === 0);
+	/**
+	 * Still finding things. Without the Giving List there's no order to put
+	 * people in, so it waits for that too, up to a point; but it never says
+	 * there's nothing here before it has looked there.
+	 */
+	const loading = $derived(
+		!failed && ((!stagesKnown && (empty || !settled)) || (empty && !(answered && settled)))
 	);
 
 	/** Gifts have shown since the tab opened: the gift box has had its look. */
@@ -251,9 +313,39 @@
 		if (claimsLock.showing) looked = true;
 	});
 
-	let showGiven = $state(false);
-	/** The Maybe whose row is open (its Remove showing). */
-	let openMaybe = $state(/** @type {string | null} */ (null));
+	let showPast = $state(false);
+	/** The gift whose sheet is open. */
+	let openId = $state(/** @type {string | null} */ (null));
+	const openGift = $derived(
+		[...everyone.columns.flatMap((c) => c.gifts), ...everyone.past].find(
+			(g) => g.id === openId
+		) ?? null
+	);
+	/** The column whose + is open. */
+	let addingTo = $state(/** @type {string | null} */ (null));
+	const addingColumn = $derived(everyone.columns.find((c) => c.key === addingTo) ?? null);
+	let namingPerson = $state(false);
+	let ordering = $state(false);
+	/** Everyone's here, so an order made now is of everyone. */
+	const canReorder = $derived(
+		stagesKnown &&
+			answered &&
+			(settled ||
+				(!gathered.waiting &&
+					myExchanges.every((e) => !views.get(e.id) || dataOf(e.id)))) &&
+			everyone.columns.length > 1
+	);
+
+	// Hiding the gifts closes whatever names them, for good.
+	$effect(() => {
+		if (claimsLock.showing) return;
+		openId = null;
+		addingTo = null;
+		namingPerson = false;
+		untrack(() => {
+			if (ordering) saveOrder();
+		});
+	});
 
 	let toast = $state(/** @type {{ key: number, message: string } | null} */ (null));
 	/**
@@ -270,88 +362,207 @@
 		return () => clearTimeout(timer);
 	});
 
-	/** @param {import('$lib/claims/giverView.js').GivingMaybe} m */
-	async function removeMaybe(m) {
-		if (!giving) return;
-		const { mutate } = giving;
-		try {
-			await mutate.archiveListItem({ id: m.id });
-		} catch (err) {
-			console.error('Could not remove the Maybe', err);
-			toast = { key: ++toastKey, message: 'Couldn’t remove that. Please try again.' };
-			return;
-		}
-		openMaybe = null;
+	const CANT_SAVE = 'Couldn’t save that. Check your connection and try again.';
+	/** @param {string} [message] */
+	const complain = (message = CANT_SAVE) => (toast = { key: ++toastKey, message });
+	/** @param {string} message @param {string} hidden @param {() => Promise<unknown>} run */
+	function offerUndo(message, hidden, run) {
 		toast = null;
-		undo = {
-			key: ++toastKey,
-			message: `Removed “${m.name}” from your Maybes.`,
-			hidden: 'Removed from your Maybes.',
-			run: () => mutate.unarchiveListItem({ id: m.id })
-		};
+		undo = { key: ++toastKey, message, hidden, run };
+		return undo.key;
+	}
+
+	/**
+	 * Write to my Giving List, and read from whichever one that turned out to
+	 * be: made just now, or a fresh one if the old is no longer private to me.
+	 *
+	 * @param {Parameters<typeof saveToGivingList<unknown>>[3]} write
+	 */
+	async function save(write) {
+		if (!accountId) throw new Error('Not signed in');
+		const { listId } = await saveToGivingList(subscriptions, accountId, giving, write);
+		if (!destroyed && giving?.entityId !== listId) {
+			giving?.release();
+			giving = subscriptions.open(listId);
+			givingFound = true;
+		}
+		return listId;
 	}
 
 	let taps = 0;
-	/** Each claim's latest tap. @type {Map<string, number>} */
+	/** Each gift's latest tap. @type {Map<string, number>} */
 	const latest = new Map();
 
 	/**
-	 * Set a claim's stage: on screen at once, then on my own Giving List.
+	 * Set a gift's stage: on screen at once, then on my own Giving List.
 	 *
-	 * @param {GivingClaim} c
-	 * @param {Stage | null} stage
+	 * @param {TrackerGift} g A claim or an off-list gift, never a Maybe.
+	 * @param {Stage | null} stage `null`: as it was before any stage was set.
 	 */
-	async function setStage(c, stage) {
-		if (!accountId) return;
+	async function setStage(g, stage) {
 		const tap = ++taps;
-		latest.set(c.id, tap);
-		moving = new Map(moving).set(c.id, stage);
-		const claim = {
-			claimId: c.id,
-			name: c.name,
-			forName: c.person,
-			wishlistId: c.wishlistId,
-			itemId: c.itemId,
-			exchangeId: c.exchangeId,
-			price: c.price
-		};
+		latest.set(g.id, tap);
+		moving = new Map(moving).set(g.id, stage);
+		const c = g.claim;
 		try {
-			const { listId } = await saveClaimStage(subscriptions, accountId, giving, claim, stage);
-			// Made just now, or the old one is no longer private to me.
-			if (!destroyed && giving?.entityId !== listId) {
-				giving?.release();
-				giving = subscriptions.open(listId);
-			}
+			await save(
+				c
+					? claimStageWrite(
+							{
+								claimId: c.id,
+								name: c.name,
+								forName: c.person,
+								wishlistId: c.wishlistId,
+								itemId: c.itemId,
+								exchangeId: c.exchangeId,
+								price: c.price
+							},
+							stage
+						)
+					: giftStageWrite(g.id, stage)
+			);
 		} finally {
 			// Unless a later tap on it is still waiting its turn.
-			if (latest.get(c.id) === tap) {
+			if (latest.get(g.id) === tap) {
 				const rest = new Map(moving);
-				rest.delete(c.id);
+				rest.delete(g.id);
 				moving = rest;
 			}
 		}
 	}
 
-	/** @param {GivingClaim} c */
-	async function moveOn(c) {
-		const before = stages.get(c.id) ?? null;
-		const stage = nextStage(c.stage);
-		const key = ++toastKey;
-		undo = {
-			key,
-			message: `“${c.name}”: ${STAGE_LABEL[stage]}.`,
-			hidden: 'Done.',
-			run: () => setStage(c, before)
-		};
+	/** @param {TrackerGift} g @param {Stage} stage */
+	async function moveTo(g, stage) {
+		// A claim's own, not the one its date gives it.
+		const before = g.claim ? (stages.get(g.id) ?? null) : g.stage;
+		const key = offerUndo(`“${g.name}”: ${STAGE_LABEL[stage]}.`, 'Done.', () =>
+			setStage(g, before)
+		);
 		try {
-			await setStage(c, stage);
+			await setStage(g, stage);
 		} catch (err) {
 			console.error('Could not save the stage', err);
 			if (undo?.key === key) undo = null;
-			toast = {
-				key: ++toastKey,
-				message: 'Couldn’t save that. Check your connection and try again.'
-			};
+			complain();
+		}
+	}
+
+	/** @param {TrackerColumn} column @param {{ name: string, sure: boolean }} typed */
+	async function addGift(column, { name, sure }) {
+		const id = newId('item');
+		const exchangeId = exchangeFor(column, dates, only?.id ?? null);
+		/** @param {string} listId @param {Date} now */
+		const row = (listId, now) =>
+			newOffListGift({
+				id,
+				listId,
+				name,
+				personId: column.key,
+				forName: column.name,
+				exchangeId,
+				stage: sure ? 'planned' : null,
+				now
+			});
+		const shown = row('', new Date());
+		adding = new Map(adding).set(id, {
+			id,
+			name: shown.name,
+			record: parseGivingRow(shown.description)
+		});
+		try {
+			await save(newRowWrite(row));
+			return null;
+		} catch (err) {
+			console.error('Could not add the gift', err);
+			// The sheet says so, unless it's gone.
+			if (addingTo !== column.key) {
+				complain(claimsLock.showing ? `Couldn’t add “${name}”. Please try again.` : CANT_SAVE);
+			}
+			return CANT_SAVE;
+		} finally {
+			const rest = new Map(adding);
+			rest.delete(id);
+			adding = rest;
+		}
+	}
+
+	/** @param {string} name */
+	async function addPerson(name) {
+		const id = newId('item');
+		try {
+			await save(
+				newRowWrite((listId, now) => newPersonRow({ id, listId, name, wishlistId: null, now }))
+			);
+		} catch (err) {
+			console.error('Could not add the person', err);
+			// The sheet says so, unless hiding the gifts closed it.
+			if (!namingPerson) complain('Couldn’t add that person. Please try again.');
+			return CANT_SAVE;
+		}
+		if (!namingPerson) return null;
+		namingPerson = false;
+		// They're in no Exchange, so one Exchange's grid wouldn't show them.
+		gridPrefs.only = null;
+		addingTo = id;
+		return null;
+	}
+
+	/** @param {string[]} ids Rows of my Giving List. @param {string} message @param {string} hidden */
+	async function remove(ids, message, hidden) {
+		openId = null;
+		addingTo = null;
+		let from = '';
+		try {
+			from = await save(removeWrite(ids));
+		} catch (err) {
+			console.error('Could not remove it', err);
+			complain('Couldn’t remove that. Please try again.');
+			return;
+		}
+		offerUndo(message, hidden, () => save(restoreWrite(ids, from)));
+	}
+	/** @param {TrackerGift} g */
+	const removeGift = (g) =>
+		g.kind === 'maybe'
+			? remove([g.id], `Removed “${g.name}” from your Maybes.`, 'Removed from your Maybes.')
+			: remove([g.id], `Removed “${g.name}”.`, 'Removed.');
+	/** Someone I added, and what I had down for them. @param {TrackerColumn} c */
+	const removePerson = (c) =>
+		remove(
+			[
+				...(c.rowId ? [c.rowId] : []),
+				...offList.filter((g) => g.record.personId === c.key).map((g) => g.id)
+			],
+			`Removed ${c.name}.`,
+			'Removed.'
+		);
+
+	/** Whose order it is: whoever turns up while it's open isn't put last. */
+	let orderBefore = '';
+	function startOrder() {
+		order = everyone.columns.map((c) => c.key);
+		orderBefore = order.join();
+		ordering = true;
+	}
+	/** The people being put in order, as they stand. */
+	const inOrder = $derived(everyone.columns.filter((c) => order?.includes(c.key)));
+
+	/** Once, as the sheet closes: moving someone five places is one save. */
+	async function saveOrder() {
+		ordering = false;
+		const mine = order;
+		if (!mine) return;
+		if (mine.join() === orderBefore) {
+			order = null;
+			return;
+		}
+		try {
+			await save(orderWrite(inOrder));
+		} catch (err) {
+			console.error('Could not save the order', err);
+			complain();
+		} finally {
+			if (order === mine) order = null;
 		}
 	}
 
@@ -362,183 +573,138 @@
 			await last?.run();
 		} catch (err) {
 			console.error('Could not undo', err);
-			toast = { key: ++toastKey, message: 'Couldn’t undo that. Please try again.' };
+			complain('Couldn’t undo that. Please try again.');
 		}
 	}
-
-	/** @param {import('$lib/claims/giverView.js').GivingClaim} c */
-	const claimMeta = (c) =>
-		[
-			c.price,
-			c.count > 1 ? `×${c.count}` : '',
-			c.removed ? 'Removed from their list' : '',
-			c.note ? `“${c.note}”` : ''
-		]
-			.filter(Boolean)
-			.join(' · ');
-
-	/** @param {string} href @param {string} itemId @param {Stage} [stage] */
-	const claimHref = (href, itemId, stage) =>
-		`${href}?claim=${encodeURIComponent(itemId)}${stage ? `&stage=${stage}` : ''}`;
 </script>
 
-{#snippet dial(/** @type {GivingClaim} */ c)}
-	<button
-		type="button"
-		class="grid size-11 flex-none place-items-center disabled:opacity-40"
-		disabled={!stagesKnown}
-		aria-label={stagesKnown
-			? `${c.name}: ${STAGE_LABEL[c.stage]}. Move to ${STAGE_LABEL[nextStage(c.stage)]}`
-			: `${c.name}: finding its stage`}
-		onclick={() => moveOn(c)}><StageDial stage={c.stage} /></button
-	>
-{/snippet}
+<h1 class="sr-only">Giving</h1>
 
-<TabHeader title="Giving" colour="var(--color-mint)" />
+<GivingTopRow
+	{dates}
+	hidden={!claimsLock.showing}
+	{canReorder}
+	onreorder={startOrder}
+	onaddperson={() => (namingPerson = true)}
+/>
 
 <ClaimsLock />
 
 {#if !claimsLock.showing}
 	<LockedGift still={looked} />
-{:else if failed}
-	<EmptyState title="Can’t load what you’re giving">
-		Check your connection, then
-		<button type="button" class="font-bold text-ink underline" onclick={load}
-			>try again</button
-		>.
-	</EmptyState>
-{:else if empty && !(ready && settled)}
+{:else if loading}
 	<p class="px-4 pt-16 text-center text-sm text-soft" role="status">
 		Looking for your gifts…
 	</p>
-{:else if empty}
-	<EmptyState title="Nothing here yet">
-		Gifts you plan to give, for everyone in every exchange, collect here. Only
-		you can see them.
-	</EmptyState>
 {:else}
-	{#each tab.people as p (p.wishlistId)}
-		<section aria-label="For {p.person}">
-			<div class="mx-4 mt-4 mb-2 flex items-center gap-2.5">
-				<Avatar name={p.person} />
-				<div class="min-w-0 flex-1">
-					<h2 class="truncate text-[17px] font-extrabold">{p.person}</h2>
-					{#if totalLine(p.total)}
-						<p class="text-[13.5px] font-medium text-soft">{totalLine(p.total)}</p>
-					{/if}
-				</div>
-			</div>
-			<ListCard label="Giving to {p.person}">
-				{#each p.claims as c (c.id)}
-					<li class="flex items-center pl-1.5">
-						{@render dial(c)}
-						{#if c.href}
-							<a
-								href={c.href}
-								class="flex min-w-0 flex-1 items-center gap-2 py-2.5 pr-3 pl-1"
-							>
-								<span class="min-w-0 flex-1">
-									<ListRowText name={c.name} meta={claimMeta(c)} />
-								</span>
-								<IconChevronRight size={18} stroke={2.5} class="flex-none" aria-hidden="true" />
-							</a>
-						{:else}
-							<div class="min-w-0 flex-1 py-2.5 pr-3 pl-1">
-								<ListRowText name={c.name} meta={claimMeta(c)} />
-							</div>
-						{/if}
-					</li>
-				{/each}
-			</ListCard>
-		</section>
-	{/each}
-
-	{#if tab.maybes.length}
-		<SectionTitle title="Maybe" count={tab.maybes.length} />
-		<ListCard label="Maybe">
-			{#each tab.maybes as m (m.id)}
-				<li>
-					<div class="flex items-center pr-3 pl-1.5">
-						{#if m.href && m.onList}
-							<a
-								class="grid size-11 flex-none place-items-center"
-								href={claimHref(m.href, m.itemId, 'bought')}
-								aria-label="{m.name}: a Maybe. Claim it and mark it Bought"
-								><StageDial stage={null} /></a
-							>
-						{:else}
-							<span class="grid size-11 flex-none place-items-center"
-								><StageDial stage={null} /></span
-							>
-						{/if}
-						<button
-							type="button"
-							class="min-w-0 flex-1 py-2.5 pr-2 pl-1 text-left"
-							aria-expanded={openMaybe === m.id}
-							onclick={() => (openMaybe = openMaybe === m.id ? null : m.id)}
-						>
-							<ListRowText
-								name={m.name}
-								meta={[
-									m.person && `for ${m.person}`,
-									m.price,
-									m.onList === false ? 'Removed from their list' : ''
-								]
-									.filter(Boolean)
-									.join(' · ')}
-							/>
-						</button>
-						{#if m.href && m.onList}
-							<Button
-								variant="outline"
-								size="sm"
-								class="flex-none"
-								href={claimHref(m.href, m.itemId)}
-								aria-label="Claim {m.name}">Claim</Button
-							>
-						{/if}
-					</div>
-					{#if openMaybe === m.id}
-						<div class="px-4 pb-3">
-							<Button
-								variant="outline"
-								size="sm"
-								tone="warn"
-								aria-label="Remove {m.name} from your Maybes"
-								onclick={() => removeMaybe(m)}>Not a Maybe any more</Button
-							>
-						</div>
-					{/if}
-				</li>
-			{/each}
-		</ListCard>
+	{#if failed}
+		<EmptyState title="Can’t load your exchanges">
+			Check your connection, then
+			<button type="button" class="font-bold text-ink underline" onclick={load}
+				>try again</button
+			>.
+		</EmptyState>
+		<div class="h-4"></div>
+	{:else if empty}
+		<EmptyState title="Nothing here yet">
+			Gifts you plan to give, for everyone in every exchange, collect here. You
+			can add people who aren’t in one too. Only you can see any of it.
+		</EmptyState>
+		<div class="mt-4 text-center">
+			<Button variant="outline" onclick={() => (namingPerson = true)}
+				>Add a person</Button
+			>
+		</div>
 	{/if}
 
-	{#if tab.given.length}
-		<FoldButton
-			label="Given · {tab.given.length}"
-			open={showGiven}
-			ontoggle={() => (showGiven = !showGiven)}
+	{#if grid.columns.length === 0}
+		{#if only}
+			<p class="px-4 pt-12 text-center text-[15px] font-medium text-soft">
+				Nothing down for {only.name} yet.
+			</p>
+		{/if}
+	{:else if gridPrefs.view === 'stage'}
+		<GivingBoard
+			columns={grid.columns}
+			prices={gridPrefs.prices}
+			ready={stagesKnown}
+			onstage={moveTo}
+			onopen={(g) => (openId = g.id)}
 		/>
-		{#if showGiven}
-			<ListCard label="Given">
-				{#each tab.given as c (c.id)}
+	{:else}
+		<GivingGrid
+			columns={grid.columns}
+			prices={gridPrefs.prices}
+			ready={stagesKnown}
+			onmove={(g) => moveTo(g, g.stage ? nextStage(g.stage) : 'planned')}
+			onopen={(g) => (openId = g.id)}
+			onadd={(c) => (addingTo = c.key)}
+		/>
+	{/if}
+
+	{#if grid.past.length}
+		<FoldButton
+			label="Given before · {grid.past.length}"
+			open={showPast}
+			ontoggle={() => (showPast = !showPast)}
+		/>
+		{#if showPast}
+			<ListCard label="Given before">
+				{#each grid.past as g (g.id)}
 					<li class="flex items-center pr-3 pl-1.5">
-						{@render dial(c)}
-						<div class="min-w-0 flex-1 py-2.5 pl-1">
-							<ListRowText
-								name={c.name}
-								meta={[`for ${c.person}`, c.count > 1 ? `×${c.count}` : '']
-									.filter(Boolean)
-									.join(' · ')}
-							/>
-						</div>
+						<DialButton gift={g} ready={stagesKnown} onmove={() => moveTo(g, 'planned')} />
+						<button
+							type="button"
+							class="min-w-0 flex-1 py-2.5 pl-1 text-left"
+							onclick={() => (openId = g.id)}
+						>
+							<ListRowText name={giftLabel(g)} meta={g.person && `for ${g.person}`} />
+						</button>
 					</li>
 				{/each}
 			</ListCard>
 		{/if}
 	{/if}
-	<div class="h-20" aria-hidden="true"></div>
+	<!-- So the end scrolls clear of the toasts and Help. -->
+	<div class={gridPrefs.help ? 'h-44' : 'h-20'} aria-hidden="true"></div>
+{/if}
+
+{#if openGift}
+	{@const g = openGift}
+	<GiftSheet
+		gift={g}
+		exchange={myExchanges.find((e) => e.id === g.exchangeId)?.name ?? ''}
+		ready={stagesKnown}
+		onstage={(stage) => {
+			moveTo(g, stage);
+			// Closed, so the Undo under it can be reached. Last: `g` goes with it.
+			openId = null;
+		}}
+		onremove={() => removeGift(g)}
+		onclose={() => (openId = null)}
+	/>
+{/if}
+{#if addingColumn}
+	{@const c = addingColumn}
+	{#key c.key}
+		<AddGiftSheet
+			person={c.name}
+			hasList={Boolean(c.wishlistId)}
+			onadd={(typed) => addGift(c, typed)}
+			onremove={c.wishlistId ? undefined : () => removePerson(c)}
+			onclose={() => (addingTo = null)}
+		/>
+	{/key}
+{/if}
+{#if namingPerson}
+	<NewPersonSheet onadd={addPerson} onclose={() => (namingPerson = false)} />
+{/if}
+{#if ordering}
+	<ReorderSheet
+		people={inOrder}
+		onorder={(keys) => (order = keys)}
+		onclose={saveOrder}
+	/>
 {/if}
 
 <!-- The thumb zone: above the tab bar. -->
@@ -560,5 +726,8 @@
 		{#key toast.key}
 			<div class="max-w-full"><Toast message={toast.message} /></div>
 		{/key}
+	{/if}
+	{#if gridPrefs.help && claimsLock.showing && !loading}
+		<StageKey board={gridPrefs.view === 'stage'} />
 	{/if}
 </div>

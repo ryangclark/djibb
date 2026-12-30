@@ -48,8 +48,9 @@ import { emptyItemFields } from '$lib/records/itemFields.js';
  * @returns {{
  *   sources: GivingSource[],
  *   dates: Record<string, string | null>,
- *   timeZones: Record<string, string | null>
- * }}
+ *   timeZones: Record<string, string | null>,
+ *   waiting: boolean
+ * }} `waiting`: someone is left out because their list hasn't loaded.
  */
 export function givingSources({
 	exchanges,
@@ -118,6 +119,7 @@ export function givingSources({
 				wishlistId,
 				person: card?.name ?? '',
 				href,
+				slotId: card?.id ?? null,
 				hrefs: href ? { [ex.id]: href } : {},
 				items,
 				claimRows,
@@ -149,7 +151,7 @@ export function givingSources({
 		}
 		sources.push({ ...s, items: [...s.items, ...standIns] });
 	}
-	return { sources, dates, timeZones };
+	return { sources, dates, timeZones, waiting: waiting.size > 0 };
 }
 
 /**

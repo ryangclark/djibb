@@ -597,18 +597,28 @@ export function approxTotal(entries) {
 	return { amount, symbol, priced, unpriced };
 }
 
+/** "$48", "CHF 45": a written currency takes a space, a sign doesn't. @param {number} amount @param {string} symbol */
+const money = (amount, symbol) =>
+	`${symbol}${/[a-z]$/i.test(symbol) ? ' ' : ''}${Math.round(amount).toLocaleString('en-US')}`;
+
 /**
- * "About $55 · 1 without a price", or `''` with nothing priced.
+ * "~$48", or `''` with no readable price: a gift in the grid (GH #226).
+ *
+ * @param {{ price: string, count: number }} gift
+ */
+export const priceTag = (gift) => totalTag(approxTotal([gift]));
+
+/**
+ * "~$71", "~$71+" when some prices aren't known, or `''` with none.
  *
  * @param {ApproxTotal} t
  */
-export function totalLine(t) {
+export function totalTag(t) {
 	if (t.priced === 0) return '';
-	const n = Math.round(t.amount).toLocaleString('en-US');
-	// A written currency ("CHF", "kr") takes a space; a sign doesn't.
-	const sign = t.symbol && /[a-z]$/i.test(t.symbol) ? `${t.symbol} ` : t.symbol;
-	const about = t.symbol === null ? `About ${n}, mixed currencies` : `About ${sign}${n}`;
-	return t.unpriced ? `${about} · ${t.unpriced} without a price` : about;
+	const more = t.unpriced ? '+' : '';
+	return t.symbol === null
+		? `~${money(t.amount, '')}${more} mixed`
+		: `~${money(t.amount, t.symbol)}${more}`;
 }
 
 /**
@@ -619,6 +629,7 @@ export function totalLine(t) {
  * @property {string} wishlistId W.
  * @property {string} person Their name, in the latest Exchange that brings W.
  * @property {string | null} href Their list's page there.
+ * @property {string | null} [slotId] Their slot there: their colour.
  * @property {Record<string, string>} [hrefs] Their list's page in each
  *   Exchange that brings W, by Exchange id.
  * @property {Row[]} items Every item of every list W is brought as.
@@ -647,15 +658,6 @@ export function totalLine(t) {
  */
 
 /**
- * @typedef {object} GivingPerson
- * @property {string} wishlistId
- * @property {string} person
- * @property {string | null} href
- * @property {GivingClaim[]} claims My claims for them not yet at Given.
- * @property {ApproxTotal} total
- */
-
-/**
  * @typedef {object} GivingMaybe
  * @property {string} id The Giving List row.
  * @property {string} wishlistId
@@ -663,23 +665,24 @@ export function totalLine(t) {
  * @property {string} name The item's name now, or as saved.
  * @property {string} price Likewise.
  * @property {string} person
+ * @property {string} note Mine.
+ * @property {string | null} exchangeId Where it was saved.
  * @property {string | null} href Their list's page, or `null` when I can't
  *   read it now (no way to claim it from here).
  * @property {boolean | null} onList Still on their list; `null`: can't tell.
  */
 
 /**
- * The Giving tab (Hush ADR 0005 GH #123, S9): everything I've claimed, for
- * everyone, in every Exchange, grouped by person with a rough total; then
- * my Maybes. Every claim's state comes from `giverView`, read with every
- * Exchange's date I know, so last year's claims read given.
+ * What the Giving tab reads from Claims(W) (Hush ADR 0005 GH #123, S9):
+ * everything I've claimed, for everyone, in every Exchange, and my Maybes.
+ * `trackerGrid` lays them out. Every claim's state comes from `giverView`,
+ * read with every Exchange's date I know, so last year's claims read given.
  *
- * - **People**: my claimed (live) claims, one group per W, alphabetical.
- *   Claims(W) is shared by every Exchange that brings W, so each claim is
- *   listed once however many Exchanges I share with them.
+ * - **Claims**: mine, live or given, in each list's own order. Claims(W) is
+ *   shared by every Exchange that brings W, so each claim is listed once
+ *   however many Exchanges I share with them.
  * - **Stage** (GH #226): the one I set, else from the claim's own state
- *   (`stageOf`). It alone says what's under People and what's under Given.
- * - **Given**: my gifts at Given, apart and out of the totals.
+ *   (`stageOf`).
  * - **Maybes**: rows of my own Giving List whose item I have no live
  *   (claimed) claim on. Someone else's claim doesn't hide one, nor does my
  *   given one from another year, and a Maybe changes nothing for anyone
@@ -696,13 +699,11 @@ export function totalLine(t) {
  *   timeZone?: string,
  *   now: Date
  * }} input
- * @returns {{ people: GivingPerson[], given: GivingClaim[], maybes: GivingMaybe[] }}
+ * @returns {{ claims: GivingClaim[], maybes: GivingMaybe[] }}
  */
 export function givingView({ sources, maybes, stages = new Map(), dates, timeZones, timeZone, now }) {
-	/** @type {GivingPerson[]} */
-	const people = [];
 	/** @type {GivingClaim[]} */
-	const given = [];
+	const claims = [];
 	/** Items I have a claim still to give on: `<W> <item>`. */
 	const claimedItems = new Set();
 	const seen = new Set();
@@ -716,13 +717,11 @@ export function givingView({ sources, maybes, stages = new Map(), dates, timeZon
 			now,
 			src.mine
 		);
-		/** @type {GivingClaim[]} */
-		const live = [];
 		for (const s of states) {
 			for (const m of s.mine) {
 				const stage = stageOf(stages.get(m.id), m.status);
 				if (m.status === 'claimed' || stage !== 'given') claimedItems.add(`${src.wishlistId} ${s.id}`);
-				const claim = {
+				claims.push({
 					id: m.id,
 					itemId: s.id,
 					name: s.row ? s.row.name : (m.snapshot?.name ?? s.name),
@@ -736,21 +735,10 @@ export function givingView({ sources, maybes, stages = new Map(), dates, timeZon
 					wishlistId: src.wishlistId,
 					person: src.person,
 					href: src.href
-				};
-				(stage === 'given' ? given : live).push(claim);
+				});
 			}
 		}
-		if (live.length) {
-			people.push({
-				wishlistId: src.wishlistId,
-				person: src.person,
-				href: src.href,
-				claims: live,
-				total: approxTotal(live)
-			});
-		}
 	}
-	people.sort((a, b) => a.person.localeCompare(b.person, undefined, { sensitivity: 'base' }));
 
 	/** @type {GivingMaybe[]} */
 	const outMaybes = [];
@@ -767,6 +755,8 @@ export function givingView({ sources, maybes, stages = new Map(), dates, timeZon
 			name: row ? row.name : m.name,
 			price: row ? row.fields.price : m.record.price,
 			person: src?.person || m.record.forName,
+			note: m.record.notes,
+			exchangeId: m.record.exchangeId,
 			href:
 				(m.record.exchangeId ? src?.hrefs?.[m.record.exchangeId] : undefined) ??
 				src?.href ??
@@ -774,5 +764,5 @@ export function givingView({ sources, maybes, stages = new Map(), dates, timeZon
 			onList: src ? Boolean(row) : null
 		});
 	}
-	return { people, given, maybes: outMaybes };
+	return { claims, maybes: outMaybes };
 }

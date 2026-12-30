@@ -11,7 +11,7 @@ import {
 	lockedView,
 	namedLine,
 	raiseTarget,
-	totalLine
+	totalTag
 } from './giverView.js';
 import {
 	emptyClaimRecord,
@@ -701,7 +701,7 @@ describe('approxPrice and approxTotal', () => {
 		expect(approxPrice('CHF 45')).toEqual({ amount: 45, symbol: 'CHF' });
 		expect(approxPrice('300 kr')).toEqual({ amount: 300, symbol: 'kr' });
 		expect(approxPrice('R$ 99,90')).toEqual({ amount: 99.9, symbol: 'R$' });
-		expect(totalLine(approxTotal([{ price: 'CHF 45', count: 1 }]))).toBe('About CHF 45');
+		expect(totalTag(approxTotal([{ price: 'CHF 45', count: 1 }]))).toBe('~CHF 45');
 		// Documented limits: "a dozen" has no number; "$5 each" isn't multiplied.
 		expect(approxPrice('a dozen')).toBe(null);
 		expect(approxPrice('$5 each')).toEqual({ amount: 5, symbol: '$' });
@@ -714,17 +714,17 @@ describe('approxPrice and approxTotal', () => {
 			{ price: '', count: 1 }
 		]);
 		expect(t).toEqual({ amount: 55, symbol: '$', priced: 2, unpriced: 1 });
-		expect(totalLine(t)).toBe('About $55 · 1 without a price');
+		expect(totalTag(t)).toBe('~$55+');
 	});
 
 	it('says nothing with no prices, and no symbol for mixed currencies', () => {
-		expect(totalLine(approxTotal([{ price: '', count: 1 }]))).toBe('');
+		expect(totalTag(approxTotal([{ price: '', count: 1 }]))).toBe('');
 		const mixed = approxTotal([
 			{ price: '$20', count: 1 },
 			{ price: '£10', count: 1 }
 		]);
 		expect(mixed.symbol).toBe(null);
-		expect(totalLine(mixed)).toBe('About 30, mixed currencies');
+		expect(totalTag(mixed)).toBe('~30 mixed');
 	});
 });
 
@@ -763,7 +763,7 @@ describe('givingView (the Giving tab, GH #123)', () => {
 		}
 	});
 
-	it('groups my live claims by person, alphabetical, each with an approximate total', () => {
+	it('lists my claims, never anyone else’s, in each list’s own order', () => {
 		const out = givingView({
 			sources: [
 				source({
@@ -789,18 +789,15 @@ describe('givingView (the Giving tab, GH #123)', () => {
 			...context,
 			now: NOW
 		});
-		expect(out.people.map((p) => p.person)).toEqual(['Aunt May', 'Cousin Joe']);
-		const [may, joe] = out.people;
-		expect(may.claims.map((c) => [c.name, c.count, c.note, c.status])).toEqual([
-			['Scarf', 2, 'blue', 'claimed'],
-			['Mug', 1, '', 'claimed']
+		expect(out.claims.map((c) => [c.person, c.name, c.count, c.note, c.status])).toEqual([
+			['Cousin Joe', 'Kite', 1, '', 'claimed'],
+			['Aunt May', 'Scarf', 2, 'blue', 'claimed'],
+			['Aunt May', 'Mug', 1, '', 'claimed']
 		]);
-		expect(totalLine(may.total)).toBe('About $40 · 1 without a price');
-		expect(joe.claims.map((c) => c.id)).toEqual(['j1']);
-		expect(may.href).toBe('/exchanges/x/people/may');
+		expect(out.claims[1].href).toBe('/exchanges/x/people/may');
 	});
 
-	it('keeps given claims apart, out of the totals; retracted ones are nowhere', () => {
+	it('given claims read given; retracted ones are nowhere', () => {
 		const out = givingView({
 			sources: [
 				source({
@@ -819,8 +816,7 @@ describe('givingView (the Giving tab, GH #123)', () => {
 			...context,
 			now: NOW
 		});
-		expect(out.people).toEqual([]);
-		expect(out.given.map((g) => [g.person, g.name, g.status])).toEqual([['Aunt May', 'Scarf', 'given']]);
+		expect(out.claims.map((g) => [g.person, g.name, g.status])).toEqual([['Aunt May', 'Scarf', 'given']]);
 	});
 
 	it('my own stage decides what’s given, else the date does (GH #226)', () => {
@@ -852,11 +848,9 @@ describe('givingView (the Giving tab, GH #123)', () => {
 			...context,
 			now: NOW
 		});
-		expect(out.people.map((p) => [p.total.amount, p.claims.map((c) => [c.id, c.stage])])).toEqual([
-			[5, [['late', 'bought']]]
-		]);
-		expect(out.given.map((c) => [c.id, c.stage]).sort()).toEqual([
+		expect(out.claims.map((c) => [c.id, c.stage])).toEqual([
 			['early', 'given'],
+			['late', 'bought'],
 			['past', 'given']
 		]);
 		// Still to give, so its Maybe stays out of the way.
@@ -875,7 +869,7 @@ describe('givingView (the Giving tab, GH #123)', () => {
 			...context,
 			now: NOW
 		});
-		expect(out.people[0].claims[0]).toMatchObject({ name: 'Old lamp', price: '$50', removed: true });
+		expect(out.claims[0]).toMatchObject({ name: 'Old lamp', price: '$50', removed: true });
 	});
 
 	it('Maybes: shown until I claim the item; named from their list when it’s readable', () => {
@@ -903,7 +897,7 @@ describe('givingView (the Giving tab, GH #123)', () => {
 		]);
 		// Someone else's claim on the scarf doesn't hide my Maybe, and the
 		// Maybe changes nothing about it.
-		expect(out.people[0].claims.map((c) => c.id)).toEqual(['m1']);
+		expect(out.claims.map((c) => c.id)).toEqual(['m1']);
 	});
 
 	it('only a live claim hides a Maybe: unclaimed or given (last year) it shows', () => {
