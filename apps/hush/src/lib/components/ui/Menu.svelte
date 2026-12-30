@@ -12,6 +12,9 @@
 	 */
 	let { onclose, class: place, children } = $props();
 
+	/** Into the menu as it opens, so Escape and Tab work. @param {HTMLElement} node */
+	const focus = (node) => node.focus({ preventScroll: true });
+
 	/** @param {KeyboardEvent} event */
 	function onKeydown(event) {
 		if (event.key === 'Escape') onclose();
@@ -21,11 +24,12 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="fixed inset-0 z-20" onclick={onclose}></div>
 <div
+	{@attach focus}
 	role="menu"
 	tabindex="-1"
 	onkeydown={onKeydown}
 	class={[
-		'absolute z-30 overflow-hidden rounded-card edge-bold bg-card text-left shadow-pop [&>*+*]:border-t [&>*+*]:border-hair',
+		'absolute z-30 overflow-hidden outline-none rounded-card edge-bold bg-card text-left shadow-pop [&>*+*]:border-t [&>*+*]:border-hair',
 		place
 	]}
 >

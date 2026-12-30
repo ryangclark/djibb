@@ -13,6 +13,7 @@
 	import { getSessionState } from '$lib/session.svelte';
 	import { tokenStore, localStore } from '$lib/auth/browser.js';
 	import { findMyExchanges } from '$lib/exchange/browser.js';
+	import { daysText, upcoming } from '$lib/exchange/countdown.js';
 	import { rememberExchange } from '$lib/exchange/exchange.js';
 	import {
 		defaultSigning,
@@ -63,7 +64,9 @@
 				return {
 					id: e.id,
 					title: exchangeTitle(e.name, settings),
-					date: settings.date ?? ''
+					date: settings.date ?? '',
+					// Days left, while it's still to come (GH #226).
+					days: upcoming([settings], new Date())[0]?.days ?? null
 				};
 			})
 			.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
@@ -135,9 +138,16 @@
 						href={href(row.id)}
 						class="flex items-center justify-between gap-3 py-3.5 pr-3 pl-4"
 					>
-						<span class="min-w-0 text-[17px] font-extrabold break-words"
-							>{row.title}</span
-						>
+						<span class="min-w-0">
+							<span class="block text-[17px] font-extrabold break-words"
+								>{row.title}</span
+							>
+							{#if row.days !== null}
+								<span class="block text-[13.5px] font-medium text-soft"
+									>{daysText(row.days)}</span
+								>
+							{/if}
+						</span>
 						<IconChevronRight
 							size={20}
 							stroke={2.5}

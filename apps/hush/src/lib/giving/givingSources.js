@@ -118,6 +118,7 @@ export function givingSources({
 				wishlistId,
 				person: card?.name ?? '',
 				href,
+				slotId: card?.id ?? null,
 				hrefs: href ? { [ex.id]: href } : {},
 				items,
 				claimRows,

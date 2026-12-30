@@ -159,12 +159,11 @@ describe('givingSources', () => {
 			accountId: 'a/me'
 		});
 		const out = givingView({ sources, maybes: [], dates, timeZones, now: new Date('2027-06-01T00:00:00Z') });
-		expect(out.people[0].claims).toMatchObject([{ id: 'r1', status: 'claimed', removed: false }]);
-		expect(out.given).toEqual([]);
+		expect(out.claims).toMatchObject([{ id: 'r1', status: 'claimed', removed: false }]);
 	});
 
 	it('settled: a list that never loads doesn’t take the person away; only loaded lists say what’s removed', async () => {
-		const { givingView, totalLine } = await import('$lib/claims/giverView.js');
+		const { approxTotal, givingView, totalTag } = await import('$lib/claims/giverView.js');
 		const { emptyClaimRecord } = await import('$lib/records/claimRecord.js');
 		const { emptyItemFields } = await import('$lib/records/itemFields.js');
 		const row = (/** @type {string} */ id) => ({
@@ -208,12 +207,11 @@ describe('givingSources', () => {
 		expect(givingSources(input(false)).sources).toEqual([]);
 		const { sources, dates, timeZones } = givingSources(input(true));
 		const out = givingView({ sources, maybes: [], dates, timeZones, now: new Date('2027-06-01T00:00:00Z') });
-		expect(out.people).toHaveLength(1);
-		expect(out.people[0].claims.map((c) => [c.id, c.status, c.removed])).toEqual([
+		expect(out.claims.map((c) => [c.id, c.status, c.removed])).toEqual([
 			['r1', 'claimed', false],
 			['r2', 'claimed', true]
 		]);
-		expect(totalLine(out.people[0].total)).toBe('About $40');
+		expect(totalTag(approxTotal(out.claims))).toBe('~$40');
 	});
 
 	it.todo(

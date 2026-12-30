@@ -30,6 +30,7 @@
  *   item, or the same item next year, each keep their own.
  * - An **off-list gift**, on no Hush list: `Person:` says whose it is (a
  *   Wishlist `l/…`, or a person row `i/…`), then `Stage:` and the rest.
+ *   With no `Stage:` the giver isn't sure about it yet: "Hat?".
  * - A **person**: `Kind: person`, named by the row's `name`; with
  *   `Wishlist:` when they're someone Hush already knows. Their order in the
  *   List is the giver's own order.

@@ -14,9 +14,9 @@
 //   3. May saves the mug as a Maybe from the claim sheet: it goes to her
 //      own Giving List (marked `Hush: giving`, unfiled, only her), and never
 //      into Claims(W). Ryan can't read her Giving List.
-//   4. Giving tab: hidden until hold-and-slide; then her scarf for Ryan
-//      with an approximate total, and the mug under Maybe. Leaving the tab
-//      locks it again.
+//   4. Giving tab: hidden until hold-and-slide; then Ryan's column in the
+//      gift tracker's grid (issue #226), with the scarf, and the mug with a
+//      "?". Prices are off until asked for. Leaving the tab locks it again.
 //   5. Claiming the Maybe goes through the normal claim sheet on Ryan's
 //      list (locked: it says nothing about Maybes; the request leaves the
 //      URL, so a reload doesn't reopen it); then the mug is a claim on the
@@ -24,6 +24,8 @@
 //      Before that, the gift tracker's stages (issue #226): the scarf's dial
 //      moves it on with Undo, kept on May's own list and never in
 //      Claims(W); the mug's asks her to claim it first.
+//      Then the rest of the grid: off-list gifts, a person in no Exchange,
+//      the order, narrowing to one Exchange, the board, and removing.
 //   6. A planted Giving List (Ryan on it as admin) is left alone: the next
 //      Maybe goes to a fresh, private one, which a fresh device finds.
 import { test, expect } from '@playwright/test';
@@ -444,10 +446,14 @@ test('Giving: hidden until hold-and-slide, grouped by person with a total, and l
     await holdAndSlide(page);
     const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
     await expect(ryan.getByText(SCARF)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText('About $20')).toBeVisible();
-    const maybes = page.getByRole('list', { name: 'Maybe' });
-    await expect(maybes.getByText(MUG)).toBeVisible();
-    await expect(maybes.getByText('for Ryan · $15')).toBeVisible();
+    await expect(ryan.getByText(`${MUG}?`)).toBeVisible();
+    // Prices only when asked for; a Maybe isn't in the total.
+    await expect(page.getByText('$')).toHaveCount(0);
+    await fromMenu(page, 'menuitemcheckbox', 'Prices');
+    await expect(ryan.getByText('~$15')).toBeVisible();
+    await expect(column(page, 'Ryan').getByText('~$20')).toHaveCount(2);
+    await fromMenu(page, 'menuitemcheckbox', 'Prices');
+    await expect(page.getByText('$')).toHaveCount(0);
 
     await page.getByRole('link', { name: 'My List' }).click();
     await page.waitForURL(u => u.pathname === '/my-list');
@@ -456,6 +462,14 @@ test('Giving: hidden until hold-and-slide, grouped by person with a total, and l
     await expect(page.getByText('Your gifts are hidden')).toBeVisible();
     await expect(page.getByText(SCARF)).toHaveCount(0);
 });
+
+const column = (page, name) => page.getByRole('region', { name: `For ${name}`, exact: true });
+
+/** Pick something from the grid's one menu. */
+async function fromMenu(page, role, name) {
+    await page.getByRole('button', { name: 'View and options' }).click();
+    await page.getByRole(role, { name, exact: true }).click();
+}
 
 /** A row of May's Giving List, by the claim it keeps the stage of. */
 async function stageRows() {
@@ -474,12 +488,11 @@ test('a stage dial moves a claim on, with Undo, on May’s own list only (#226)'
     await expect(ryan.getByRole('button', { name: `${SCARF}: Bought. Move to Arrived` })).toBeVisible();
     await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'bought']]);
 
-    // Three quick taps land in order; at Given it leaves the list to give.
+    // Three quick taps land in order; at Given it stays put, ticked.
     await ryan.getByRole('button', { name: /Move to Arrived$/ }).click();
     await ryan.getByRole('button', { name: /Move to Wrapped$/ }).click();
     await ryan.getByRole('button', { name: /Move to Given$/ }).click();
-    await expect(page.getByRole('button', { name: 'Given · 1' })).toBeVisible();
-    await expect(ryan).toHaveCount(0);
+    await expect(ryan.getByRole('button', { name: `${SCARF}: Given. Move to Planned` })).toBeVisible();
     await expect.poll(stageRows, { timeout: 30_000 }).toEqual([[SCARF, 'given']]);
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(ryan.getByRole('button', { name: `${SCARF}: Wrapped. Move to Given` })).toBeVisible();
@@ -545,7 +558,7 @@ test('moving a Maybe to Bought asks to claim it first; Undo takes back both (#22
         await page.goto(`${stack().urls.hush}/giving`);
         await holdAndSlide(page);
         await page
-            .getByRole('list', { name: 'Maybe' })
+            .getByRole('list', { name: 'Giving to Ryan' })
             .getByRole('link', { name: `${MUG}: a Maybe. Claim it and mark it Bought` })
             .click({ timeout: 30_000 });
         await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
@@ -590,7 +603,8 @@ test('moving a Maybe to Bought asks to claim it first; Undo takes back both (#22
 test('claiming a Maybe goes through the normal claim sheet; then it’s a claim, not a Maybe', async () => {
     const page = b.page;
     await holdAndSlide(page);
-    await page.getByRole('list', { name: 'Maybe' }).getByRole('link', { name: `Claim ${MUG}` }).click();
+    await page.getByRole('button', { name: `${MUG}?` }).click();
+    await page.getByRole('dialog', { name: `${MUG}?` }).getByRole('link', { name: `Claim ${MUG}` }).click();
     await page.waitForURL(u => u.pathname.startsWith(`${exchangePath()}/people/`));
     const sheet = page.getByRole('dialog', { name: 'Claim it' });
     // The normal sheet, for the mug; locked here (assigned), so it says nothing about Maybes.
@@ -612,10 +626,171 @@ test('claiming a Maybe goes through the normal claim sheet; then it’s a claim,
     const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
     await expect(ryan.getByText(MUG)).toBeVisible({ timeout: 30_000 });
     await expect(ryan.getByText(SCARF)).toBeVisible();
-    await expect(page.getByText('About $35')).toBeVisible();
-    await expect(page.getByRole('list', { name: 'Maybe' })).toHaveCount(0);
+    await expect(ryan.getByText(`${MUG}?`)).toHaveCount(0);
     // The Maybe's row stays on her own list, beside the two stages (#226).
     expect((await namesOn(b, givingId)).sort()).toEqual([MUG, MUG, SCARF]);
+});
+
+/** May's off-list gifts and people, as djibb has them. */
+async function trackerRows() {
+    const { items } = await djibbPull(b.hush.token, givingId);
+    return items
+        .filter(i => /^(Person: |Kind: person)/m.test(i.description ?? ''))
+        .map(i => `${i.name}${/^Kind: person/m.test(i.description) ? ' (person)' : ''} ${/^Stage: (.*)$/m.exec(i.description)?.[1] ?? '-'}`)
+        .sort();
+}
+/** Whether May's browser still holds work for her Giving List that djibb hasn't taken. */
+const unsent = page =>
+    page.evaluate(id => Object.keys(localStorage).some(k => k.includes('unflushed') && k.includes(id)), givingId);
+const columnNames = page => page.getByRole('region', { name: /^For / }).evaluateAll(els => els.map(e => e.getAttribute('aria-label').slice(4)));
+
+test('the grid: off-list gifts, and a person in no Exchange (#226)', async () => {
+    const page = b.page;
+    // One after another, on the same line; "?" is not sure yet.
+    await column(page, 'Ryan').getByRole('button', { name: 'Add a gift for Ryan' }).click();
+    const sheet = page.getByRole('dialog', { name: 'For Ryan' });
+    await page.keyboard.type('Socks');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Hat?');
+    await page.keyboard.press('Enter');
+    await expect(sheet.getByText('Added “Hat?”')).toBeVisible();
+    await sheet.getByRole('button', { name: 'Done' }).click();
+    const ryan = page.getByRole('list', { name: 'Giving to Ryan' });
+    await expect(ryan.getByRole('listitem')).toContainText([SCARF, MUG, 'Socks', 'Hat?']);
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(['Hat -', 'Socks planned']);
+    // Nothing off-list reaches Claims(W).
+    expect(JSON.stringify((await hushClaims(wishlistId)).items)).not.toMatch(/Socks|Hat/);
+
+    // One tap makes a plan of it; Undo puts the "?" back.
+    await ryan.getByRole('button', { name: 'Hat: not sure yet. Plan it' }).click();
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(['Hat planned', 'Socks planned']);
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(ryan.getByText('Hat?')).toBeVisible();
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(['Hat -', 'Socks planned']);
+
+    // Someone in no Exchange: added, then ready to type.
+    await fromMenu(page, 'menuitem', 'Add a person');
+    await page.getByRole('dialog', { name: 'Add a person' }).getByLabel('Name').fill('Robin');
+    await page.keyboard.press('Enter');
+    const robin = page.getByRole('dialog', { name: 'For Robin' });
+    await expect(robin).toBeVisible();
+    await page.keyboard.type('Coffee set');
+    await page.keyboard.press('Enter');
+    await expect(robin.getByText('Added “Coffee set”')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(column(page, 'Robin').getByText('Coffee set')).toBeVisible();
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(['Coffee set planned', 'Hat -', 'Robin (person) -', 'Socks planned']);
+
+    // Typed just as the network goes, with the last one still on its way:
+    // both are kept, and sent once it's back.
+    const push = u => u.href.includes(givingId.slice(2)) && u.pathname.endsWith('/push');
+    await page.route(push, route => route.abort());
+    await column(page, 'Robin').getByRole('button', { name: 'Add a gift for Robin' }).click();
+    await page.keyboard.type('Tea');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => unsent(page)).toBe(true);
+    await page.context().setOffline(true);
+    await page.keyboard.type('Cake');
+    await page.keyboard.press('Enter');
+    await expect(robin.getByText('Added “Cake”')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.unroute(push);
+    await page.context().setOffline(false);
+    await expect
+        .poll(trackerRows, { timeout: 30_000 })
+        .toEqual(['Cake planned', 'Coffee set planned', 'Hat -', 'Robin (person) -', 'Socks planned', 'Tea planned']);
+
+    // Offline with nothing on its way: it says so, and what was typed is still there.
+    // (The browser may think something is until its next sync, so it reloads.)
+    await page.reload();
+    await holdAndSlide(page);
+    await expect(column(page, 'Robin').getByText('Cake')).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => unsent(page), { timeout: 30_000 }).toBe(false);
+    await page.context().setOffline(true);
+    await column(page, 'Robin').getByRole('button', { name: 'Add a gift for Robin' }).click();
+    await page.keyboard.type('Lost');
+    await page.keyboard.press('Enter');
+    await expect(robin.getByRole('alert')).toBeVisible();
+    await expect(robin.getByRole('textbox')).toHaveValue('Lost');
+    await page.context().setOffline(false);
+    await page.keyboard.press('Escape');
+    await expect(column(page, 'Robin').getByText('Lost')).toHaveCount(0);
+});
+
+test('the grid: my own order, one Exchange, and by stage (#226)', async () => {
+    const page = b.page;
+    expect(await columnNames(page)).toEqual(['Robin', 'Ryan']);
+    await fromMenu(page, 'menuitem', 'Reorder');
+    const order = page.getByRole('dialog', { name: 'Your order' });
+    await order.getByRole('button', { name: 'Move Robin down' }).click();
+    await order.getByRole('button', { name: 'Close' }).click();
+    await expect.poll(() => columnNames(page)).toEqual(['Ryan', 'Robin']);
+    await expect
+        .poll(async () => {
+            const { root, items } = await djibbPull(b.hush.token, givingId);
+            const people = new Map(items.filter(i => /^Kind: person/m.test(i.description ?? '')).map(i => [i.id, i.name]));
+            return root.child_element_refs.flatMap(id => people.get(id) ?? []);
+        }, { timeout: 30_000 })
+        .toEqual(['Ryan', 'Robin']);
+
+    // The countdown narrows it to one Exchange, and back.
+    await page.getByRole('button', { name: new RegExp(`^${EXCHANGE}`) }).click();
+    await page.getByRole('menuitemradio', { name: new RegExp(`^${EXCHANGE}`) }).click();
+    await expect.poll(() => columnNames(page)).toEqual(['Ryan']);
+    await page.getByRole('button', { name: new RegExp(`^${EXCHANGE}`) }).click();
+    await page.getByRole('menuitemradio', { name: 'Every exchange' }).click();
+    await expect.poll(() => columnNames(page)).toEqual(['Ryan', 'Robin']);
+
+    // By stage, the same gifts; an arrow moves one on.
+    await fromMenu(page, 'menuitemradio', 'By stage');
+    const lane = name => page.getByRole('list', { name, exact: true });
+    await expect(lane('Not sure').getByRole('listitem')).toHaveCount(1);
+    await expect(lane('Wrapped').getByText(SCARF)).toBeVisible();
+    await lane('Planned').getByRole('button', { name: 'Move Socks to Bought' }).click();
+    await expect(lane('Bought').getByText('Socks')).toBeVisible();
+    await expect.poll(trackerRows, { timeout: 30_000 }).toContain('Socks bought');
+    await fromMenu(page, 'menuitemradio', 'Everyone');
+
+    // It's all there after a reload, in that order, hidden to start.
+    await page.reload();
+    await expect(page.getByText('Your gifts are hidden')).toBeVisible();
+    await page.getByRole('button', { name: 'View and options' }).click();
+    for (const name of ['Reorder', 'Add a person']) await expect(page.getByRole('menuitem', { name })).toBeDisabled();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Prices' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await holdAndSlide(page);
+    await expect.poll(() => columnNames(page), { timeout: 30_000 }).toEqual(['Ryan', 'Robin']);
+
+    // Hiding the gifts closes an open one for good.
+    await page.getByRole('button', { name: 'Coffee set', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Coffee set' })).toBeVisible();
+    await switchAppsAndBack(page);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await holdAndSlide(page);
+    await expect(column(page, 'Robin')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('the grid: removing a gift, or a person with their gifts, and Undo (#226)', async () => {
+    const page = b.page;
+    await page.getByRole('button', { name: 'Hat?', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Hat?' }).getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByText('Removed “Hat”.')).toBeVisible();
+    await expect.poll(trackerRows, { timeout: 30_000 }).not.toContain('Hat -');
+
+    await column(page, 'Robin').getByRole('button', { name: 'Robin', exact: true }).click();
+    await page.getByRole('button', { name: 'Remove Robin' }).click();
+    await expect(column(page, 'Robin')).toHaveCount(0);
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(['Ryan (person) -', 'Socks bought']);
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(column(page, 'Robin').getByText('Coffee set')).toBeVisible({ timeout: 30_000 });
+
+    // Gone for good, so the rest of the suite counts what it always did.
+    await column(page, 'Robin').getByRole('button', { name: 'Robin', exact: true }).click();
+    await page.getByRole('button', { name: 'Remove Robin' }).click();
+    await page.getByRole('button', { name: 'Socks', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Socks' }).getByRole('button', { name: 'Remove' }).click();
+    await expect.poll(trackerRows, { timeout: 30_000 }).toEqual(['Ryan (person) -']);
 });
 
 // A planted Giving List. djibb's transferOwnership needs no consent: Ryan
@@ -635,7 +810,7 @@ test('a Giving List someone else is on is left alone: the next Maybe goes to a f
     });
     await expect
         .poll(async () => (await namesOn(org, givingId))?.sort(), { timeout: 30_000 })
-        .toEqual([MUG, MUG, SCARF]);
+        .toEqual([MUG, MUG, 'Ryan', SCARF].sort());
 
     await openRyansList(page);
     await expect(page.getByRole('list', { name: 'Their list' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
@@ -654,7 +829,7 @@ test('a Giving List someone else is on is left alone: the next Maybe goes to a f
     expect(Object.keys(root.authorization_rules?.authorized_accounts ?? {})).toEqual([b.hush.accountId]);
 
     // Ryan sees nothing new on the one he's on, and can't read the fresh one.
-    expect((await namesOn(org, givingId)).sort()).toEqual([MUG, MUG, SCARF]);
+    expect((await namesOn(org, givingId)).sort()).toEqual([MUG, MUG, 'Ryan', SCARF].sort());
     const ryanReads = await djibbPull(org.hush.token, fresh).catch(() => ({ root: undefined, items: [] }));
     expect(ryanReads.root).toBeUndefined();
     expect(ryanReads.items).toEqual([]);
@@ -663,6 +838,6 @@ test('a Giving List someone else is on is left alone: the next Maybe goes to a f
     await page.evaluate(acct => localStorage.removeItem(`hush:giving:${acct}`), b.hush.accountId);
     await page.goto(`${stack().urls.hush}/giving`);
     await holdAndSlide(page);
-    await expect(page.getByRole('list', { name: 'Maybe' }).getByText(LAMP)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('list', { name: 'Giving to Ryan' }).getByText(`${LAMP}?`)).toBeVisible({ timeout: 30_000 });
     expect(await page.evaluate(acct => localStorage.getItem(`hush:giving:${acct}`), b.hush.accountId)).toBe(fresh);
 });

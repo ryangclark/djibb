@@ -21,7 +21,7 @@ import {
 	rememberGivingList,
 	verifyGivingList
 } from './givingList.js';
-import { stageSaver } from './stageSaver.js';
+import { claimStageWrite, givingSaver } from './givingSaver.js';
 
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntitySubscriptions} EntitySubscriptions */
 /** @typedef {import('$lib/entities/EntitySubscriptions.svelte.js').EntityHandle} EntityHandle */
@@ -110,35 +110,44 @@ export async function givingListForWrite(subscriptions, accountId, current) {
 	return subscriptions.open(id);
 }
 
-const saver = stageSaver({
+const saver = givingSaver({
 	hasUnsent: (id) => unflushedLedger.accountsFor(id).length > 0
 });
 
 /**
- * Save a claim's stage on my Giving List, checked private to me just now
- * (`givingListForWrite`). Safe to leave the screen meanwhile (`stageSaver`).
+ * Write to my Giving List (`givingSaver.js` has the writes), checked
+ * private to me just now (`givingListForWrite`). Safe to leave the screen
+ * meanwhile.
  *
+ * @template T
  * @param {EntitySubscriptions} subscriptions
  * @param {string} accountId
  * @param {EntityHandle | null} current The caller's own handle; it keeps it.
+ * @param {(list: import('./givingSaver.js').WritableList, now: Date) => Promise<T>} write
+ * @returns {Promise<{ listId: string, value: T }>}
+ */
+export function saveToGivingList(subscriptions, accountId, current, write) {
+	const hold = current ? subscriptions.open(current.entityId) : null;
+	return saver.save(async () => {
+		try {
+			const list = await givingListForWrite(subscriptions, accountId, hold);
+			if (list !== hold) hold?.release();
+			return list;
+		} catch (err) {
+			hold?.release();
+			throw err;
+		}
+	}, write);
+}
+
+/**
+ * Save a claim's stage.
+ *
+ * @param {EntitySubscriptions} subscriptions
+ * @param {string} accountId
+ * @param {EntityHandle | null} current
  * @param {import('./givingList.js').StagedClaim} claim
  * @param {import('./stages.js').Stage | null} stage `null` clears it.
- * @returns {Promise<{ listId: string, before: import('./stages.js').Stage | null }>}
  */
-export function saveClaimStage(subscriptions, accountId, current, claim, stage) {
-	const hold = current ? subscriptions.open(current.entityId) : null;
-	return saver.save(
-		async () => {
-			try {
-				const list = await givingListForWrite(subscriptions, accountId, hold);
-				if (list !== hold) hold?.release();
-				return list;
-			} catch (err) {
-				hold?.release();
-				throw err;
-			}
-		},
-		claim,
-		stage
-	);
-}
+export const saveClaimStage = (subscriptions, accountId, current, claim, stage) =>
+	saveToGivingList(subscriptions, accountId, current, claimStageWrite(claim, stage));

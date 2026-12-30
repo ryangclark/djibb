@@ -405,6 +405,112 @@ export function stageWrites(data, listId, claim, stage, now) {
 }
 
 /**
+ * A gift from no Hush list (GH #226), ready for `createListItem`. With no
+ * stage it's one the giver isn't sure about: "Hat?".
+ *
+ * @param {{
+ *   id: string,
+ *   listId: string,
+ *   name: string,
+ *   personId: string,
+ *   forName: string,
+ *   exchangeId: string | null,
+ *   stage: Stage | null,
+ *   now: Date
+ * }} input `personId`: their Wishlist, or their person row.
+ */
+export const newOffListGift = ({ id, listId, name, now, ...gift }) =>
+	newGivingItem({ id, listId, name, now, record: { ...emptyGivingRow(), ...gift } });
+
+/**
+ * The write that sets an off-list gift's stage; `null` puts back its "?".
+ *
+ * @param {Record<string, any>} data
+ * @param {string} id
+ * @param {Stage | null} stage
+ * @returns {{ id: string, fields: { description: string } } | null} `null`:
+ *   it isn't in this List.
+ */
+export function offListStageWrite(data, id, stage) {
+	const el = data[id];
+	if (!el || el.time_deleted) return null;
+	const record = parseGivingRow(el.description);
+	return {
+		id,
+		fields: {
+			description: formatGivingRow({
+				...record,
+				stage,
+				// A stage Hush can't read gives way to the one just set.
+				extra: record.extra.filter((f) => f.key !== 'Stage')
+			})
+		}
+	};
+}
+
+/**
+ * A person row (GH #226), ready for `createListItem`. For someone Hush
+ * knows, its id comes from their Wishlist's, so two devices putting people
+ * in order can't make two rows for one person.
+ *
+ * @param {{ id?: string, listId: string, name: string, wishlistId: string | null, now: Date }} input
+ *   `id`: for someone Hush doesn't know.
+ */
+export const newPersonRow = ({ id, listId, name, wishlistId, now }) =>
+	newGivingItem({
+		id: wishlistId ? `i/${wishlistId.slice(2)}` : /** @type {string} */ (id),
+		listId,
+		name,
+		now,
+		record: { ...emptyGivingRow(), person: true, wishlistId }
+	});
+
+/**
+ * The writes that put people in the giver's order (GH #226): a row for
+ * whoever has none, then each row moved to its place at the front of the
+ * List. People with a row who aren't in `people` (their list can't be read
+ * right now, say) keep their places among the rest.
+ *
+ * @param {Record<string, any>} data
+ * @param {string} listId
+ * @param {Pick<import('./grid.js').TrackerColumn, 'key' | 'rowId' | 'wishlistId' | 'name'>[]} people
+ * @param {Date} now
+ * @returns {{ create: ReturnType<typeof newGivingItem>[], move: { id: string, toIndex: number }[] }}
+ */
+export function orderWrites(data, listId, people, now) {
+	/** @type {ReturnType<typeof newGivingItem>[]} */
+	const create = [];
+	const wanted = people.map((p) => {
+		if (p.rowId) return p.rowId;
+		const row = newPersonRow({ id: p.key, listId, name: p.name, wishlistId: p.wishlistId, now });
+		create.push(row);
+		return row.id;
+	});
+	const theirs = new Set(wanted);
+	const rows = trackerPeople(data, listId).map((r) => r.id);
+	const next = [...wanted];
+	const order = [
+		...rows.map((id) => (theirs.has(id) ? /** @type {string} */ (next.shift()) : id)),
+		...next
+	];
+	/** @type {string[]} */
+	const refs = [...(data[listId]?.child_element_refs ?? [])];
+	for (const { id } of create) if (!refs.includes(id)) refs.push(id);
+	/** @type {{ id: string, toIndex: number }[]} */
+	const move = [];
+	order.forEach((id, toIndex) => {
+		if (refs[toIndex] === id) return;
+		const from = refs.indexOf(id);
+		// In a section made on djibb.com: its place there isn't ours to set.
+		if (from === -1) return;
+		refs.splice(from, 1);
+		refs.splice(toIndex, 0, id);
+		move.push({ id, toIndex });
+	});
+	return { create, move };
+}
+
+/**
  * The row for one item, or `null`.
  *
  * @param {GivingEntry[]} rows
