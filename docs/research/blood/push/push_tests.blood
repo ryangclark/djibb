@@ -1,0 +1,60 @@
+namespace push.tests
+
+impl verify.Model<push.State, push.Act> for push.Push {
+    fn init(_m: Self, mut out: Vec<push.State>) {
+        for i: u8 in 0..2 {
+            out.push(push.State { at_cap: i == 1, seen: false, items: 0, refused: false,
+                request: false, reply: .None, client: .Idle, tries: 0 })
+        }
+    }
+    fn actions(m: Self, s: push.State, mut out: Vec<push.Act>) {
+        let open = s.client == push.Client.Idle || s.client == push.Client.Waiting
+        if !open { return }
+        if !s.request && s.reply.is_none() {
+            if s.tries < m.tries { out.push(push.Act.Send) } else { out.push(push.Act.GiveUp) }
+        }
+        if s.request { out.push(push.Act.LoseRequest); out.push(push.Act.Handle) }
+        if s.reply.is_some() { out.push(push.Act.LoseReply); out.push(push.Act.Receive) }
+    }
+    fn step(m: Self, s: push.State, a: push.Act) -> Option<push.State> {
+        let n = s
+        match a {
+            .Send => { n.request = true; n.client = .Waiting; n.tries = s.tries + 1 }
+            .LoseRequest => { n.request = false }
+            .Handle => { n = push.handle(m, s) }
+            .LoseReply => { n.reply = .None }
+            .Receive => {
+                n.client = if s.reply == .Some(push.Reply.Refused) { .SaidRefused } else { .SaidSaved }
+                n.reply = .None
+            }
+            .GiveUp => { n.client = .GaveUp }
+        }
+        .Some(n)
+    }
+    fn check(_m: Self, s: push.State, mut broken: Vec<verify.FailureId>) {
+        if s.items > 1 { broken.push(verify.FailureId.invariant("push", .Custom("one intent made two items"))) }
+        if s.client == push.Client.SaidSaved && s.items == 0 { broken.push(verify.FailureId.invariant("push", .Custom("said saved, nothing written"))) }
+        if s.client == push.Client.SaidRefused && s.items > 0 { broken.push(verify.FailureId.invariant("push", .Custom("said refused, but written"))) }
+    }
+}
+
+impl verify.Named<push.Act> for push.Push {
+    fn action_name(_m: Self, a: push.Act) -> str {
+        match a { .Send => "send", .LoseRequest => "request lost", .Handle => "server handles",
+            .LoseReply => "reply lost", .Receive => "client reads reply", .GiveUp => "give up" }
+    }
+}
+
+/// GH #242: send, refused, reply lost, send again, and the client says "saved".
+test "today, a lost refusal reads as saved" {
+    let m = push.Push { remembers: false, tries: 4 }
+    match verify.spec<push.Push, push.State, push.Act>(m).try_explore(.{ name: "today" }).verdict {
+        .Violated { id: _, detail, witness: _, secondary: _ } => { assert detail.contains("said saved, nothing written") }
+        _ => { assert false }
+    }
+}
+
+test "remembering the refusal fixes it" {
+    let m = push.Push { remembers: true, tries: 4 }
+    let _ = verify.spec<push.Push, push.State, push.Act>(m).explore(.{ name: "remembers" })
+}

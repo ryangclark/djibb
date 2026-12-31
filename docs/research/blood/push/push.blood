@@ -1,0 +1,46 @@
+namespace push
+
+/// One one-shot append to djibb, over a network that can lose either way.
+/// The server skips and acks a refusal: it advances the last mutation id.
+@derive(Eq, Ord, Hash, Copy)
+pub enum Reply { Ok, Refused }
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum Client { Idle, Waiting, SaidSaved, SaidRefused, GaveUp }
+
+@derive(Eq, Ord, Hash, Copy)
+pub struct State {
+    pub at_cap: bool,
+    pub seen: bool,            // server: this mutation id is processed
+    pub items: u8,             // server: items this intent made
+    pub refused: bool,         // server: the remembered outcome (the fix)
+    pub request: bool,         // in flight
+    pub reply: Option<Reply>,  // in flight
+    pub client: Client,
+    pub tries: u8,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum Act { Send, LoseRequest, Handle, LoseReply, Receive, GiveUp }
+
+/// `remembers`: a replayed id gets the outcome it had the first time.
+@derive(Copy)
+pub struct Push { pub remembers: bool, pub tries: u8 }
+
+pub fn handle(m: Push, s: State) -> State {
+    let n = s
+    n.request = false
+    if s.seen {
+        n.reply = .Some(if m.remembers && s.refused { Reply.Refused } else { Reply.Ok })
+    } else {
+        n.seen = true
+        if s.at_cap {
+            n.refused = true
+            n.reply = .Some(Reply.Refused)
+        } else {
+            n.items = s.items + 1
+            n.reply = .Some(Reply.Ok)
+        }
+    }
+    n
+}

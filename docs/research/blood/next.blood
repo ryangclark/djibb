@@ -1,0 +1,46 @@
+namespace next_item
+
+@derive(std.Json)
+struct Item {
+    name: str,
+    value: f64,
+    target_value: f64,
+    unit: str,
+}
+
+fn next_item_text(items: Vec<Item>) -> str {
+    for item in items {
+        if item.value != item.target_value {
+            if item.unit == "boolean" {
+                return item.name.clone()
+            }
+            return "${item.name} (${item.value}/${item.target_value} ${item.unit})"
+        }
+    }
+    "All done"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let items = std.json.decode_bytes<Vec<Item>>(input)?
+    std.sys.Stdio.write_out("${next_item_text(items)}\n")?
+}
+
+test "overshooting is unfinished" {
+    let items: Vec<Item> = [Item { name: "Milk", value: 3.0, target_value: 2.0, unit: "cups" }]
+    assert next_item_text(items) == "Milk (3.0/2.0 cups)"
+}
+
+test "first unfinished item wins" {
+    let items: Vec<Item> = [
+        Item { name: "A", value: 1.0, target_value: 1.0, unit: "boolean" },
+        Item { name: "B", value: 0.0, target_value: 1.0, unit: "boolean" },
+        Item { name: "C", value: 0.0, target_value: 1.0, unit: "boolean" },
+    ]
+    assert next_item_text(items) == "B"
+}
+
+test "empty list" {
+    assert next_item_text([]) == "All done"
+}
