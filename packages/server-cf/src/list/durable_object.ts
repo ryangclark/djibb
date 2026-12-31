@@ -64,6 +64,7 @@ import {
     type MutationLogEntry,
     getReplicacheClientGroupById,
     ensureListElementIndexes,
+    ensureLastRefusalColumn,
     InitializeTables,
     setListVersion,
     setMutation,
@@ -369,6 +370,7 @@ export class DjibbList extends DurableObject {
                 throw error;
             }
 
+            ensureLastRefusalColumn(this.sql);
             console.log('END BLOCK_CONCURRENCY_WHILE_INITIALIZE_TABLES');
 
             return Promise.resolve();
@@ -1254,6 +1256,16 @@ export class DjibbList extends DurableObject {
             // simply adding 1 to the last known ID.
             const expectedMutationId = replicacheClient.lastMutationId + 1;
 
+            // A lost reply can cause a one-shot client to send the same
+            // push again. Replay its refusal without repeating side effects
+            // or rewinding the cursor for older mutations in the batch.
+            if (mutation.id < expectedMutationId) {
+                if (replicacheClient.lastRefusal?.mutationId === mutation.id) {
+                    refusals.push(replicacheClient.lastRefusal);
+                }
+                continue;
+            }
+
             // `nextVersion` is the list version that this mutation
             // will produce if it succeeds. It's independent of the
             // per-client mutation ID.
@@ -1312,12 +1324,13 @@ export class DjibbList extends DurableObject {
                     // this, Replicache would retry the push forever.
                     replicacheClient.lastMutationId = mutation.id;
                     replicacheClient.lastModifiedVersion = listVersion;
-                    refusals.push({
+                    replicacheClient.lastRefusal = {
                         mutationId: mutation.id,
                         status: preflight.status,
                         reason: preflight.reason,
                         message: preflight.message,
-                    });
+                    };
+                    refusals.push(replicacheClient.lastRefusal);
                     console.log({
                         ackedMutationId: mutation.id,
                         didMutate: false,
@@ -1357,6 +1370,7 @@ export class DjibbList extends DurableObject {
                 ackedMutationId > replicacheClient.lastMutationId
             ) {
                 replicacheClient.lastMutationId = ackedMutationId;
+                replicacheClient.lastRefusal = refusal;
                 replicacheClient.lastModifiedVersion = listVersion;
             }
             if (refusal) refusals.push(refusal);
@@ -1499,19 +1513,13 @@ export class DjibbList extends DurableObject {
         didMutate: boolean;
         refusal?: PushMutationRefusal;
     } {
-        // Check the Mutation's ID matches the Expected ID.
+        // Replays have already been handled by the caller.
         if (expectedMutationId !== mutation.id) {
             console.log(
-                expectedMutationId > mutation.id
-                    ? `Mutation from the past! Expected "${expectedMutationId}" Got "${mutation.id}"`
-                    : `Mutation from the future! Expected "${expectedMutationId}" Got "${mutation.id}"`
+                `Mutation from the future! Expected "${expectedMutationId}" Got "${mutation.id}"`
             );
-            // From-the-past mutations have already been processed; ack
-            // them so Replicache stops resending. From-the-future
-            // mutations are wedged; don't ack.
             return {
-                ackedMutationId:
-                    expectedMutationId > mutation.id ? mutation.id : null,
+                ackedMutationId: null,
                 didMutate: false,
             };
         }

@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import type { PushRequestV1 } from 'replicache';
 
 import { DjibbList, asLocalList } from '../src/list/durable_object';
+import { ensureLastRefusalColumn } from '../src/list/sql';
 import { IdTypes, newId } from '@djibb/protocol/id';
 import type { ListItem, Quantity } from '@djibb/protocol/list';
 import { SUBMITTER_APPEND_CEILING } from '@djibb/protocol/list/mutators/_shared';
@@ -524,6 +525,26 @@ function countLiveItems(stub: DurableObjectStub<DjibbList>): Promise<number> {
 }
 
 describe('createListItem structural append cap (submitter, GH #66)', () => {
+    it('preserves existing clients when adding the retry receipt', async () => {
+        const { listId, stub } = getListStub('retry-column');
+        const push = () => stub.handlePush({
+            authorizedAccounts: [],
+            authorizedRole: 'ownerless',
+            listId,
+            pushRequest: makeInitListPush({ clientGroupID: 'cg_retry', clientID: 'c_retry', listId }),
+        });
+        expect((await push()).error).toBeNull();
+        const rows = await runInDurableObject(stub, (_i, state) => {
+            const sql = state.storage.sql;
+            sql.exec('ALTER TABLE replicache_clients DROP COLUMN last_refusal');
+            ensureLastRefusalColumn(sql);
+            ensureLastRefusalColumn(sql);
+            return sql.exec('SELECT last_mutation_id, last_refusal FROM replicache_clients').toArray();
+        });
+        expect(rows).toEqual([{ last_mutation_id: 1, last_refusal: null }]);
+        expect((await push()).data?.refusals).toEqual([]);
+    });
+
     it('skip-and-acks a submitter append once the entity hits the ceiling', async () => {
         const { listId, stub } = getListStub('cap1');
         const clientGroupID = 'cg_cap_1';
@@ -539,17 +560,20 @@ describe('createListItem structural append cap (submitter, GH #66)', () => {
         await seedItemsToCeiling(stub, SUBMITTER_APPEND_CEILING);
 
         const overCap = makeItem(listId, 'one too many');
-        const result = await stub.handlePush({
-            authorizedAccounts: [],
-            authorizedRole: 'submitter',
-            listId,
-            pushRequest: makeCreateListItemPush({
-                clientGroupID,
-                clientID,
-                item: overCap,
-                mutationId: 2,
-            }),
+        const pushRequest = makeCreateListItemPush({
+            clientGroupID,
+            clientID,
+            item: overCap,
+            mutationId: 2,
         });
+        const pushAgain = () =>
+            stub.handlePush({
+                authorizedAccounts: [],
+                authorizedRole: 'submitter',
+                listId,
+                pushRequest,
+            });
+        const result = await pushAgain();
 
         // Skip-and-ack: the push as a whole succeeds (no wedge / no 4xx),
         // but the over-cap item was never written and the live count stays
@@ -566,6 +590,12 @@ describe('createListItem structural append cap (submitter, GH #66)', () => {
                 reason: 'append_limit',
             }),
         ]);
+
+        // If the first response was lost, the same one-shot append must
+        // not appear to have succeeded on retry (GH #242).
+        const retry = await pushAgain();
+        expect(retry.error).toBeNull();
+        expect(retry.data?.refusals).toEqual(result.data?.refusals);
 
         const present = await runInDurableObject(stub, async (_i, state) =>
             state.storage.sql

@@ -84,6 +84,7 @@ export function createSqlStorageEntityStore(storage: SqlStorage): EntityStore {
         getChangedElements: bind(sql.getChangedElements),
         InitializeTables: bind(sql.InitializeTables),
         ensureListElementIndexes: bind(sql.ensureListElementIndexes),
+        ensureLastRefusalColumn: bind(sql.ensureLastRefusalColumn),
         getEntityId: bind(sql.getEntityId),
         getListVersion: bind(sql.getListVersion),
         setListVersion: bind(sql.setListVersion),

@@ -641,11 +641,20 @@ export function InitializeTables(
             "id" TEXT NOT NULL PRIMARY KEY,
             "client_group_id" TEXT NOT NULL,
             "last_modified_version" INTEGER NOT NULL,
-            "last_mutation_id" INTEGER NOT NULL
+            "last_mutation_id" INTEGER NOT NULL,
+            "last_refusal" TEXT
         )`
     );
 
     // Indexes for these tables live in `ensureListElementIndexes` (GH #39).
+}
+
+// Existing Lists predate the one-shot retry receipt (GH #242).
+export function ensureLastRefusalColumn(sql: SqlStorage) {
+    const columns = sql.exec('PRAGMA table_info(replicache_clients)').toArray();
+    if (!columns.some((column) => column.name === 'last_refusal')) {
+        sql.exec('ALTER TABLE replicache_clients ADD COLUMN last_refusal TEXT');
+    }
 }
 
 // function createMutation(sql: SqlStorage, mutation: Mutation) {
@@ -783,7 +792,7 @@ export function getReplicacheClientGroupById(
 
     // Populate the `clients` property.
     const cursorClients = sql.exec(
-        `SELECT id, last_mutation_id, last_modified_version
+        `SELECT id, last_mutation_id, last_modified_version, last_refusal
         FROM replicache_clients
         WHERE client_group_id = ?`,
         clientGroupId
@@ -793,6 +802,9 @@ export function getReplicacheClientGroupById(
         result.clients.push({
             id: row['id'],
             lastMutationId: row['last_mutation_id'],
+            lastRefusal: typeof row['last_refusal'] === 'string'
+                ? JSON.parse(row['last_refusal'])
+                : undefined,
             lastModifiedVersion: row['last_modified_version'],
         });
     }
@@ -2174,12 +2186,14 @@ export function setReplicacheClientGroup(
     );
 
     for (const client of clientGroup.clients) {
+        const lastRefusal = client.lastRefusal ? JSON.stringify(client.lastRefusal) : null;
         sql.exec(
             `UPDATE replicache_clients
-            SET last_modified_version = ?, last_mutation_id = ?
+            SET last_modified_version = ?, last_mutation_id = ?, last_refusal = ?
             WHERE id = ?;`,
             client.lastModifiedVersion,
             client.lastMutationId,
+            lastRefusal,
             client.id
         );
         const updateChanges = affectedRows(sql);
@@ -2199,14 +2213,16 @@ export function setReplicacheClientGroup(
                     id,
                     client_group_id,
                     last_modified_version,
-                    last_mutation_id
+                    last_mutation_id,
+                    last_refusal
                 ) VALUES (
-                    ?, ?, ?, ?
+                    ?, ?, ?, ?, ?
                 );`,
                 client.id,
                 clientGroup.id,
                 client.lastModifiedVersion,
-                client.lastMutationId
+                client.lastMutationId,
+                lastRefusal
             );
 
             const insertChanges = affectedRows(sql);

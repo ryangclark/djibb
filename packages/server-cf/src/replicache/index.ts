@@ -39,6 +39,12 @@ export const PushRequestSchema = z.object({
 export const ReplicacheClientSchema = z.object({
     id: z.string(),
     lastMutationId: z.number(),
+    lastRefusal: z.object({
+        mutationId: z.number(),
+        status: z.enum(['auth', 'stale', 'gone', 'precondition', 'skipped']),
+        reason: z.string().optional(),
+        message: z.string().optional(),
+    }).optional(),
     lastModifiedVersion: z.number(),
 });
 
