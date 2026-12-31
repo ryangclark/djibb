@@ -1,0 +1,81 @@
+namespace next
+
+@derive(std.Json)
+struct Quantity {
+    value: f64,
+    target_value: f64,
+}
+
+@derive(std.Json)
+struct Request {
+    items: Vec<Quantity>,
+    action: str,
+}
+
+@derive(std.Json)
+struct View {
+    index: u64,
+    remaining: u64,
+    changed_value: f64,
+}
+
+fn advance(request: Request) -> View {
+    let items = request.items
+    let index = items.len()
+    let remaining = 0u64
+    let changed = 0.0
+    let acted = false
+    for i in 0..items.len() {
+        let value = items[i].value
+        let target = items[i].target_value
+        if value != target {
+            if !acted {
+                acted = true
+                changed = match request.action {
+                    "done" => target
+                    "plus" => if value < target { std.num.min<f64>(value + 1.0, target) } else { value + 1.0 }
+                    "minus" => if value > target { std.num.max<f64>(value - 1.0, target) } else { std.num.max<f64>(value - 1.0, 0.0) }
+                    _ => value
+                }
+                if changed == target {
+                    continue
+                }
+            }
+            if remaining == 0 { index = i }
+            remaining += 1
+        }
+    }
+    View { index: if remaining == 0 { items.len() } else { index }, remaining, changed_value: changed }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let request = std.json.decode_bytes<Request>(input)?
+    std.sys.Stdio.write_out(std.json.encode(advance(request)))?
+}
+
+test "one tap only changes one item" {
+    let r = advance(Request { items: [
+        Quantity { value: 0.0, target_value: 1.0 },
+        Quantity { value: 0.0, target_value: 1.0 },
+    ], action: "done" })
+    assert r.index == 1
+    assert r.remaining == 1
+}
+
+test "an overshoot is unfinished and a step stops at a fractional target" {
+    let r = advance(Request { items: [
+        Quantity { value: 3.0, target_value: 2.5 },
+    ], action: "minus" })
+    assert r.changed_value == 2.5
+    assert r.remaining == 0
+}
+
+test "stepping down cannot produce a negative Markdown count" {
+    let r = advance(Request { items: [
+        Quantity { value: 0.5, target_value: 2.0 },
+    ], action: "minus" })
+    assert r.changed_value == 0.0
+    assert r.remaining == 1
+}

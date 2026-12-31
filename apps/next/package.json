@@ -1,0 +1,12 @@
+{
+    "name": "@djibb/next",
+    "version": "0.0.1",
+    "private": true,
+    "license": "PolyForm-Shield-1.0.0",
+    "scripts": {
+        "build": "blood build -o core",
+        "start": "npm run build && node server.mjs",
+        "test": "blood test && npm run build && node --test test.mjs"
+    },
+    "dependencies": { "@djibb/protocol": "0.0.0" }
+}
